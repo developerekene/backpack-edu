@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { LiveKitCall } from "./LiveKitCall";
+import { normalizeLiveRoomName } from "../../lib/liveClass";
 import {
   X,
   CalendarDays,
@@ -189,7 +190,7 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   const attendanceCount = getAttendanceCount(event.id);
   const waitingStatus = getWaitingRoomStatus(event.id, activeParticipantId);
   const waitingParticipants = getWaitingParticipants(event.id);
-  const roomSlug = event.roomName || `evt-${event.id}`;
+  const roomSlug = normalizeLiveRoomName(event.roomName || `evt-${event.id}`);
   const [isLiveStageOpen, setIsLiveStageOpen] = useState(false);
 
   const audienceLabel = eventAudienceLabel(event);
@@ -201,11 +202,13 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   /* ---- Actions ---- */
   const handleEnterLiveRoom = () => {
     onClose();
-    navigate(
-      `/live/${roomSlug}?name=${encodeURIComponent(displayName)}${
-        event.courseId ? `&courseId=${encodeURIComponent(event.courseId)}` : ""
-      }`,
-    );
+    const params = new URLSearchParams();
+    params.set("eventId", event.id);
+    params.set("name", displayName);
+    if (event.courseId) {
+      params.set("courseId", event.courseId);
+    }
+    navigate(`/live/${roomSlug}?${params.toString()}`);
   };
 
   const handleJoinPrivateEvent = () => {
@@ -847,10 +850,12 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
           <LiveKitCall
             roomName={roomSlug}
             participantName={displayName}
-            userRole={currentUser?.role || "student"}
+            userRole={isOrganizer ? "instructor" : currentUser?.role || "student"}
+            isHost={isOrganizer}
             courseId={event.courseId}
             eventId={event.id}
             eventTitle={event.title}
+            onLeaveOnly={() => setIsLiveStageOpen(false)}
             onClose={() => setIsLiveStageOpen(false)}
           />
         </div>

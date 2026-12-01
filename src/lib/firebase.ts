@@ -32,3 +32,32 @@ export const db = dbInstance;
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 export const analytics = typeof window !== "undefined" ? getAnalytics(app) : null;
+
+let firestoreQuotaCooldownUntil = 0;
+
+export const isFirestoreQuotaError = (err: unknown): boolean => {
+  if (!err) return false;
+  const code = typeof err === "object" && "code" in err ? String((err as { code?: unknown }).code || "").toLowerCase() : "";
+  const msg =
+    typeof err === "object" && "message" in err
+      ? String((err as { message?: unknown }).message || "").toLowerCase()
+      : String(err).toLowerCase();
+  return (
+    code.includes("resource-exhausted") ||
+    msg.includes("resource-exhausted") ||
+    msg.includes("quota exceeded") ||
+    msg.includes("exceeded quota")
+  );
+};
+
+export const isFirestoreQuotaCooldownActive = (): boolean => {
+  return Date.now() < firestoreQuotaCooldownUntil;
+};
+
+export const triggerFirestoreQuotaCooldown = (durationMs = 120_000): void => {
+  const nextUntil = Date.now() + durationMs;
+  if (nextUntil > firestoreQuotaCooldownUntil) {
+    firestoreQuotaCooldownUntil = nextUntil;
+  }
+};
+

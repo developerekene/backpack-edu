@@ -414,7 +414,6 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
             },
           );
         } else {
-          if (unsubscribeDoc) unsubscribeDoc();
           setCurrentUser(null);
           setLoading(false);
         }

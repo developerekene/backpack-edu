@@ -8,7 +8,7 @@ import {
   useRef,
   ReactNode,
 } from "react";
-import { db } from "../lib/firebase";
+import { db, isFirestoreQuotaCooldownActive, isFirestoreQuotaError, triggerFirestoreQuotaCooldown } from "../lib/firebase";
 import { deactivateAndDeleteSubaccount } from "../lib/paystackGateway";
 import {
   collection,
@@ -230,7 +230,7 @@ interface AppState {
     userId: string,
   ) => Promise<void>;
   setMessageVerified: (messageId: string, verified: boolean) => Promise<void>;
-  refreshData: () => Promise<void>;
+  refreshData: () => Promise<User[] | void>;
   addPoll: (poll: DiscussionPoll) => Promise<void>;
   voteOnPoll: (
     pollId: string,
@@ -364,6 +364,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   useEffect(() => {
     currentUserIdRef.current = currentUser?.id;
   }, [currentUser?.id]);
+  const hasRealtimeCollectionSyncRef = useRef(false);
+  const lastCollectionReadAtRef = useRef(0);
+  const inFlightCollectionLoadRef = useRef<Promise<User[]> | null>(null);
+  const allPlatformUsersRef = useRef<User[]>(loadCache("allPlatformUsers", []));
+  const lastPresencePingAtRef = useRef<Map<string, number>>(new Map());
 
   const [isLoadingApp, setIsLoadingApp] = useState(true);
   const [organizations, setOrganizations] = useState<Organization[]>(() =>
@@ -468,7 +473,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     userId: string,
     updates: Record<string, unknown>,
   ) => {
-    if (!userId) return;
+    if (!userId || isFirestoreQuotaCooldownActive()) return;
     const docRef = doc(db, "backpack", userId);
     try {
       const docSnap = await getDoc(docRef);
@@ -496,6 +501,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         await updateDoc(docRef, { user: updatedUser });
       }
     } catch (err) {
+      if (isFirestoreQuotaError(err)) triggerFirestoreQuotaCooldown();
       console.error(
         `updateBackpackPersonalInfo for user ${userId} failed:`,
         err,
@@ -509,7 +515,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     field: string,
     updateFn: (currentList: T[]) => T[],
   ) => {
-    if (!userId) return;
+    if (!userId || isFirestoreQuotaCooldownActive()) return;
     const docRef = doc(db, "backpack", userId);
     try {
       const docSnap = await getDoc(docRef);
@@ -537,6 +543,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         await updateDoc(docRef, { [`user.${field}`]: updatedList });
       }
     } catch (err) {
+      if (isFirestoreQuotaError(err)) triggerFirestoreQuotaCooldown();
       console.error(`Error updating ${field} in backpack/${userId}:`, err);
     }
   };
@@ -660,10 +667,29 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   };
 
   // Fetch all global data and user-specific data from backpack documents
-  const loadAllBackpackData = useCallback(async (providedSnap?: any) => {
-    try {
-      const backpackSnap =
-        providedSnap || (await getDocs(collection(db, "backpack")));
+  const loadAllBackpackData = useCallback(async (providedSnap?: any): Promise<User[]> => {
+    if (!providedSnap) {
+      if (isFirestoreQuotaCooldownActive()) {
+        setIsLoadingApp(false);
+        return allPlatformUsersRef.current;
+      }
+      if (
+        hasRealtimeCollectionSyncRef.current &&
+        Date.now() - lastCollectionReadAtRef.current < 30_000
+      ) {
+        setIsLoadingApp(false);
+        return allPlatformUsersRef.current;
+      }
+      if (inFlightCollectionLoadRef.current) {
+        return inFlightCollectionLoadRef.current;
+      }
+    }
+
+    const executeLoad = async (): Promise<User[]> => {
+      try {
+        const backpackSnap =
+          providedSnap || (await getDocs(collection(db, "backpack")));
+        lastCollectionReadAtRef.current = Date.now();
 
       const allUsersList: User[] = [];
       const allPlatformUsersList: User[] = [];
@@ -1111,7 +1137,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 if (t > 0) courseMaxEndedAt.set(cId, t);
               }
             }
-          } catch {}
+          } catch {
+            /* ignore */
+          }
         }
         for (const evt of events) {
           if (evt && evt.courseId && evt.endedAt) {
@@ -1211,24 +1239,51 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       updateAndCache("course.messages", dedupeById(allMessages), setMessages);
       updateAndCache("allUsers", dedupeById(allUsersList), setAllUsers);
       const dedupedPlatformUsers = dedupeById(allPlatformUsersList);
+      allPlatformUsersRef.current = dedupedPlatformUsers;
       updateAndCache(
         "allPlatformUsers",
         dedupedPlatformUsers,
         setAllPlatformUsers,
       );
       return dedupedPlatformUsers;
-    } catch (err: any) {
-      console.warn("Backpack data load notice:", err?.message || err);
-      return [];
-    } finally {
-      setIsLoadingApp(false);
+      } catch (err: any) {
+        if (isFirestoreQuotaError(err)) {
+          triggerFirestoreQuotaCooldown();
+        }
+        console.warn("Backpack data load notice:", err?.message || err);
+        return allPlatformUsersRef.current;
+      } finally {
+        setIsLoadingApp(false);
+      }
+    };
+
+    if (providedSnap) {
+      return executeLoad();
     }
+
+    const pending = executeLoad().finally(() => {
+      if (inFlightCollectionLoadRef.current === pending) {
+        inFlightCollectionLoadRef.current = null;
+      }
+    });
+    inFlightCollectionLoadRef.current = pending;
+    return pending;
   }, []);
 
   const fetchAllUsersFromBackend = useCallback(async (): Promise<User[]> => {
-    const snap = await getDocs(collection(db, "backpack"));
-    const users = await loadAllBackpackData(snap);
-    return Array.isArray(users) ? users : [];
+    if (isFirestoreQuotaCooldownActive()) {
+      return allPlatformUsersRef.current;
+    }
+    try {
+      const snap = await getDocs(collection(db, "backpack"));
+      const users = await loadAllBackpackData(snap);
+      return Array.isArray(users) ? users : [];
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        triggerFirestoreQuotaCooldown();
+      }
+      return allPlatformUsersRef.current;
+    }
   }, [loadAllBackpackData]);
 
   // Super Admin Management Functions
@@ -1496,7 +1551,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           ).filter(
             (s) =>
               !deletedCourseIds.has(s.courseId) &&
-              !ownedOrgIds.has(s.orgId) &&
+              (!s.orgId || !ownedOrgIds.has(s.orgId)) &&
               s.addedBy !== userId,
           );
           if (next.length !== courseObj.offlineRosterStudents.length) {
@@ -1905,11 +1960,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           collection(db, "backpack"),
           (snap) => {
             deliveredInitial = true;
+            hasRealtimeCollectionSyncRef.current = true;
+            lastCollectionReadAtRef.current = Date.now();
             loadAllBackpackData(snap);
           },
           (err) => {
+            hasRealtimeCollectionSyncRef.current = false;
+            if (isFirestoreQuotaError(err)) {
+              triggerFirestoreQuotaCooldown();
+            }
             console.warn("Backpack realtime listener notice:", err?.message || err);
-            if (!deliveredInitial) {
+            if (!deliveredInitial && !isFirestoreQuotaCooldownActive()) {
               loadAllBackpackData();
             }
           },
@@ -1922,13 +1983,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
     // Fallback one-shot fetch only if realtime stream takes longer than 5s to deliver
     const fallbackTimer = window.setTimeout(() => {
-      if (!disposed && !deliveredInitial) {
+      if (!disposed && !deliveredInitial && !isFirestoreQuotaCooldownActive()) {
         loadAllBackpackData();
       }
     }, 5000);
 
     const handleOnline = () => {
-      if (!disposed) {
+      if (!disposed && !hasRealtimeCollectionSyncRef.current && !isFirestoreQuotaCooldownActive()) {
         loadAllBackpackData();
       }
     };
@@ -1936,6 +1997,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
     return () => {
       disposed = true;
+      hasRealtimeCollectionSyncRef.current = false;
       window.clearTimeout(startTimer);
       window.clearTimeout(fallbackTimer);
       window.removeEventListener("online", handleOnline);
@@ -4300,7 +4362,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       );
       try {
         localStorage.setItem("bp_cache_course.scheduleEvents", JSON.stringify(next));
-      } catch {}
+      } catch {
+        /* ignore */
+      }
       return next;
     });
 
@@ -4437,7 +4501,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     if (typeof window !== "undefined") {
       try {
         localStorage.setItem(`bp_course_live_ended_${courseId}`, String(now));
-      } catch {}
+      } catch {
+        /* ignore */
+      }
     }
     // 1. Immediately & synchronously update in-memory React state and persistent cache
     setScheduleEvents((prev) => {
@@ -4448,7 +4514,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       );
       try {
         localStorage.setItem("bp_cache_course.scheduleEvents", JSON.stringify(next));
-      } catch {}
+      } catch {
+        /* ignore */
+      }
       return next;
     });
 
@@ -4456,35 +4524,88 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     const activeEvts = scheduleEvents.filter(
       (e) => e.courseId === courseId && (eventId ? e.id === eventId : e.isActive),
     );
-    for (const evt of activeEvts) {
-      const room = getLiveClassRoomName(evt, courseId);
-      endLiveClassSessionApi(room, courseId).catch(console.error);
-    }
+    await Promise.all(
+      activeEvts.map((evt) => {
+        const room = getLiveClassRoomName(evt, courseId);
+        return endLiveClassSessionApi(room, courseId).catch(console.error);
+      }),
+    );
 
-    // 3. Persist across all stakeholders
+    // 3. Persist across all stakeholders (including org_ stripped IDs and org ownerId)
     const course = courses.find((c) => c.id === courseId);
+    const matchedOrg = organizations.find(
+      (o) =>
+        o.id === course?.orgId ||
+        o.ownerId === course?.orgId ||
+        `org_${o.id}` === course?.orgId ||
+        `org_${o.ownerId}` === course?.orgId,
+    );
     const targetUids = new Set<string>();
-    if (currentUser?.id) targetUids.add(currentUser.id);
-    if (course?.orgId) targetUids.add(course.orgId);
-    if (course?.createdBy) targetUids.add(course.createdBy);
+    const addUidVariants = (rawUid?: string) => {
+      if (!rawUid) return;
+      targetUids.add(rawUid);
+      if (rawUid.startsWith("org_")) {
+        targetUids.add(rawUid.replace(/^org_/, ""));
+      }
+    };
+    addUidVariants(currentUser?.id);
+    addUidVariants(course?.orgId);
+    addUidVariants(course?.createdBy);
+    addUidVariants(course?.instructorId);
+    addUidVariants(matchedOrg?.id);
+    addUidVariants(matchedOrg?.ownerId);
 
     const assignedInstructorIds = orgMembers
       .filter((m) => m.courseIds?.includes(courseId))
       .map((m) => m.userId || m.id)
       .filter(Boolean) as string[];
-    assignedInstructorIds.forEach((uid) => targetUids.add(uid));
+    assignedInstructorIds.forEach((uid) => addUidVariants(uid));
 
-    for (const uid of targetUids) {
-      await updateBackpackUserField<ScheduleEvent>(
-        uid,
-        "course.scheduleEvents",
-        (list) =>
-          list.map((e) =>
-            e.courseId === courseId || (eventId && e.id === eventId)
-              ? { ...e, isActive: false, endedAt: now, updatedAt: now }
-              : e,
-          ),
-      ).catch(console.error);
+    await Promise.all(
+      Array.from(targetUids).map((uid) =>
+        updateBackpackUserField<ScheduleEvent>(
+          uid,
+          "course.scheduleEvents",
+          (list) =>
+            list.map((e) =>
+              e.courseId === courseId || (eventId && e.id === eventId)
+                ? { ...e, isActive: false, endedAt: now, updatedAt: now }
+                : e,
+            ),
+        ).catch(console.error),
+      ),
+    );
+
+    // 4. Sweep any other backpack docs that still carry an active scheduleEvent for this course
+    try {
+      const snap = await getDocs(collection(db, "backpack"));
+      for (const docSnap of snap.docs) {
+        if (targetUids.has(docSnap.id)) continue;
+        const userObj = getUserData(docSnap.data());
+        const courseObj = (userObj.course as Record<string, unknown>) || {};
+        if (
+          Array.isArray(courseObj.scheduleEvents) &&
+          courseObj.scheduleEvents.some(
+            (e: ScheduleEvent) =>
+              (e.courseId === courseId || (eventId && e.id === eventId)) &&
+              e.isActive &&
+              !e.endedAt,
+          )
+        ) {
+          await updateBackpackUserField<ScheduleEvent>(
+            docSnap.id,
+            "course.scheduleEvents",
+            (list) =>
+              list.map((e) =>
+                e.courseId === courseId || (eventId && e.id === eventId)
+                  ? { ...e, isActive: false, endedAt: now, updatedAt: now }
+                  : e,
+              ),
+          ).catch(() => {});
+        }
+      }
+    } catch (err) {
+      console.warn("Notice sweeping live scheduleEvents:", err);
     }
   };
 
@@ -4698,6 +4819,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       lastActiveAt: Date.now(),
     };
     const cleaned = sanitizeForFirestore(entry);
+    setCoursePresence((prev) => [
+      ...prev.filter((p) => p.id !== entry.id),
+      cleaned,
+    ]);
+    if (isFirestoreQuotaCooldownActive()) return;
+    const nowMs = Date.now();
+    const lastPing = lastPresencePingAtRef.current.get(entry.id) || 0;
+    if (nowMs - lastPing < 60_000) return;
+    lastPresencePingAtRef.current.set(entry.id, nowMs);
     const course = courses.find((c) => c.id === courseId);
     const targetUid = course?.orgId || currentUser?.id || "";
     if (targetUid) {
@@ -4707,10 +4837,6 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         (list) => [...list.filter((p) => p.id !== entry.id), cleaned],
       );
     }
-    setCoursePresence((prev) => [
-      ...prev.filter((p) => p.id !== entry.id),
-      cleaned,
-    ]);
   };
 
   const toggleChannelSubscription = async (

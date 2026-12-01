@@ -3,7 +3,7 @@ import cors from "cors";
 import crypto from "crypto";
 import path from "path";
 import { createServer as createViteServer } from "vite";
-import { AccessToken } from "livekit-server-sdk";
+import { AccessToken, RoomServiceClient } from "livekit-server-sdk";
 
 const app = express();
 const PORT = 3000;
@@ -2440,15 +2440,16 @@ app.get("/api/webrtc/events", (req, res) => {
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
-  if (typeof (res as any).flushHeaders === "function") {
-    (res as any).flushHeaders();
-  }
+  type FlushableResponse = express.Response & { flushHeaders?: () => void };
+  (res as FlushableResponse).flushHeaders?.();
 
   // Heartbeat to prevent browser / proxy timeouts
   const keepAliveTimer = setInterval(() => {
     try {
       res.write(": keep-alive\n\n");
-    } catch {}
+    } catch {
+      /* ignore */
+    }
   }, 15000);
 
   if (!webrtcRooms.has(room)) {
@@ -2478,7 +2479,9 @@ app.get("/api/webrtc/events", (req, res) => {
             user: { id: userId, name: userName, role },
           })}\n\n`
         );
-      } catch {}
+      } catch {
+        /* ignore */
+      }
     }
   }
 
@@ -2496,7 +2499,9 @@ app.get("/api/webrtc/events", (req, res) => {
               userId,
             })}\n\n`
           );
-        } catch {}
+        } catch {
+          /* ignore */
+        }
       }
     }
   });
@@ -2528,7 +2533,9 @@ app.post("/api/webrtc/signal", (req, res) => {
       try {
         targetPeer.res.write(`data: ${payload}\n\n`);
         delivered++;
-      } catch {}
+      } catch {
+        /* ignore */
+      }
     }
   } else {
     for (const [peerId, peer] of roomMap.entries()) {
@@ -2536,7 +2543,9 @@ app.post("/api/webrtc/signal", (req, res) => {
         try {
           peer.res.write(`data: ${payload}\n\n`);
           delivered++;
-        } catch {}
+        } catch {
+          /* ignore */
+        }
       }
     }
   }
@@ -2552,7 +2561,9 @@ app.post("/api/webrtc/end-room", (req, res) => {
       try {
         peer.res.write(`data: ${JSON.stringify({ type: "room-ended" })}\n\n`);
         peer.res.end();
-      } catch {}
+      } catch {
+        /* ignore */
+      }
     }
     webrtcRooms.delete(room);
   }
@@ -2560,19 +2571,37 @@ app.post("/api/webrtc/end-room", (req, res) => {
 });
 
 // LiveKit End Room Endpoint
-app.post("/api/livekit/end-room", (req, res) => {
+app.post("/api/livekit/end-room", async (req, res) => {
   const { roomName, courseId } = req.body || {};
-  const room = sanitizeWebRtcRoom(roomName || req.body?.room);
+  const rawRoom = String(roomName || req.body?.room || "").trim();
+  const room = sanitizeWebRtcRoom(rawRoom);
   if (room && webrtcRooms.has(room)) {
     const roomMap = webrtcRooms.get(room)!;
     for (const peer of roomMap.values()) {
       try {
         peer.res.write(`data: ${JSON.stringify({ type: "room-ended" })}\n\n`);
         peer.res.end();
-      } catch {}
+      } catch {
+        /* ignore */
+      }
     }
     webrtcRooms.delete(room);
   }
+
+  const wsUrl = process.env.LIVEKIT_URL || process.env.VITE_LIVEKIT_URL;
+  const apiKey = process.env.LIVEKIT_API_KEY || process.env.VITE_LIVEKIT_API_KEY;
+  const apiSecret = process.env.LIVEKIT_API_SECRET || process.env.VITE_LIVEKIT_API_SECRET;
+  if (wsUrl && apiKey && apiSecret && (rawRoom || room)) {
+    try {
+      const httpUrl = wsUrl.replace(/^wss:\/\//i, "https://").replace(/^ws:\/\//i, "http://");
+      const roomService = new RoomServiceClient(httpUrl, apiKey, apiSecret);
+      if (rawRoom) await roomService.deleteRoom(rawRoom).catch(() => {});
+      if (room && room !== rawRoom) await roomService.deleteRoom(room).catch(() => {});
+    } catch {
+      /* ignore */
+    }
+  }
+
   res.status(200).json({
     success: true,
     message: "Live room ended successfully",
@@ -2596,7 +2625,7 @@ app.get("/api/health", (req, res) => {
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, watch: null },
       appType: "spa",
     });
     app.use(vite.middlewares);

@@ -1,7 +1,9 @@
 import { ScheduleEvent } from '../types';
 import { centralApiClient, fetchLiveKitToken } from './centralApiClient';
-import { db } from './firebase';
+import { db, isFirestoreQuotaCooldownActive, isFirestoreQuotaError, triggerFirestoreQuotaCooldown } from './firebase';
 import { doc, setDoc, getDoc } from 'firebase/firestore';
+
+const registeredShortLinkSignatures = new Map<string, string>();
 
 export const sanitizeRoomName = (name: string): string => {
   return (name || 'backpack-live-class')
@@ -156,24 +158,47 @@ export const getLiveKitDirectUrl = (roomName: string, role?: 'speaker' | 'attend
 };
 
 /**
+ * Computes a deterministic 6-character alphanumeric hash for any string.
+ */
+const hashShortCode = (input: string): string => {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36).padStart(6, '0').slice(0, 6);
+};
+
+/**
  * Generates a deterministic, ultra-short 6-character code for a course or live room
- * so guest teachers can easily copy, read, and remember the link (e.g. `/g/050cd1`).
+ * so guest teachers/attendees can easily copy, read, and remember the link (e.g. `/g/050cd1`).
+ * Event rooms (`evt-...` or non-course rooms) always derive their code from `cleanRoom`
+ * so linked courses never hijack an event's room URL.
  */
 export const getShortLiveCode = (roomName?: string | null, courseId?: string): string => {
   const cleanRoom = normalizeLiveRoomName(roomName, courseId);
-  const rawSource = (courseId || cleanRoom)
+  const isCourseRoom = !roomName || cleanRoom.startsWith('course-backpack-');
+
+  if (isCourseRoom && courseId) {
+    const rawCourse = courseId
+      .toLowerCase()
+      .replace(/^course-backpack-c-/, '')
+      .replace(/^course-backpack-/, '')
+      .replace(/^c[-_]/, '')
+      .replace(/[^a-z0-9]/g, '');
+    if (rawCourse.length >= 6) {
+      return rawCourse.slice(0, 6);
+    }
+    return (rawCourse + 'bpclass').slice(0, 6);
+  }
+
+  // Event or custom room: preserve uniqueness per room slug so different events never share a code
+  const slugAlpha = cleanRoom
     .toLowerCase()
-    .replace(/^course-backpack-c-/, '')
-    .replace(/^course-backpack-event-/, '')
-    .replace(/^course-backpack-/, '')
-    .replace(/^c[-_]/, '')
     .replace(/^evt[-_]/, '')
     .replace(/[^a-z0-9]/g, '');
-
-  if (rawSource.length >= 6) {
-    return rawSource.slice(0, 6);
-  }
-  return (rawSource + 'bpclass').slice(0, 6);
+  const hash = hashShortCode(cleanRoom);
+  return `${slugAlpha.slice(0, 2)}${hash}`.slice(0, 6).padEnd(6, '0');
 };
 
 /**
@@ -182,7 +207,8 @@ export const getShortLiveCode = (roomName?: string | null, courseId?: string): s
  */
 export const registerShortLiveLink = async (
   roomName: string,
-  courseId?: string
+  courseId?: string,
+  eventId?: string
 ): Promise<{
   code: string;
   shortSpeakerUrl: string;
@@ -192,9 +218,13 @@ export const registerShortLiveLink = async (
 }> => {
   const cleanRoom = normalizeLiveRoomName(roomName, courseId);
   const code = getShortLiveCode(cleanRoom, courseId);
-  const courseQuery = courseId ? `&courseId=${encodeURIComponent(courseId)}` : '';
-  const fullSpeakerPath = `/live/${cleanRoom}?role=speaker${courseQuery}`;
-  const fullAttendeePath = `/live/${cleanRoom}${courseId ? `?courseId=${encodeURIComponent(courseId)}` : ''}`;
+  const extraParams = new URLSearchParams();
+  if (eventId) extraParams.set('eventId', eventId);
+  if (courseId) extraParams.set('courseId', courseId);
+  const extraStr = extraParams.toString();
+
+  const fullSpeakerPath = `/live/${cleanRoom}?role=speaker${extraStr ? `&${extraStr}` : ''}`;
+  const fullAttendeePath = `/live/${cleanRoom}${extraStr ? `?${extraStr}` : ''}`;
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const shortSpeakerUrl = `${origin}/g/${code}`;
@@ -204,22 +234,55 @@ export const registerShortLiveLink = async (
     code,
     roomName: cleanRoom,
     courseId: courseId || null,
+    eventId: eventId || null,
     fullSpeakerPath,
     fullAttendeePath,
     updatedAt: Date.now(),
   };
 
+  const signature = `${cleanRoom}|${courseId || ''}|${eventId || ''}`;
+  const cacheKey = `bp_short_link_${code}`;
+  let alreadySyncedRemote = registeredShortLinkSignatures.get(code) === signature;
+
   if (typeof window !== 'undefined') {
     try {
-      localStorage.setItem(`bp_short_link_${code}`, JSON.stringify(payload));
-    } catch {}
+      const existingRaw = localStorage.getItem(cacheKey);
+      if (existingRaw) {
+        const existingParsed = JSON.parse(existingRaw);
+        if (
+          existingParsed?.roomName === cleanRoom &&
+          (existingParsed?.courseId || null) === (courseId || null) &&
+          (existingParsed?.eventId || null) === (eventId || null) &&
+          existingParsed?.remoteSyncedAt &&
+          Date.now() - Number(existingParsed.remoteSyncedAt) < 12 * 60 * 60 * 1000
+        ) {
+          alreadySyncedRemote = true;
+          registeredShortLinkSignatures.set(code, signature);
+        }
+      }
+      localStorage.setItem(cacheKey, JSON.stringify({ ...payload, remoteSyncedAt: alreadySyncedRemote ? Date.now() : undefined }));
+    } catch {
+      /* ignore */
+    }
   }
 
-  try {
-    const shortRef = doc(db, 'backpack', 'webrtc_rooms', 'short_links', code);
-    await setDoc(shortRef, payload, { merge: true });
-  } catch {
-    // non-blocking
+  if (!alreadySyncedRemote && !isFirestoreQuotaCooldownActive()) {
+    try {
+      const shortRef = doc(db, 'backpack', 'webrtc_rooms', 'short_links', code);
+      await setDoc(shortRef, payload, { merge: true });
+      registeredShortLinkSignatures.set(code, signature);
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(cacheKey, JSON.stringify({ ...payload, remoteSyncedAt: Date.now() }));
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        triggerFirestoreQuotaCooldown();
+      }
+    }
   }
 
   return {
@@ -252,10 +315,34 @@ export const resolveShortLiveCode = async (
           return mode === 'speaker' ? parsed.fullSpeakerPath : parsed.fullAttendeePath;
         }
       }
-    } catch {}
+    } catch {
+      /* ignore */
+    }
   }
 
-  // 2. Check loaded courses deterministically
+  // 2. Look up in Firestore short_links registry BEFORE course fallback (critical so event rooms resolve to their exact room!)
+  try {
+    const shortRef = doc(db, 'backpack', 'webrtc_rooms', 'short_links', cleanCode);
+    const snap = await getDoc(shortRef);
+    if (snap.exists()) {
+      const data = snap.data();
+      if (data?.fullSpeakerPath || data?.roomName) {
+        const room = normalizeLiveRoomName(data.roomName, data.courseId || undefined);
+        const params = new URLSearchParams();
+        if (mode === 'speaker') params.set('role', 'speaker');
+        if (data.eventId) params.set('eventId', data.eventId);
+        if (data.courseId) params.set('courseId', data.courseId);
+        const q = params.toString();
+        return mode === 'speaker'
+          ? data.fullSpeakerPath || `/live/${room}${q ? `?${q}` : ''}`
+          : data.fullAttendeePath || `/live/${room}${q ? `?${q}` : ''}`;
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+
+  // 3. Check loaded courses deterministically as fallback
   if (Array.isArray(knownCourses) && knownCourses.length > 0) {
     const matchedCourse = knownCourses.find(
       (c) => getShortLiveCode(undefined, c.id) === cleanCode
@@ -268,34 +355,39 @@ export const resolveShortLiveCode = async (
     }
   }
 
-  // 3. Look up in Firestore short_links registry (works across devices for unauthenticated external guest speakers)
-  try {
-    const shortRef = doc(db, 'backpack', 'webrtc_rooms', 'short_links', cleanCode);
-    const snap = await getDoc(shortRef);
-    if (snap.exists()) {
-      const data = snap.data();
-      if (data?.fullSpeakerPath || data?.roomName) {
-        const room = normalizeLiveRoomName(data.roomName, data.courseId || undefined);
-        const cQuery = data.courseId ? `&courseId=${encodeURIComponent(data.courseId)}` : '';
-        return mode === 'speaker'
-          ? data.fullSpeakerPath || `/live/${room}?role=speaker${cQuery}`
-          : data.fullAttendeePath || `/live/${room}${data.courseId ? `?courseId=${encodeURIComponent(data.courseId)}` : ''}`;
-      }
-    }
-  } catch {}
-
-  // 4. Deterministic fallback reconstruction from standard course ID prefix (`c_<hex>`)
   return null;
 };
 
 /**
  * Synchronous helper to get the shortened Guest Speaker / Teacher URL (`/g/<code>`)
  */
-export const getShortSpeakerJoinUrl = (roomName: string, courseId?: string): string => {
+export const getShortSpeakerJoinUrl = (roomName: string, courseId?: string, eventId?: string): string => {
   const code = getShortLiveCode(roomName, courseId);
-  // Trigger background registration in Firestore
-  registerShortLiveLink(roomName, courseId).catch(() => {});
+  const cleanRoom = normalizeLiveRoomName(roomName, courseId);
+  const extraParams = new URLSearchParams();
+  if (eventId) extraParams.set('eventId', eventId);
+  if (courseId) extraParams.set('courseId', courseId);
+  const extraStr = extraParams.toString();
   if (typeof window !== 'undefined') {
+    try {
+      const cacheKey = `bp_short_link_${code}`;
+      if (!localStorage.getItem(cacheKey)) {
+        localStorage.setItem(
+          cacheKey,
+          JSON.stringify({
+            code,
+            roomName: cleanRoom,
+            courseId: courseId || null,
+            eventId: eventId || null,
+            fullSpeakerPath: `/live/${cleanRoom}?role=speaker${extraStr ? `&${extraStr}` : ''}`,
+            fullAttendeePath: `/live/${cleanRoom}${extraStr ? `?${extraStr}` : ''}`,
+            updatedAt: Date.now(),
+          })
+        );
+      }
+    } catch {
+      /* ignore */
+    }
     return `${window.location.origin}/g/${code}`;
   }
   return `/g/${code}`;
@@ -304,10 +396,33 @@ export const getShortSpeakerJoinUrl = (roomName: string, courseId?: string): str
 /**
  * Synchronous helper to get the shortened Attendee Join URL (`/j/<code>`)
  */
-export const getShortAttendeeJoinUrl = (roomName: string, courseId?: string): string => {
+export const getShortAttendeeJoinUrl = (roomName: string, courseId?: string, eventId?: string): string => {
   const code = getShortLiveCode(roomName, courseId);
-  registerShortLiveLink(roomName, courseId).catch(() => {});
+  const cleanRoom = normalizeLiveRoomName(roomName, courseId);
+  const extraParams = new URLSearchParams();
+  if (eventId) extraParams.set('eventId', eventId);
+  if (courseId) extraParams.set('courseId', courseId);
+  const extraStr = extraParams.toString();
   if (typeof window !== 'undefined') {
+    try {
+      const cacheKey = `bp_short_link_${code}`;
+      if (!localStorage.getItem(cacheKey)) {
+        localStorage.setItem(
+          cacheKey,
+          JSON.stringify({
+            code,
+            roomName: cleanRoom,
+            courseId: courseId || null,
+            eventId: eventId || null,
+            fullSpeakerPath: `/live/${cleanRoom}?role=speaker${extraStr ? `&${extraStr}` : ''}`,
+            fullAttendeePath: `/live/${cleanRoom}${extraStr ? `?${extraStr}` : ''}`,
+            updatedAt: Date.now(),
+          })
+        );
+      }
+    } catch {
+      /* ignore */
+    }
     return `${window.location.origin}/j/${code}`;
   }
   return `/j/${code}`;

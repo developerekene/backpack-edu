@@ -419,6 +419,9 @@ export const OrgUserOnboarding: React.FC<OrgUserOnboardingProps> = ({ courseId }
             <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center">
               <Search className="w-3.5 h-3.5 mr-1.5 text-indigo-500" />
               Verify & Search Platform User by Email
+              {loadingRegisteredUsers && (
+                <Loader2 className="w-3 h-3 ml-1.5 animate-spin text-indigo-500" />
+              )}
             </label>
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
               Check if an account exists on Backpack before inviting (Returns TRUE or FALSE)

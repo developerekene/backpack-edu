@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { doc, updateDoc } from "firebase/firestore";
-import { db } from "../../lib/firebase";
+import { db, isFirestoreQuotaCooldownActive, isFirestoreQuotaError, triggerFirestoreQuotaCooldown } from "../../lib/firebase";
 
 export const sanitizeForFirestore = <T extends Record<string, any>>(
   record: T,
@@ -63,7 +63,7 @@ export const updateBackpackUserField = async <T extends { id?: string }>(
   field: string,
   updater: (currentList: T[]) => T[],
 ) => {
-  if (!userId) return;
+  if (!userId || isFirestoreQuotaCooldownActive()) return;
   const docRef = doc(db, "backpack", userId);
   try {
     // We cannot reliably use arrayUnion/arrayRemove for complex nested objects
@@ -108,6 +108,9 @@ export const updateBackpackUserField = async <T extends { id?: string }>(
       }
     }
   } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      triggerFirestoreQuotaCooldown();
+    }
     console.error(`Error updating ${field} in backpack/${userId}:`, err);
   }
 };
@@ -117,7 +120,7 @@ export const updateBackpackPersonalInfo = async (
   userId: string,
   updates: Record<string, any>,
 ) => {
-  if (!userId) return;
+  if (!userId || isFirestoreQuotaCooldownActive()) return;
   const docRef = doc(db, "backpack", userId);
   try {
     const { getDoc } = await import("firebase/firestore");
@@ -142,6 +145,9 @@ export const updateBackpackPersonalInfo = async (
       await updateDoc(docRef, { user: updatedUser });
     }
   } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      triggerFirestoreQuotaCooldown();
+    }
     console.error(
       `updateBackpackPersonalInfo for user ${userId} failed:`,
       err,

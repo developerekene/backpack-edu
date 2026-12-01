@@ -460,7 +460,6 @@ export const Navbar = () => {
                       )}
 
                       {currentUser.role === "organization" &&
-                        currentUser.role !== "super_admin" &&
                         currentUser.email?.toLowerCase() !== "ekenehq@gmail.com" && (
                           <Link
                             to="/onboard"

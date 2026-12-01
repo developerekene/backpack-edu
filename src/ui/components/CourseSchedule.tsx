@@ -6,6 +6,7 @@ import { Calendar, Video, Plus, Trash2, PhoneOff } from 'lucide-react';
 import { ProctoringSession } from './ProctoringSession';
 import { LiveKitCall } from './LiveKitCall';
 import { getLiveClassRoomName, getJitsiMeetingUrl, createLiveKitMeetingUrl, getLiveKitDirectUrl, endLiveClassSessionApi, isEventLiveActive } from '../../lib/liveClass';
+import { endWebRtcClassroom } from '../../lib/webrtcSignaling';
 
 export const CourseSchedule = ({
     courseId,
@@ -18,7 +19,7 @@ export const CourseSchedule = ({
     onJoinLiveCall?: (roomName: string) => void;
     onStartLiveCall?: (roomName: string) => void;
 }) => {
-    const { scheduleEvents, addScheduleEvent, updateScheduleEvent, deleteScheduleEvent, organizations } = useAppContext();
+    const { scheduleEvents, addScheduleEvent, updateScheduleEvent, deleteScheduleEvent, endLiveClassSession, organizations } = useAppContext();
     const { currentUser } = useAuth();
     const courseEvents = scheduleEvents.filter(e => e.courseId === courseId).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
     
@@ -247,8 +248,14 @@ export const CourseSchedule = ({
                                                                 <button 
                                                                     onClick={async () => {
                                                                         const room = getEventRoomName(evt);
-                                                                        await endLiveClassSessionApi(room, courseId);
-                                                                        await updateScheduleEvent(evt.id, { isActive: false });
+                                                                        await endWebRtcClassroom(room, currentUser?.id || 'instructor').catch(() => {});
+                                                                        await endLiveClassSessionApi(room, courseId).catch(() => {});
+                                                                        if (endLiveClassSession) {
+                                                                            await endLiveClassSession(courseId, evt.id).catch(() => {});
+                                                                        } else {
+                                                                            const now = Date.now();
+                                                                            await updateScheduleEvent(evt.id, { isActive: false, endedAt: now, updatedAt: now }).catch(() => {});
+                                                                        }
                                                                         setActiveLiveKitRoom(null);
                                                                     }}
                                                                     className="inline-flex items-center px-3 py-2 bg-red-600/20 text-red-400 hover:bg-red-600 hover:text-white rounded-lg text-xs font-bold transition border border-red-500/30"
@@ -276,7 +283,9 @@ export const CourseSchedule = ({
                                                             roomName={getEventRoomName(evt)}
                                                             participantName={participantDisplayName}
                                                             userRole={currentUser?.role}
+                                                            isHost={!isStudent}
                                                             courseId={courseId}
+                                                            onLeaveOnly={() => setActiveLiveKitRoom(null)}
                                                             onClose={() => setActiveLiveKitRoom(null)}
                                                         />
                                                     </div>

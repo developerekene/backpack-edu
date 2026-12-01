@@ -2,12 +2,13 @@ import {
   collection,
   doc,
   setDoc,
+  getDoc,
   getDocs,
   deleteDoc,
   onSnapshot,
   Unsubscribe,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, isFirestoreQuotaCooldownActive, isFirestoreQuotaError, triggerFirestoreQuotaCooldown } from './firebase';
 import { normalizeLiveRoomName } from './liveClass';
 
 export interface WebRtcParticipant {
@@ -32,12 +33,13 @@ export interface WebRtcSignal {
     | 'offer'
     | 'answer'
     | 'candidate'
+    | 'candidates'
     | 'mute-state'
     | 'video-state'
     | 'hand-state'
     | 'chat'
     | 'room-ended';
-  data?: any;
+  data?: unknown;
   createdAt: number;
 }
 
@@ -47,27 +49,152 @@ export interface WebRtcSignal {
  * ensuring connections succeed across different networks, mobile carriers, NATs, and firewalls.
  */
 export const WEBRTC_ICE_SERVERS: RTCIceServer[] = [
-  // Google Global Public STUN
+  // Fast Global Public STUN
   { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun2.l.google.com:19302' },
-  { urls: 'stun:stun3.l.google.com:19302' },
-  { urls: 'stun:stun4.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' },
-  // OpenRelay Public STUN (Port 80)
-  { urls: 'stun:openrelay.metered.ca:80' },
-  // OpenRelay Public TURN (UDP Port 80 & 443 + TCP/TLS Port 443 for strict mobile/corporate NATs)
+  // OpenRelay Public TURN (UDP & TCP/TLS Port 443 for strict mobile/corporate NATs)
   {
     urls: [
       'turn:openrelay.metered.ca:80',
       'turn:openrelay.metered.ca:443',
-      'turn:openrelay.metered.ca:443?transport=tcp',
       'turns:openrelay.metered.ca:443?transport=tcp',
     ],
     username: 'openrelayproject',
     credential: 'openrelayproject',
   },
 ];
+
+async function clearStaleRoomEndedSignals(cleanRoom: string): Promise<void> {
+  if (isFirestoreQuotaCooldownActive()) return;
+  try {
+    const signalsCol = collection(
+      db,
+      'backpack',
+      'webrtc_rooms',
+      'rooms',
+      cleanRoom,
+      'signals'
+    );
+    const snap = await getDocs(signalsCol);
+    await Promise.all(
+      snap.docs
+        .filter((d) => (d.data() as Partial<WebRtcSignal>)?.type === 'room-ended')
+        .map((d) => deleteDoc(d.ref).catch(() => {}))
+    );
+  } catch (err) {
+    if (isFirestoreQuotaError(err)) triggerFirestoreQuotaCooldown();
+  }
+}
+
+/**
+ * Universal room-closure watcher used by both LiveKit Cloud and Native WebRTC rooms.
+ * Ensures every participant disconnects immediately when the host ends the call for everyone.
+ */
+export function watchWebRtcRoomEnd(
+  roomName: string,
+  onRoomEnded: () => void,
+  options?: { isHost?: boolean }
+): () => void {
+  const cleanRoom = normalizeLiveRoomName(roomName);
+  const roomDocRef = doc(db, 'backpack', 'webrtc_rooms', 'rooms', cleanRoom);
+  const signalsCol = collection(
+    db,
+    'backpack',
+    'webrtc_rooms',
+    'rooms',
+    cleanRoom,
+    'signals'
+  );
+
+  const now = Date.now();
+  const sessionStartTime = now;
+  const isHost = Boolean(options?.isHost);
+  let isDisposed = false;
+  let hasObservedActive = isHost;
+  let notified = false;
+
+  const notifyOnce = () => {
+    if (isDisposed || notified) return;
+    notified = true;
+    onRoomEnded();
+  };
+
+  if (isHost) {
+    clearStaleRoomEndedSignals(cleanRoom).catch(() => {});
+    setDoc(
+      roomDocRef,
+      {
+        roomName: cleanRoom,
+        status: 'active',
+        startedAt: now,
+        updatedAt: now,
+      },
+      { merge: true }
+    ).catch(() => {});
+  } else {
+    getDoc(roomDocRef)
+      .then((snap) => {
+        if (isDisposed || !snap.exists()) return;
+        const data = snap.data();
+        const endedAt = Number(data?.endedAt || 0);
+        const startedAt = Number(data?.startedAt || 0);
+        if (
+          data?.status === 'ended' &&
+          endedAt > now - 10 * 60 * 1000 &&
+          (!startedAt || endedAt >= startedAt)
+        ) {
+          notifyOnce();
+        } else if (data?.status === 'active') {
+          hasObservedActive = true;
+        }
+      })
+      .catch(() => {});
+  }
+
+  const unsubRoom = onSnapshot(
+    roomDocRef,
+    (snap) => {
+      if (isDisposed || !snap.exists()) return;
+      const data = snap.data();
+      const endedAt = Number(data?.endedAt || 0);
+      if (data?.status === 'active') {
+        hasObservedActive = true;
+      } else if (
+        data?.status === 'ended' &&
+        (hasObservedActive || endedAt >= sessionStartTime - 5000)
+      ) {
+        notifyOnce();
+      }
+    },
+    () => {}
+  );
+
+  const processedSignalIds = new Set<string>();
+  const unsubSignals = onSnapshot(
+    signalsCol,
+    (snapshot) => {
+      if (isDisposed) return;
+      snapshot.docChanges().forEach((change) => {
+        if (change.type !== 'added') return;
+        if (processedSignalIds.has(change.doc.id)) return;
+        processedSignalIds.add(change.doc.id);
+        const signal = change.doc.data() as WebRtcSignal;
+        if (signal?.type !== 'room-ended') return;
+        if (signal.createdAt && signal.createdAt < sessionStartTime - 5000) {
+          return;
+        }
+        notifyOnce();
+      });
+    },
+    () => {}
+  );
+
+  return () => {
+    isDisposed = true;
+    unsubRoom();
+    unsubSignals();
+  };
+}
 
 /**
  * Registers participant in Firestore room and maintains real-time presence & signaling listeners.
@@ -77,7 +204,9 @@ export function joinWebRtcRoom(
   roomName: string,
   participant: WebRtcParticipant,
   onPeersUpdate: (peers: WebRtcParticipant[]) => void,
-  onSignal: (signal: WebRtcSignal) => void
+  onSignal: (signal: WebRtcSignal) => void,
+  onRoomEnded?: () => void,
+  options?: { isHost?: boolean }
 ): () => void {
   const cleanRoom = normalizeLiveRoomName(roomName);
   const roomDocRef = doc(db, 'backpack', 'webrtc_rooms', 'rooms', cleanRoom);
@@ -93,17 +222,82 @@ export function joinWebRtcRoom(
 
   const now = Date.now();
   const sessionStartTime = now;
+  const isHost = Boolean(options?.isHost);
+  let isLocallyDisposed = false;
+  let hasObservedActive = isHost;
+  let roomEndedNotified = false;
 
-  // 0. Mark room active in Firestore
-  setDoc(
+  const notifyRoomEndedOnce = () => {
+    if (isLocallyDisposed || roomEndedNotified) return;
+    roomEndedNotified = true;
+    onRoomEnded?.();
+  };
+
+  // 0. Mark room active safely: hosts always start a fresh active session; non-hosts never revive a recently ended room
+  if (isHost) {
+    clearStaleRoomEndedSignals(cleanRoom).catch(() => {});
+    setDoc(
+      roomDocRef,
+      {
+        roomName: cleanRoom,
+        status: 'active',
+        startedAt: now,
+        updatedAt: now,
+      },
+      { merge: true }
+    ).catch(() => {});
+  } else {
+    getDoc(roomDocRef)
+      .then((snap) => {
+        if (isLocallyDisposed) return;
+        if (!snap.exists()) {
+          setDoc(
+            roomDocRef,
+            {
+              roomName: cleanRoom,
+              status: 'active',
+              startedAt: now,
+              updatedAt: now,
+            },
+            { merge: true }
+          ).catch(() => {});
+          hasObservedActive = true;
+          return;
+        }
+        const data = snap.data();
+        const endedAt = Number(data?.endedAt || 0);
+        const startedAt = Number(data?.startedAt || 0);
+        if (
+          data?.status === 'ended' &&
+          endedAt > now - 10 * 60 * 1000 &&
+          (!startedAt || endedAt >= startedAt)
+        ) {
+          notifyRoomEndedOnce();
+        } else {
+          hasObservedActive = true;
+        }
+      })
+      .catch(() => {});
+  }
+
+  // 0b. Watch room document directly so all connected clients disconnect immediately when host ends the call
+  const unsubRoomDoc: Unsubscribe = onSnapshot(
     roomDocRef,
-    {
-      roomName: cleanRoom,
-      status: 'active',
-      updatedAt: now,
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      const endedAt = Number(data?.endedAt || 0);
+      if (data?.status === 'active') {
+        hasObservedActive = true;
+      } else if (
+        data?.status === 'ended' &&
+        (hasObservedActive || endedAt >= sessionStartTime - 5000)
+      ) {
+        notifyRoomEndedOnce();
+      }
     },
-    { merge: true }
-  ).catch(() => {});
+    () => {}
+  );
 
   // 1. Write initial participant presence record
   setDoc(
@@ -120,19 +314,23 @@ export function joinWebRtcRoom(
     },
     { merge: true }
   ).catch((err) => {
+    if (isFirestoreQuotaError(err)) triggerFirestoreQuotaCooldown();
     console.warn('[WebRTC Firestore] Join presence write notice:', err);
   });
 
-  // 2. Heartbeat timer: keep lastSeen updated every 12s
+  // 2. Heartbeat timer: keep lastSeen updated every 45s (5-minute cutoff) to preserve Firestore quota
   const heartbeatTimer = setInterval(() => {
+    if (isFirestoreQuotaCooldownActive()) return;
     setDoc(
       participantRef,
       {
         lastSeen: Date.now(),
       },
       { merge: true }
-    ).catch(() => {});
-  }, 12000);
+    ).catch((err) => {
+      if (isFirestoreQuotaError(err)) triggerFirestoreQuotaCooldown();
+    });
+  }, 45000);
 
   // 3. Listen to participants subcollection in real time
   const participantsCol = collection(
@@ -148,7 +346,8 @@ export function joinWebRtcRoom(
     participantsCol,
     (snapshot) => {
       const activePeers: WebRtcParticipant[] = [];
-      const currentCutoff = Date.now() - 60000; // filter out crashed tabs inactive for >60s
+      // Generous 5-minute window avoids dropping peers whose device clocks differ by 1-2 minutes
+      const currentCutoff = Date.now() - 5 * 60 * 1000;
 
       snapshot.forEach((docSnap) => {
         const data = docSnap.data() as WebRtcParticipant;
@@ -190,20 +389,31 @@ export function joinWebRtcRoom(
           const signal = change.doc.data() as WebRtcSignal;
           if (!signal || signal.senderId === participant.id) return;
 
-          // Only process signals intended for this participant or broadcast to all
-          const isForMe =
-            signal.targetId === participant.id ||
-            signal.targetId === null ||
-            signal.targetId === 'all';
+          const isTargetedAtMe = signal.targetId === participant.id;
+          const isBroadcast = signal.targetId === null || signal.targetId === 'all';
+          if (!isTargetedAtMe && !isBroadcast) return;
 
-          // Ignore stale signals from older sessions (>45s before we joined)
-          if (isForMe && (!signal.createdAt || signal.createdAt >= sessionStartTime - 45000)) {
-            onSignal({ ...signal, id: docId });
-
-            // Automatically delete processed point-to-point signals to keep subcollection fast & clean
-            if (signal.targetId === participant.id) {
-              deleteDoc(change.doc.ref).catch(() => {});
+          // Signals targeted directly to our unique sessionInstanceId ALWAYS belong to this session (immune to clock skew).
+          // Broadcast signals use a generous 5-minute window except stale room-ended events from before join.
+          if (isBroadcast) {
+            if (signal.type === 'room-ended') {
+              if (signal.createdAt && signal.createdAt < sessionStartTime - 15000) {
+                return;
+              }
+            } else if (signal.createdAt && signal.createdAt < sessionStartTime - 5 * 60 * 1000) {
+              return;
             }
+          }
+
+          if (signal.type === 'room-ended') {
+            notifyRoomEndedOnce();
+          }
+
+          onSignal({ ...signal, id: docId });
+
+          // Automatically delete processed point-to-point signals to keep subcollection fast & clean
+          if (isTargetedAtMe) {
+            deleteDoc(change.doc.ref).catch(() => {});
           }
         }
       });
@@ -215,7 +425,9 @@ export function joinWebRtcRoom(
 
   // 5. Cleanup on unload / leave
   const cleanup = () => {
+    isLocallyDisposed = true;
     clearInterval(heartbeatTimer);
+    unsubRoomDoc();
     unsubParticipants();
     unsubSignals();
     deleteDoc(participantRef).catch(() => {});
@@ -262,7 +474,9 @@ export async function leaveWebRtcRoomAndCheckEmpty(
 
   try {
     await deleteDoc(participantRef);
-  } catch {}
+  } catch {
+    /* ignore */
+  }
 
   try {
     const participantsCol = collection(
@@ -274,7 +488,7 @@ export async function leaveWebRtcRoomAndCheckEmpty(
       'participants'
     );
     const snap = await getDocs(participantsCol);
-    const currentCutoff = Date.now() - 60000;
+    const currentCutoff = Date.now() - 5 * 60 * 1000;
     let remainingCount = 0;
 
     snap.forEach((docSnap) => {
@@ -328,7 +542,7 @@ export async function sendWebRtcSignal(
   );
   const signalDoc = doc(signalsCol);
 
-  let serializedData: any = null;
+  let serializedData: unknown = null;
   if (signal.data !== undefined && signal.data !== null) {
     try {
       serializedData = JSON.parse(JSON.stringify(signal.data));
@@ -346,6 +560,7 @@ export async function sendWebRtcSignal(
     data: serializedData,
     createdAt: Date.now(),
   }).catch((err) => {
+    if (isFirestoreQuotaError(err)) triggerFirestoreQuotaCooldown();
     console.warn('[WebRTC Firestore] Failed to send signal:', err);
   });
 }
@@ -364,6 +579,7 @@ export async function updateParticipantMediaState(
     handRaised?: boolean;
   }
 ): Promise<void> {
+  if (isFirestoreQuotaCooldownActive()) return;
   const cleanRoom = normalizeLiveRoomName(roomName);
   const participantRef = doc(
     db,
@@ -381,7 +597,9 @@ export async function updateParticipantMediaState(
       lastSeen: Date.now(),
     },
     { merge: true }
-  ).catch(() => {});
+  ).catch((err) => {
+    if (isFirestoreQuotaError(err)) triggerFirestoreQuotaCooldown();
+  });
 }
 
 /**
@@ -423,9 +641,7 @@ export async function endWebRtcClassroom(
       'participants'
     );
     const snap = await getDocs(participantsCol);
-    snap.forEach((docSnap) => {
-      deleteDoc(docSnap.ref).catch(() => {});
-    });
+    await Promise.all(snap.docs.map((docSnap) => deleteDoc(docSnap.ref).catch(() => {})));
   } catch {
     const participantRef = doc(
       db,

@@ -1,8 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { PhoneCall, PhoneOff, Volume2, VolumeX, Video, Building } from "lucide-react";
-import { doc, onSnapshot } from "firebase/firestore";
-import { db } from "../../lib/firebase";
 import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import { isEventLiveActive, getLiveClassRoomName, normalizeLiveRoomName } from "../../lib/liveClass";
@@ -22,7 +20,6 @@ export const IncomingLiveClassCallModal: React.FC = () => {
     scheduleEvents,
     enrollmentRequests,
     orgMembers,
-    refreshData,
     endLiveClassSession,
   } = useAppContext();
   const navigate = useNavigate();
@@ -33,7 +30,9 @@ export const IncomingLiveClassCallModal: React.FC = () => {
       try {
         const saved = sessionStorage.getItem("bp_dismissed_live_calls");
         if (saved) return new Set(JSON.parse(saved));
-      } catch {}
+      } catch {
+        /* ignore */
+      }
     }
     return new Set();
   });
@@ -85,50 +84,6 @@ export const IncomingLiveClassCallModal: React.FC = () => {
 
     return ids;
   }, [currentUser, enrollmentRequests, orgMembers, courses]);
-
-  // Real-time Firestore listener on student's backpack doc & enrolled course org docs
-  // so that the moment an organization starts a live class, the student's screen rings immediately
-  useEffect(() => {
-    if (!currentUser?.id || currentUser.role === "organization") return;
-
-    const watchedDocIds = new Set<string>([currentUser.id]);
-    for (const cid of myStudentCourseIds) {
-      const c = courses.find((course) => course.id === cid);
-      if (c?.orgId) {
-        watchedDocIds.add(c.orgId);
-        if (c.orgId.startsWith("org_")) {
-          watchedDocIds.add(c.orgId.replace(/^org_/, ""));
-        }
-      }
-      if (c?.createdBy) {
-        watchedDocIds.add(c.createdBy);
-      }
-    }
-
-    let isInitial = true;
-    const unsubs = Array.from(watchedDocIds)
-      .slice(0, 10)
-      .map((uid) =>
-        onSnapshot(
-          doc(db, "backpack", uid),
-          () => {
-            if (!isInitial) {
-              refreshData().catch(() => {});
-            }
-          },
-          () => {}
-        )
-      );
-
-    const timer = setTimeout(() => {
-      isInitial = false;
-    }, 1000);
-
-    return () => {
-      clearTimeout(timer);
-      unsubs.forEach((u) => u());
-    };
-  }, [currentUser?.id, currentUser?.role, myStudentCourseIds, courses, refreshData]);
 
   // Check if the user is already inside a live call viewport
   const isAlreadyInLiveViewport = useMemo(() => {
@@ -314,7 +269,9 @@ export const IncomingLiveClassCallModal: React.FC = () => {
             "bp_dismissed_live_calls",
             JSON.stringify(Array.from(next))
           );
-        } catch {}
+        } catch {
+          /* ignore */
+        }
       }
       return next;
     });

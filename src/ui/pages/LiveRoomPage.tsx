@@ -6,7 +6,6 @@ import {
   Check,
   ArrowLeft,
   Globe,
-  Lock,
   Hourglass,
   CheckCircle2,
   XCircle,
@@ -33,7 +32,6 @@ import {
   getStoredGuestIdentity,
   isEventOrganizer,
   saveGuestIdentity,
-  useMyCourses,
 } from "../../lib/eventEligibility";
 
 export const LiveRoomPage: React.FC = () => {
@@ -43,6 +41,8 @@ export const LiveRoomPage: React.FC = () => {
   const { currentUser } = useAuth();
   const {
     organizations,
+    refreshData,
+    isLoadingApp,
   } = useAppContext();
   const {
     events,
@@ -57,6 +57,7 @@ export const LiveRoomPage: React.FC = () => {
 
   const queryName = searchParams.get("name") || "";
   const queryCourseId = searchParams.get("courseId") || undefined;
+  const queryEventId = searchParams.get("eventId") || "";
   const queryRole = searchParams.get("role") || "";
   const queryIsSpeaker =
     queryRole.toLowerCase() === "speaker" ||
@@ -64,23 +65,49 @@ export const LiveRoomPage: React.FC = () => {
     searchParams.get("speaker") === "true" ||
     searchParams.get("speaker") === "1";
 
-  // Resolved clean room name (normalized so all links for a course converge to the same room)
+  // Resolved clean room name from URL
   const effectiveRoomName = useMemo(() => {
     const raw =
       paramRoomName || searchParams.get("room") || "backpack-public-classroom";
     return normalizeLiveRoomName(raw, queryCourseId);
   }, [paramRoomName, searchParams, queryCourseId]);
 
-  // Match any backend AppEvent bound to this room slug
+  // Ensure events are hydrated if user landed directly on /live/... from an invite link
+  const [hydrationTimedOut, setHydrationTimedOut] = useState(false);
+  const hasMatchedQueryEvent = Boolean(queryEventId && events.some((e) => e.id === queryEventId));
+  useEffect(() => {
+    if (events.length === 0 || (queryEventId && !hasMatchedQueryEvent)) {
+      refreshData().catch(() => {});
+    }
+    const timeout = setTimeout(() => setHydrationTimedOut(true), 3000);
+    return () => clearTimeout(timeout);
+  }, [queryEventId, hasMatchedQueryEvent, events.length, refreshData]);
+
+  // Match any backend AppEvent bound to this eventId or room slug
   const matchedEvent = useMemo(
     () =>
+      (queryEventId ? events.find((e) => e.id === queryEventId) : undefined) ||
       events.find(
         (e) =>
-          (e.roomName && e.roomName.toLowerCase() === effectiveRoomName) ||
-          `evt-${e.id}`.toLowerCase() === effectiveRoomName,
+          (e.roomName && normalizeLiveRoomName(e.roomName) === effectiveRoomName) ||
+          normalizeLiveRoomName(`evt-${e.id}`) === effectiveRoomName,
       ),
-    [events, effectiveRoomName],
+    [events, effectiveRoomName, queryEventId],
   );
+
+  // Canonical room name: lock to the matched event's room so all attendees converge to the exact same live room
+  const canonicalRoomName = useMemo(() => {
+    if (matchedEvent) {
+      return normalizeLiveRoomName(matchedEvent.roomName || `evt-${matchedEvent.id}`);
+    }
+    return effectiveRoomName;
+  }, [matchedEvent, effectiveRoomName]);
+
+  const isWaitingForEventHydration =
+    !matchedEvent &&
+    !hydrationTimedOut &&
+    (isLoadingApp || events.length === 0) &&
+    Boolean(queryEventId || effectiveRoomName.startsWith("evt-"));
 
   const [guestIdentity, setGuestIdentity] = useState(() =>
     getStoredGuestIdentity(),
@@ -183,6 +210,7 @@ export const LiveRoomPage: React.FC = () => {
     if (!clean) return;
 
     // Stop preview stream so LiveKit WebRTC engine can acquire clean hardware handles
+    const hadPreviewStream = Boolean(previewStreamRef.current);
     if (previewStreamRef.current) {
       previewStreamRef.current.getTracks().forEach((t) => t.stop());
       previewStreamRef.current = null;
@@ -195,18 +223,24 @@ export const LiveRoomPage: React.FC = () => {
       isGuestSpeaker
     );
     setGuestIdentity(saved);
-    // Give browser driver 120ms to release hardware mic before LiveKit mounts
-    setTimeout(() => {
+    if (hadPreviewStream) {
+      setTimeout(() => {
+        setHasEnteredName(true);
+      }, 40);
+    } else {
       setHasEnteredName(true);
-    }, 120);
+    }
 
     // If this room has an organizer waiting room, immediately dispatch entry request
     if (matchedEvent && eventType === "go_live") {
+      autoRequestedWaitingIdsRef.current.add(`${matchedEvent.id}_${saved.id}`);
       requestJoinEvent(matchedEvent.id, {
         id: saved.id,
         name: saved.name,
         email: saved.email,
-        role: (isGuestSpeaker ? "instructor" : "guest") as any,
+        role: (isGuestSpeaker ? "instructor" : "guest") as "instructor" | "guest",
+      }).catch(() => {
+        autoRequestedWaitingIdsRef.current.delete(`${matchedEvent.id}_${saved.id}`);
       });
     }
   };
@@ -225,7 +259,7 @@ export const LiveRoomPage: React.FC = () => {
   const [copiedAttendeeUrl, setCopiedAttendeeUrl] = useState(false);
   const [copiedSpeakerUrl, setCopiedSpeakerUrl] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
-  const [roomInput, setRoomInput] = useState<string>(effectiveRoomName);
+  const [roomInput, setRoomInput] = useState<string>(canonicalRoomName);
 
   // Event security & waiting-room state
   const eventType = matchedEvent ? normaliseEventType(matchedEvent) : "go_live";
@@ -251,14 +285,68 @@ export const LiveRoomPage: React.FC = () => {
     waitingStatus === "admitted" ||
     attending;
 
+  // Automatically place signed-in or returning attendees into the go_live waiting room on arrival
+  const autoRequestedWaitingIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!matchedEvent || eventType !== "go_live") return;
+    if (isOrganizer || isAdmittedGoLive) return;
+    if (waitingStatus !== null) return;
+    if (!activeParticipantId) return;
+    if (!currentUser && !hasEnteredName) return;
+
+    const reqKey = `${matchedEvent.id}_${activeParticipantId}`;
+    if (autoRequestedWaitingIdsRef.current.has(reqKey)) return;
+    autoRequestedWaitingIdsRef.current.add(reqKey);
+
+    const roleForWaiting: "instructor" | "student" | "guest" = isGuestSpeaker
+      ? "instructor"
+      : currentUser
+      ? currentUser.role === "instructor" ||
+        currentUser.role === "org_admin" ||
+        currentUser.role === "organization"
+        ? "instructor"
+        : "student"
+      : "guest";
+
+    requestJoinEvent(matchedEvent.id, {
+      id: activeParticipantId,
+      name: participantName,
+      email: currentUser?.email || guestIdentity?.email,
+      role: roleForWaiting,
+    }).catch(() => {
+      autoRequestedWaitingIdsRef.current.delete(reqKey);
+    });
+  }, [
+    matchedEvent,
+    eventType,
+    isOrganizer,
+    isAdmittedGoLive,
+    waitingStatus,
+    activeParticipantId,
+    currentUser,
+    hasEnteredName,
+    isGuestSpeaker,
+    participantName,
+    guestIdentity?.email,
+    requestJoinEvent,
+  ]);
+
   // Shortened join URLs that automatically expand to the full classroom link when visited
   const attendeeJoinUrl = useMemo(() => {
-    return getShortAttendeeJoinUrl(effectiveRoomName, matchedEvent?.courseId || queryCourseId);
-  }, [effectiveRoomName, matchedEvent?.courseId, queryCourseId]);
+    return getShortAttendeeJoinUrl(
+      canonicalRoomName,
+      matchedEvent?.courseId || queryCourseId,
+      matchedEvent?.id || queryEventId || undefined,
+    );
+  }, [canonicalRoomName, matchedEvent?.courseId, matchedEvent?.id, queryCourseId, queryEventId]);
 
   const speakerJoinUrl = useMemo(() => {
-    return getShortSpeakerJoinUrl(effectiveRoomName, matchedEvent?.courseId || queryCourseId);
-  }, [effectiveRoomName, matchedEvent?.courseId, queryCourseId]);
+    return getShortSpeakerJoinUrl(
+      canonicalRoomName,
+      matchedEvent?.courseId || queryCourseId,
+      matchedEvent?.id || queryEventId || undefined,
+    );
+  }, [canonicalRoomName, matchedEvent?.courseId, matchedEvent?.id, queryCourseId, queryEventId]);
 
   const handleCopyAttendeeLink = async () => {
     try {
@@ -283,18 +371,16 @@ export const LiveRoomPage: React.FC = () => {
   const handleSwitchRoom = (e: React.FormEvent) => {
     e.preventDefault();
     if (!roomInput.trim()) return;
-    const cleaned = roomInput
-      .toLowerCase()
-      .replace(/[^a-z0-9-]/g, "-")
-      .replace(/-+/g, "-")
-      .replace(/^-+|-+$/g, "");
+    const cleaned = normalizeLiveRoomName(roomInput);
     navigate(`/live/${cleaned}`);
   };
 
+  const isInsideCallStage = (Boolean(currentUser) || hasEnteredName) && isAdmittedGoLive && !isWaitingForEventHydration;
+
   return (
-    <div className="space-y-6 animate-in fade-in duration-300">
+    <div className="space-y-3 sm:space-y-5 animate-in fade-in duration-300">
       {/* Top Header & Breadcrumb Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-800/80 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs">
+      <div className={`flex flex-wrap items-center justify-between gap-2 sm:gap-4 bg-white dark:bg-slate-800/80 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs ${isInsideCallStage ? "p-2.5 sm:p-4" : "p-4 sm:p-5"}`}>
         <div className="flex items-center space-x-3">
           <Link
             to={matchedEvent ? "/events" : "/courses"}
@@ -304,20 +390,15 @@ export const LiveRoomPage: React.FC = () => {
             <ArrowLeft className="w-5 h-5" />
           </Link>
 
-          <div>
-            <div className="flex items-center space-x-2">
+          <div className="min-w-0">
+            <div className="flex items-center space-x-2 min-w-0">
               <Radio className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
-              <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                {matchedEvent ? matchedEvent.title : "Live Classroom:"}{" "}
-                {!matchedEvent && (
-                  <span className="font-mono text-[#0078d4] dark:text-[#04a4ec]">
-                    {effectiveRoomName}
-                  </span>
-                )}
+              <h1 className="text-sm sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight truncate max-w-[190px] sm:max-w-md">
+                {matchedEvent ? matchedEvent.title : `Room: ${canonicalRoomName}`}
               </h1>
             </div>
 
-            <div className="flex items-center space-x-2 text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex-wrap gap-y-1">
+            <div className="hidden sm:flex items-center space-x-2 text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex-wrap gap-y-1">
               <span className="inline-flex items-center text-[#0078d4] dark:text-[#04a4ec] font-semibold">
                 <Globe className="w-3.5 h-3.5 mr-1" />
                 {matchedEvent ? "Scheduled Class Session" : "Direct Link Open Access"}
@@ -342,14 +423,15 @@ export const LiveRoomPage: React.FC = () => {
         </div>
 
         {/* Share & Invite Buttons */}
-        <div className="flex items-center space-x-2 flex-wrap gap-2">
+        <div className="flex items-center space-x-2 shrink-0">
           <button
             type="button"
             onClick={() => setShowShareModal(true)}
             className="px-3 py-2 bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold rounded-xl transition flex items-center space-x-1.5 shadow-xs cursor-pointer"
           >
             <Share2 className="w-3.5 h-3.5" />
-            <span>Invite &amp; Share Call</span>
+            <span className="hidden sm:inline">Invite &amp; Share Call</span>
+            <span className="sm:hidden">Invite</span>
           </button>
 
           <form
@@ -706,6 +788,13 @@ export const LiveRoomPage: React.FC = () => {
             </div>
           </div>
         </div>
+      ) : isWaitingForEventHydration ? (
+        <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-4 shadow-xs">
+          <div className="w-12 h-12 rounded-full border-4 border-[#0078d4]/20 border-t-[#0078d4] animate-spin mx-auto" />
+          <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+            Verifying live event room &amp; waiting room access...
+          </p>
+        </div>
       ) : matchedEvent && !isAdmittedGoLive ? (
         <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
           {waitingStatus === "rejected" ? (
@@ -719,6 +808,14 @@ export const LiveRoomPage: React.FC = () => {
               <p className="text-sm text-slate-600 dark:text-slate-300">
                 The event organizer did not admit your request for this session.
               </p>
+              <div className="pt-2">
+                <Link
+                  to="/events"
+                  className="inline-flex items-center px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold transition"
+                >
+                  Back to Events
+                </Link>
+              </div>
             </>
           ) : (
             <>
@@ -739,23 +836,30 @@ export const LiveRoomPage: React.FC = () => {
       ) : (
         <div className="w-full">
           <LiveKitCall
-            roomName={effectiveRoomName}
+            roomName={canonicalRoomName}
             participantName={participantName}
-            userRole={isGuestSpeaker ? "guest_speaker" : currentUser?.role || "guest"}
+            userRole={
+              isGuestSpeaker
+                ? "guest_speaker"
+                : isOrganizer
+                ? "instructor"
+                : currentUser?.role || "guest"
+            }
+            isHost={isOrganizer}
             courseId={matchedEvent?.courseId || queryCourseId}
-            eventId={matchedEvent?.id}
+            eventId={matchedEvent?.id || queryEventId || undefined}
             eventTitle={matchedEvent?.title}
             initialVideoEnabled={!previewCamOff}
             initialAudioEnabled={!previewMicMuted}
             isGuestSpeaker={isGuestSpeaker}
-            onLeaveOnly={() => navigate("/")}
-            onClose={() => navigate("/")}
+            onLeaveOnly={() => navigate(matchedEvent ? "/events" : "/")}
+            onClose={() => navigate(matchedEvent ? "/events" : "/")}
           />
         </div>
       )}
 
-      {/* Direct Access Strip */}
-      <div className="p-4 bg-slate-100/80 dark:bg-slate-800/40 rounded-2xl border border-slate-200 dark:border-slate-700/60 text-xs text-slate-600 dark:text-slate-400 flex flex-col sm:flex-row items-center justify-between gap-3">
+      {/* Direct Access Strip (hidden on mobile inside active call to maximize call stage) */}
+      <div className={`${isInsideCallStage ? "hidden sm:flex" : "flex"} p-4 bg-slate-100/80 dark:bg-slate-800/40 rounded-2xl border border-slate-200 dark:border-slate-700/60 text-xs text-slate-600 dark:text-slate-400 flex-col sm:flex-row items-center justify-between gap-3`}>
         <div className="flex items-center space-x-2">
           <Globe className="w-4 h-4 text-[#0078d4] shrink-0" />
           <span>
@@ -764,7 +868,7 @@ export const LiveRoomPage: React.FC = () => {
         </div>
         <div className="flex items-center space-x-4 flex-wrap gap-2">
           <span className="font-mono text-[11px] text-slate-500">
-            Room: {effectiveRoomName}
+            Room: {canonicalRoomName}
           </span>
           <button
             type="button"

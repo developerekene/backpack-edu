@@ -253,6 +253,8 @@ export interface User {
   academicHighlights?: string[];
   isDeleted?: boolean;
   plan?: OrgPlanTier;
+  enrolledCourseIds?: string[];
+  courseIds?: string[];
 }
 
 export type OrgPlanTier = "free" | "paid";
@@ -289,6 +291,7 @@ export interface Organization {
   domainVerificationMethod?: "dns" | "html" | "meta";
   // Staff / Org Admins
   admins?: OrganizationAdmin[];
+  adminUserIds?: string[];
 }
 
 export interface AdmissionSession {
@@ -347,7 +350,10 @@ export interface Course {
     | "other";
   instructorName?: string;
   instructorId?: string;
+  instructor?: string;
   instructors?: string[];
+  enrolledStudentIds?: string[];
+  category?: string;
   instructorBio?: string;
   instructorTitle?: string;
   instructorAvatarUrl?: string;
@@ -478,6 +484,7 @@ export interface ReapplicationRecord {
 export interface EnrollmentRequest {
   id: string;
   userId: string;
+  studentId?: string;
   orgId: string;
   courseId: string;
   status: "pending" | "approved" | "rejected" | "cancelled";
@@ -512,6 +519,7 @@ export interface CourseDonation {
   orgId: string;
   amount: number;
   currency: string;
+  donorId?: string;
   donorName?: string;
   donorEmail: string;
   isAnonymous?: boolean;
@@ -723,6 +731,7 @@ export interface Material {
   url?: string;
   type: "pdf" | "doc" | "video" | "link" | "notes";
   content?: string;
+  uploadedBy?: string;
   createdAt?: string;
 }
 
@@ -732,9 +741,10 @@ export interface OrgMember {
   userId?: string;
   name: string;
   email: string;
-  role: "instructor" | "student";
+  role: "instructor" | "student" | "org_admin" | "admin";
   department?: string;
   courseIds?: string[];
+  assignedCourses?: string[];
   joinedAt: string;
   status: "active" | "invited" | "pending" | "graduated";
   requiresPayment?: boolean;
@@ -926,6 +936,7 @@ export interface Submission {
   id: string;
   assessmentId: string;
   userId: string;
+  studentId?: string;
   userName?: string;
   courseId: string;
   submittedAt: string;
@@ -951,6 +962,7 @@ export interface ScheduleEvent {
   type: "lecture" | "meeting" | "exam";
   meetingUrl?: string; // For the video call
   isActive?: boolean;
+  createdAt?: string | number;
   endedAt?: string | number;
   updatedAt?: string | number;
 }
@@ -1030,6 +1042,7 @@ export interface AppEvent {
   description?: string;
   date: string;
   time: string;
+  startTime?: string;
   location: string;
   link?: string;
   roomName?: string;

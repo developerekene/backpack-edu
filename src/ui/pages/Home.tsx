@@ -129,8 +129,9 @@ const Home: React.FC = () => {
   const [showGoLiveModal, setShowGoLiveModal] = useState(false);
   const [showJoinStreamModal, setShowJoinStreamModal] = useState(false);
   const [liveStreamTitle, setLiveStreamTitle] = useState("");
-  const [liveRoomId, setLiveRoomId] = useState("backpack-faculty-live");
+  const [liveRoomId, setLiveRoomId] = useState("");
   const [selectedLiveCourseId, setSelectedLiveCourseId] = useState("");
+  const [selectedLiveEventId, setSelectedLiveEventId] = useState("");
 
   // Backpack Mobile Android launch pre-registration state
   const [preRegisteredPlay, setPreRegisteredPlay] = useState(false);
@@ -1959,8 +1960,21 @@ const Home: React.FC = () => {
                       currentUser.role === "organization" ||
                       currentUser.role === "super_admin"
                     ) {
+                      setLiveRoomId(`bp-live-${Date.now().toString(36)}`);
+                      setSelectedLiveEventId("");
                       setShowGoLiveModal(true);
                     } else {
+                      const firstEvt = goLiveEventsList[0];
+                      setLiveRoomId(
+                        firstEvt
+                          ? (firstEvt.roomName || `evt-${firstEvt.id}`)
+                              .toLowerCase()
+                              .replace(/[^a-z0-9-]/g, "-")
+                              .replace(/-+/g, "-")
+                              .replace(/^-+|-+$/g, "")
+                          : "",
+                      );
+                      setSelectedLiveEventId(firstEvt?.id || "");
                       setShowJoinStreamModal(true);
                     }
                   }}
@@ -2602,10 +2616,20 @@ const Home: React.FC = () => {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                const roomClean = (liveRoomId.trim() || `bp-live-${Date.now()}`)
+                const titleSlug = liveStreamTitle
+                  .trim()
+                  .toLowerCase()
+                  .replace(/[^a-z0-9]+/g, "-")
+                  .replace(/^-+|-+$/g, "")
+                  .slice(0, 28);
+                const rawRoom =
+                  liveRoomId.trim() ||
+                  `evt-${titleSlug || "session"}-${Date.now().toString(36)}`;
+                const roomClean = rawRoom
                   .toLowerCase()
                   .replace(/[^a-z0-9-]/g, "-")
-                  .replace(/-+/g, "-");
+                  .replace(/-+/g, "-")
+                  .replace(/^-+|-+$/g, "");
                 const hostOrg = organizations.find(
                   (o) =>
                     o.ownerId === currentUser.id ||
@@ -2620,7 +2644,7 @@ const Home: React.FC = () => {
                 });
                 const selectedCourse = courses.find((c) => c.id === selectedLiveCourseId);
 
-                addEvent({
+                const createdEvt = addEvent({
                   title: liveStreamTitle.trim() || "Live Session",
                   subject: selectedCourse
                     ? `Go Live session for ${selectedCourse.title}`
@@ -2653,7 +2677,11 @@ const Home: React.FC = () => {
 
                 setShowGoLiveModal(false);
                 if (isSuperAdminUser(currentUser)) {
-                  navigate(`/live/${roomClean}?name=${encodeURIComponent(currentUser.name || "Instructor")}${selectedLiveCourseId ? `&courseId=${selectedLiveCourseId}` : ""}`);
+                  const params = new URLSearchParams();
+                  params.set("eventId", createdEvt.id);
+                  params.set("name", currentUser.name || "Instructor");
+                  if (selectedLiveCourseId) params.set("courseId", selectedLiveCourseId);
+                  navigate(`/live/${roomClean}?${params.toString()}`);
                 } else {
                   navigate("/events");
                 }
@@ -2766,9 +2794,20 @@ const Home: React.FC = () => {
                 const roomClean = (liveRoomId.trim() || "backpack-public-classroom")
                   .toLowerCase()
                   .replace(/[^a-z0-9-]/g, "-")
-                  .replace(/-+/g, "-");
+                  .replace(/-+/g, "-")
+                  .replace(/^-+|-+$/g, "");
+                const matchedEvt =
+                  goLiveEventsList.find((evt) => evt.id === selectedLiveEventId) ||
+                  goLiveEventsList.find(
+                    (evt) =>
+                      (evt.roomName || `evt-${evt.id}`).toLowerCase() === roomClean,
+                  );
+                const params = new URLSearchParams();
+                if (matchedEvt?.id) params.set("eventId", matchedEvt.id);
+                params.set("name", currentUser?.name || "Guest Participant");
+                if (matchedEvt?.courseId) params.set("courseId", matchedEvt.courseId);
                 setShowJoinStreamModal(false);
-                navigate(`/live/${roomClean}?name=${encodeURIComponent(currentUser?.name || "Guest Participant")}`);
+                navigate(`/live/${roomClean}?${params.toString()}`);
               }}
               className="space-y-4 font-body"
             >
@@ -2778,13 +2817,20 @@ const Home: React.FC = () => {
                     Available Go Live Events
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs max-h-44 overflow-y-auto pr-1">
-                    {goLiveEventsList.slice(0, 6).map((evt) => {
-                      const slug = evt.roomName || `evt-${evt.id}`;
+                    {goLiveEventsList.map((evt) => {
+                      const slug = (evt.roomName || `evt-${evt.id}`)
+                        .toLowerCase()
+                        .replace(/[^a-z0-9-]/g, "-")
+                        .replace(/-+/g, "-")
+                        .replace(/^-+|-+$/g, "");
                       return (
                         <button
                           key={evt.id}
                           type="button"
-                          onClick={() => setLiveRoomId(slug)}
+                          onClick={() => {
+                            setLiveRoomId(slug);
+                            setSelectedLiveEventId(evt.id);
+                          }}
                           className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
                             liveRoomId === slug
                               ? "border-[#0078d4] bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] font-bold"

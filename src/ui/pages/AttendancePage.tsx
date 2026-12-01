@@ -792,12 +792,13 @@ export const AttendancePage: React.FC = () => {
         const isCheckedIn = Boolean(
           myEntry && (myEntry.status === "present" || myEntry.status === "late")
         );
+        const recId = rec.id || `${rec.courseId}_${rec.date}`;
         const pin =
           rec.verificationCode ||
           String(
             100000 +
               (Math.abs(
-                rec.id.split("").reduce((a, b) => {
+                recId.split("").reduce((a, b) => {
                   a = (a << 5) - a + b.charCodeAt(0);
                   return a & a;
                 }, 0)
@@ -805,7 +806,7 @@ export const AttendancePage: React.FC = () => {
                 900000)
           );
         items.push({
-          id: rec.id,
+          id: recId,
           recordId: rec.id,
           title: rec.sessionTitle || "Live Roll Call Session",
           courseTitle: rec.courseTitle || "Course",
@@ -2676,7 +2677,7 @@ export const AttendancePage: React.FC = () => {
                                 setGateOperatorNote("");
                                 setGateFeedback({
                                   type: "success",
-                                  message: `${person.name} (${person.role}) clocked OUT at Main Gate at ${nowTime} · Campus time: ${formatGateMinutes(updated.totalCampusMinutes)}.`,
+                                  message: `${person.name} (${person.role}) clocked OUT at Main Gate at ${nowTime} · Campus time: ${updated ? formatGateMinutes(updated.totalCampusMinutes) : "0m"}.`,
                                 });
                                 setTimeout(() => setGateFeedback(null), 5000);
                               } finally {
@@ -3439,6 +3440,7 @@ export const AttendancePage: React.FC = () => {
                                 type="button"
                                 onClick={() => {
                                   const recId = record.id;
+                                  if (!recId) return;
                                   const recTitle = record.sessionTitle || record.courseTitle || "Session";
                                   setAlertConfig({
                                     isOpen: true,
