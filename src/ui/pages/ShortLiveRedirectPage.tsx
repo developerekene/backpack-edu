@@ -1,6 +1,7 @@
 import React, { useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useAppContext } from "../../store/AppContext";
+import { useEventContext } from "../../store/EventContext";
 import {
   getShortLiveCode,
   normalizeLiveRoomName,
@@ -23,6 +24,7 @@ export const ShortLiveRedirectPage: React.FC<ShortLiveRedirectPageProps> = ({
   const { shortCode } = useParams<{ shortCode: string }>();
   const navigate = useNavigate();
   const { courses, scheduleEvents } = useAppContext();
+  const { events: appEvents } = useEventContext();
 
   useEffect(() => {
     let isSubscribed = true;
@@ -38,7 +40,7 @@ export const ShortLiveRedirectPage: React.FC<ShortLiveRedirectPageProps> = ({
         return;
       }
 
-      // 1. Try resolving via cache, loaded courses, or Firestore short_links registry
+      // 1. Try resolving via cache or Firestore short_links registry before course fallback
       const resolvedPath = await resolveShortLiveCode(cleanCode, mode, courses);
       if (!isSubscribed) return;
 
@@ -47,7 +49,23 @@ export const ShortLiveRedirectPage: React.FC<ShortLiveRedirectPageProps> = ({
         return;
       }
 
-      // 2. Also check active scheduleEvents in case the room was created for an event
+      // 2. Check loaded EventContext events (Webinars, Summits, Go Live events)
+      const matchedAppEvent = appEvents.find(
+        (evt) => getShortLiveCode(evt.roomName || `evt-${evt.id}`) === cleanCode,
+      );
+      if (matchedAppEvent) {
+        const cleanRoom = normalizeLiveRoomName(
+          matchedAppEvent.roomName || `evt-${matchedAppEvent.id}`,
+        );
+        const params = new URLSearchParams();
+        if (mode === "speaker") params.set("role", "speaker");
+        params.set("eventId", matchedAppEvent.id);
+        if (matchedAppEvent.courseId) params.set("courseId", matchedAppEvent.courseId);
+        navigate(`/live/${cleanRoom}?${params.toString()}`, { replace: true });
+        return;
+      }
+
+      // 3. Also check active scheduleEvents in case the room was created for a course session
       const matchedEvent = scheduleEvents.find(
         (e) =>
           getShortLiveCode(e.meetingUrl, e.courseId) === cleanCode ||
@@ -74,7 +92,7 @@ export const ShortLiveRedirectPage: React.FC<ShortLiveRedirectPageProps> = ({
         return;
       }
 
-      // 3. Fallback: route directly with the code and preserve speaker role
+      // 4. Fallback: route directly with the code and preserve speaker role
       const fallbackRoom = normalizeLiveRoomName(`course-backpack-c-${cleanCode}`);
       navigate(
         mode === "speaker"
@@ -89,7 +107,7 @@ export const ShortLiveRedirectPage: React.FC<ShortLiveRedirectPageProps> = ({
     return () => {
       isSubscribed = false;
     };
-  }, [shortCode, mode, courses, scheduleEvents, navigate]);
+  }, [shortCode, mode, courses, scheduleEvents, appEvents, navigate]);
 
   return (
     <div className="min-h-[60vh] flex flex-col items-center justify-center p-6 text-center">

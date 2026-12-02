@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { LiveKitCall } from "./LiveKitCall";
+import { normalizeLiveRoomName } from "../../lib/liveClass";
 import {
   X,
   CalendarDays,
@@ -23,6 +24,10 @@ import {
   Check,
   XCircle,
   ExternalLink,
+  Download,
+  ChevronDown,
+  ChevronUp,
+  Trash2,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../store/AuthContext";
@@ -131,6 +136,8 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     enrollmentRequests,
     orgJoinRequests,
     courses,
+    attendanceRecords,
+    deleteAttendanceRecord,
   } = useAppContext();
   const { myCourseIds, myCourseTypes, myCourses } = useMyCourses();
   const {
@@ -189,8 +196,101 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   const attendanceCount = getAttendanceCount(event.id);
   const waitingStatus = getWaitingRoomStatus(event.id, activeParticipantId);
   const waitingParticipants = getWaitingParticipants(event.id);
-  const roomSlug = event.roomName || `evt-${event.id}`;
+  const roomSlug = normalizeLiveRoomName(event.roomName || `evt-${event.id}`);
   const [isLiveStageOpen, setIsLiveStageOpen] = useState(false);
+  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
+
+  const eventAttendanceSessions = React.useMemo(() => {
+    return attendanceRecords
+      .filter(
+        (r) =>
+          r.eventId === event.id ||
+          r.courseId === event.id ||
+          (roomSlug && r.roomName === roomSlug) ||
+          (roomSlug && r.location?.includes(roomSlug)),
+      )
+      .sort((a, b) => (b.startMs || 0) - (a.startMs || 0));
+  }, [attendanceRecords, event.id, roomSlug]);
+
+  const uniqueLiveAttendeesCount = React.useMemo(() => {
+    const ids = new Set<string>();
+    eventAttendanceSessions.forEach((sess) => {
+      (sess.entries || []).forEach((e) => {
+        if (e.userId) ids.add(e.userId);
+      });
+    });
+    return ids.size;
+  }, [eventAttendanceSessions]);
+
+  const handleExportEventAttendanceCsv = () => {
+    const escapeCsv = (val: unknown) => {
+      const s = String(val ?? "");
+      return `"${s.replace(/"/g, '""')}"`;
+    };
+    const headers = [
+      "Event Title",
+      "Session Date",
+      "Session Title",
+      "Session Status",
+      "Participant Name",
+      "Email",
+      "Role",
+      "Status",
+      "Check-In Time",
+      "Check-Out Time",
+      "Duration (mins)",
+    ];
+    const rows: string[] = [headers.map(escapeCsv).join(",")];
+    eventAttendanceSessions.forEach((sess) => {
+      const entries = sess.entries || [];
+      if (entries.length === 0) {
+        rows.push(
+          [
+            event.title,
+            sess.date,
+            sess.sessionTitle || event.title,
+            sess.sessionStatus || "ended",
+            "—",
+            "—",
+            "—",
+            "—",
+            sess.startTime || "—",
+            sess.endTime || "—",
+            0,
+          ]
+            .map(escapeCsv)
+            .join(","),
+        );
+      } else {
+        entries.forEach((entry) => {
+          rows.push(
+            [
+              event.title,
+              sess.date,
+              sess.sessionTitle || event.title,
+              sess.sessionStatus || "ended",
+              entry.userName,
+              entry.userEmail || "—",
+              entry.participantRoleLabel || entry.role,
+              entry.status,
+              entry.checkInTime || "—",
+              entry.checkOutTime || (entry.activeInClass ? "In Call" : "—"),
+              entry.durationMinutes || 0,
+            ]
+              .map(escapeCsv)
+              .join(","),
+          );
+        });
+      }
+    });
+    const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${roomSlug || event.id}_attendance.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   const audienceLabel = eventAudienceLabel(event);
   const enrolledCourse = resolveEnrolledCourse(event, myCourses);
@@ -201,11 +301,13 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   /* ---- Actions ---- */
   const handleEnterLiveRoom = () => {
     onClose();
-    navigate(
-      `/live/${roomSlug}?name=${encodeURIComponent(displayName)}${
-        event.courseId ? `&courseId=${encodeURIComponent(event.courseId)}` : ""
-      }`,
-    );
+    const params = new URLSearchParams();
+    params.set("eventId", event.id);
+    params.set("name", displayName);
+    if (event.courseId) {
+      params.set("courseId", event.courseId);
+    }
+    navigate(`/live/${roomSlug}?${params.toString()}`);
   };
 
   const handleJoinPrivateEvent = () => {
@@ -421,7 +523,11 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
             <DetailRow
               icon={Users}
               label="Attendance"
-              value={`${attendanceCount} admitted / attending`}
+              value={
+                isOrganizer && eventAttendanceSessions.length > 0
+                  ? `${attendanceCount} admitted · ${uniqueLiveAttendeesCount} attended live (${eventAttendanceSessions.length} session${eventAttendanceSessions.length === 1 ? "" : "s"})`
+                  : `${attendanceCount} admitted / attending`
+              }
             />
             <DetailRow
               icon={Building2}
@@ -537,6 +643,180 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ---------------- HOST VIEW: LIVE SESSION ATTENDANCE ---------------- */}
+          {(isOrganizer || isSuperAdmin) && (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-800/60 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Users className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                    Host Live Session Attendance ({eventAttendanceSessions.length})
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Automatic check-in, check-out, and duration logs captured for every live session of this event.
+                  </p>
+                </div>
+
+                {eventAttendanceSessions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleExportEventAttendanceCsv}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#0078d4] dark:text-[#04a4ec]" />
+                    Export CSV
+                  </button>
+                )}
+              </div>
+
+              {eventAttendanceSessions.length === 0 ? (
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/60 p-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No live sessions recorded yet. When you or participants enter the Live Event Room, attendance is logged here automatically.
+                </div>
+              ) : (
+                <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                  {eventAttendanceSessions.map((sess, idx) => {
+                    const sessKey = sess.id || `${sess.date}_${sess.startMs || idx}`;
+                    const entries = sess.entries || [];
+                    const isExpanded =
+                      expandedSessionId !== null
+                        ? expandedSessionId === sessKey
+                        : idx === 0;
+                    const isLive = sess.sessionStatus === "live";
+
+                    return (
+                      <div
+                        key={sessKey}
+                        className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-900/60 overflow-hidden"
+                      >
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() =>
+                            setExpandedSessionId(isExpanded ? "" : sessKey)
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              setExpandedSessionId(isExpanded ? "" : sessKey);
+                            }
+                          }}
+                          className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-100/70 dark:hover:bg-slate-800/50 transition cursor-pointer"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-bold font-mono tabular-nums text-slate-800 dark:text-slate-100">
+                                {sess.date}
+                              </span>
+                              <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                {sess.startTime || "—"}
+                                {sess.endTime ? ` – ${sess.endTime}` : ""}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                                  isLive
+                                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25"
+                                    : "bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                                }`}
+                              >
+                                {isLive ? "Live Now" : "Ended"}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {entries.length} participant{entries.length === 1 ? "" : "s"} · Avg {sess.avgEngagementMinutes || 1}m
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {sess.id && (
+                              <button
+                                type="button"
+                                title="Delete session attendance log"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void deleteAttendanceRecord(sess.id!);
+                                }}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 transition cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {isExpanded ? (
+                              <ChevronUp className="w-4 h-4 text-slate-400" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4 text-slate-400" />
+                            )}
+                          </div>
+                        </div>
+
+                        {isExpanded && (
+                          <div className="border-t border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-900/90 overflow-x-auto">
+                            {entries.length === 0 ? (
+                              <p className="p-3 text-[11px] text-slate-500 dark:text-slate-400 text-center">
+                                No attendee entries recorded for this session.
+                              </p>
+                            ) : (
+                              <table className="w-full text-left text-[11px]">
+                                <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-500 dark:text-slate-400 uppercase tracking-wider text-[10px] border-b border-slate-100 dark:border-slate-800">
+                                  <tr>
+                                    <th className="py-2 px-3 font-bold">Participant</th>
+                                    <th className="py-2 px-3 font-bold">Role</th>
+                                    <th className="py-2 px-3 font-bold">Check-In</th>
+                                    <th className="py-2 px-3 font-bold">Check-Out</th>
+                                    <th className="py-2 px-3 font-bold text-right">Duration</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                  {entries.map((entry, eIdx) => (
+                                    <tr key={entry.id || `${entry.userId}_${eIdx}`}>
+                                      <td className="py-2 px-3">
+                                        <p className="font-semibold text-slate-900 dark:text-white">
+                                          {entry.userName}
+                                        </p>
+                                        {entry.userEmail && (
+                                          <p className="text-[10px] text-slate-400 truncate max-w-[160px]">
+                                            {entry.userEmail}
+                                          </p>
+                                        )}
+                                      </td>
+                                      <td className="py-2 px-3 text-slate-600 dark:text-slate-300">
+                                        {entry.participantRoleLabel ||
+                                          (entry.role === "instructor" ? "Host / Instructor" : "Attendee")}
+                                      </td>
+                                      <td className="py-2 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                                        {entry.checkInTime || "—"}
+                                      </td>
+                                      <td className="py-2 px-3 font-mono tabular-nums">
+                                        {entry.checkOutTime ? (
+                                          <span className="text-slate-600 dark:text-slate-300">
+                                            {entry.checkOutTime}
+                                          </span>
+                                        ) : entry.activeInClass ? (
+                                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                                            In Call
+                                          </span>
+                                        ) : (
+                                          <span className="text-slate-400">—</span>
+                                        )}
+                                      </td>
+                                      <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200">
+                                        {entry.durationMinutes || 1}m
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -847,10 +1127,12 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
           <LiveKitCall
             roomName={roomSlug}
             participantName={displayName}
-            userRole={currentUser?.role || "student"}
+            userRole={isOrganizer ? "instructor" : currentUser?.role || "student"}
+            isHost={isOrganizer}
             courseId={event.courseId}
             eventId={event.id}
             eventTitle={event.title}
+            onLeaveOnly={() => setIsLiveStageOpen(false)}
             onClose={() => setIsLiveStageOpen(false)}
           />
         </div>

@@ -1,13 +1,3 @@
-import {
-  collection,
-  doc,
-  setDoc,
-  getDocs,
-  deleteDoc,
-  onSnapshot,
-  Unsubscribe,
-} from 'firebase/firestore';
-import { db } from './firebase';
 import { normalizeLiveRoomName } from './liveClass';
 
 export interface WebRtcParticipant {
@@ -32,12 +22,13 @@ export interface WebRtcSignal {
     | 'offer'
     | 'answer'
     | 'candidate'
+    | 'candidates'
     | 'mute-state'
     | 'video-state'
     | 'hand-state'
     | 'chat'
     | 'room-ended';
-  data?: any;
+  data?: unknown;
   createdAt: number;
 }
 
@@ -47,21 +38,12 @@ export interface WebRtcSignal {
  * ensuring connections succeed across different networks, mobile carriers, NATs, and firewalls.
  */
 export const WEBRTC_ICE_SERVERS: RTCIceServer[] = [
-  // Google Global Public STUN
   { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun2.l.google.com:19302' },
-  { urls: 'stun:stun3.l.google.com:19302' },
-  { urls: 'stun:stun4.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' },
-  // OpenRelay Public STUN (Port 80)
-  { urls: 'stun:openrelay.metered.ca:80' },
-  // OpenRelay Public TURN (UDP Port 80 & 443 + TCP/TLS Port 443 for strict mobile/corporate NATs)
   {
     urls: [
       'turn:openrelay.metered.ca:80',
       'turn:openrelay.metered.ca:443',
-      'turn:openrelay.metered.ca:443?transport=tcp',
       'turns:openrelay.metered.ca:443?transport=tcp',
     ],
     username: 'openrelayproject',
@@ -69,160 +51,241 @@ export const WEBRTC_ICE_SERVERS: RTCIceServer[] = [
   },
 ];
 
+const postJson = async (url: string, body: unknown): Promise<Response | null> => {
+  try {
+    return await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    return null;
+  }
+};
+
+const openRoomBroadcastChannel = (cleanRoom: string): BroadcastChannel | null => {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return null;
+  try {
+    return new BroadcastChannel(`bp_room_${cleanRoom}`);
+  } catch {
+    return null;
+  }
+};
+
 /**
- * Registers participant in Firestore room and maintains real-time presence & signaling listeners.
- * Works globally in production (Firebase Hosting) and localhost with zero custom server dependency.
+ * Marks a live room active on the signaling server without touching Firestore.
+ */
+export async function markWebRtcRoomActive(roomName: string): Promise<void> {
+  const cleanRoom = normalizeLiveRoomName(roomName);
+  await postJson('/api/webrtc/start-room', { room: cleanRoom });
+}
+
+/**
+ * Zero-Firebase room-closure watcher used by LiveKit Cloud rooms and CourseDetails.
+ * Connects over direct Server-Sent Events (/api/webrtc/events) + BroadcastChannel
+ * so every participant disconnects immediately when the host ends the call for everyone.
+ */
+export function watchWebRtcRoomEnd(
+  roomName: string,
+  onRoomEnded: () => void,
+  options?: { isHost?: boolean; notifyOnEmpty?: boolean }
+): () => void {
+  const cleanRoom = normalizeLiveRoomName(roomName);
+  const watcherId = `watcher_${Math.random().toString(36).slice(2, 10)}`;
+  const isHost = Boolean(options?.isHost);
+  const notifyOnEmpty = Boolean(options?.notifyOnEmpty);
+  const sessionStartTime = Date.now();
+  let isDisposed = false;
+  let notified = false;
+  let hasObservedActive = isHost;
+
+  const notifyOnce = () => {
+    if (isDisposed || notified) return;
+    notified = true;
+    onRoomEnded();
+  };
+
+  if (isHost) {
+    postJson('/api/webrtc/start-room', { room: cleanRoom }).catch(() => {});
+  }
+
+  const bc = openRoomBroadcastChannel(cleanRoom);
+  if (bc) {
+    bc.onmessage = (ev) => {
+      if (isDisposed) return;
+      if (ev.data?.type === 'room-ended') {
+        notifyOnce();
+      } else if (ev.data?.type === 'room-status' && ev.data?.status === 'empty' && notifyOnEmpty && hasObservedActive) {
+        notifyOnce();
+      }
+    };
+  }
+
+  let eventSource: EventSource | null = null;
+  if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
+    const qs = new URLSearchParams({
+      room: cleanRoom,
+      userId: watcherId,
+      watcherOnly: '1',
+      isHost: isHost ? '1' : '0',
+    });
+    eventSource = new EventSource(`/api/webrtc/events?${qs.toString()}`);
+    eventSource.onmessage = (event) => {
+      if (isDisposed) return;
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'init') {
+          if (msg.roomStatus === 'active') {
+            hasObservedActive = true;
+          } else if (
+            !isHost &&
+            msg.roomStatus === 'ended' &&
+            msg.endedAt &&
+            Number(msg.endedAt) > Date.now() - 10 * 60 * 1000 &&
+            (!msg.startedAt || Number(msg.endedAt) >= Number(msg.startedAt))
+          ) {
+            notifyOnce();
+          }
+        } else if (msg.type === 'room-ended') {
+          if (!msg.createdAt || Number(msg.createdAt) >= sessionStartTime - 5000) {
+            notifyOnce();
+          }
+        } else if (msg.type === 'room-status') {
+          if (msg.status === 'active') {
+            hasObservedActive = true;
+          } else if (msg.status === 'ended' && (hasObservedActive || Number(msg.endedAt || 0) >= sessionStartTime - 5000)) {
+            notifyOnce();
+          } else if (msg.status === 'empty' && notifyOnEmpty && hasObservedActive) {
+            notifyOnce();
+          }
+        }
+      } catch {
+        /* ignore malformed SSE payload */
+      }
+    };
+  }
+
+  return () => {
+    isDisposed = true;
+    eventSource?.close();
+    bc?.close();
+  };
+}
+
+/**
+ * Connects participant directly to the server's zero-Firebase real-time SSE signaling engine.
  */
 export function joinWebRtcRoom(
   roomName: string,
   participant: WebRtcParticipant,
   onPeersUpdate: (peers: WebRtcParticipant[]) => void,
-  onSignal: (signal: WebRtcSignal) => void
+  onSignal: (signal: WebRtcSignal) => void,
+  onRoomEnded?: () => void,
+  options?: { isHost?: boolean }
 ): () => void {
   const cleanRoom = normalizeLiveRoomName(roomName);
-  const roomDocRef = doc(db, 'backpack', 'webrtc_rooms', 'rooms', cleanRoom);
-  const participantRef = doc(
-    db,
-    'backpack',
-    'webrtc_rooms',
-    'rooms',
-    cleanRoom,
-    'participants',
-    participant.id
-  );
+  const isHost = Boolean(options?.isHost);
+  const sessionStartTime = Date.now();
+  let isLocallyDisposed = false;
+  let roomEndedNotified = false;
+  let hasObservedActive = isHost;
 
-  const now = Date.now();
-  const sessionStartTime = now;
-
-  // 0. Mark room active in Firestore
-  setDoc(
-    roomDocRef,
-    {
-      roomName: cleanRoom,
-      status: 'active',
-      updatedAt: now,
-    },
-    { merge: true }
-  ).catch(() => {});
-
-  // 1. Write initial participant presence record
-  setDoc(
-    participantRef,
-    {
-      id: participant.id,
-      displayName: participant.displayName || 'Participant',
-      role: participant.role || 'student',
-      isMuted: Boolean(participant.isMuted),
-      isVideoOff: Boolean(participant.isVideoOff),
-      handRaised: Boolean(participant.handRaised),
-      joinedAt: now,
-      lastSeen: now,
-    },
-    { merge: true }
-  ).catch((err) => {
-    console.warn('[WebRTC Firestore] Join presence write notice:', err);
-  });
-
-  // 2. Heartbeat timer: keep lastSeen updated every 12s
-  const heartbeatTimer = setInterval(() => {
-    setDoc(
-      participantRef,
-      {
-        lastSeen: Date.now(),
-      },
-      { merge: true }
-    ).catch(() => {});
-  }, 12000);
-
-  // 3. Listen to participants subcollection in real time
-  const participantsCol = collection(
-    db,
-    'backpack',
-    'webrtc_rooms',
-    'rooms',
-    cleanRoom,
-    'participants'
-  );
-
-  const unsubParticipants: Unsubscribe = onSnapshot(
-    participantsCol,
-    (snapshot) => {
-      const activePeers: WebRtcParticipant[] = [];
-      const currentCutoff = Date.now() - 60000; // filter out crashed tabs inactive for >60s
-
-      snapshot.forEach((docSnap) => {
-        const data = docSnap.data() as WebRtcParticipant;
-        if (data && data.id && data.id !== participant.id) {
-          if (!data.lastSeen || data.lastSeen > currentCutoff) {
-            activePeers.push(data);
-          }
-        }
-      });
-
-      onPeersUpdate(activePeers);
-    },
-    (err) => {
-      console.warn('[WebRTC Firestore] participants snapshot warning:', err);
-    }
-  );
-
-  // 4. Listen to incoming signals subcollection in real time
-  const signalsCol = collection(
-    db,
-    'backpack',
-    'webrtc_rooms',
-    'rooms',
-    cleanRoom,
-    'signals'
-  );
-
-  const processedSignalIds = new Set<string>();
-
-  const unsubSignals: Unsubscribe = onSnapshot(
-    signalsCol,
-    (snapshot) => {
-      snapshot.docChanges().forEach((change) => {
-        if (change.type === 'added') {
-          const docId = change.doc.id;
-          if (processedSignalIds.has(docId)) return;
-          processedSignalIds.add(docId);
-
-          const signal = change.doc.data() as WebRtcSignal;
-          if (!signal || signal.senderId === participant.id) return;
-
-          // Only process signals intended for this participant or broadcast to all
-          const isForMe =
-            signal.targetId === participant.id ||
-            signal.targetId === null ||
-            signal.targetId === 'all';
-
-          // Ignore stale signals from older sessions (>45s before we joined)
-          if (isForMe && (!signal.createdAt || signal.createdAt >= sessionStartTime - 45000)) {
-            onSignal({ ...signal, id: docId });
-
-            // Automatically delete processed point-to-point signals to keep subcollection fast & clean
-            if (signal.targetId === participant.id) {
-              deleteDoc(change.doc.ref).catch(() => {});
-            }
-          }
-        }
-      });
-    },
-    (err) => {
-      console.warn('[WebRTC Firestore] signals snapshot warning:', err);
-    }
-  );
-
-  // 5. Cleanup on unload / leave
-  const cleanup = () => {
-    clearInterval(heartbeatTimer);
-    unsubParticipants();
-    unsubSignals();
-    deleteDoc(participantRef).catch(() => {});
+  const notifyRoomEndedOnce = () => {
+    if (isLocallyDisposed || roomEndedNotified) return;
+    roomEndedNotified = true;
+    onRoomEnded?.();
   };
 
+  const bc = openRoomBroadcastChannel(cleanRoom);
+  if (bc) {
+    bc.onmessage = (ev) => {
+      if (isLocallyDisposed) return;
+      if (ev.data?.type === 'room-ended') {
+        notifyRoomEndedOnce();
+      }
+    };
+  }
+
+  let eventSource: EventSource | null = null;
+  if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
+    const qs = new URLSearchParams({
+      room: cleanRoom,
+      userId: participant.id,
+      userName: participant.displayName || 'Participant',
+      role: participant.role || 'student',
+      isHost: isHost ? '1' : '0',
+      isMuted: participant.isMuted ? '1' : '0',
+      isVideoOff: participant.isVideoOff ? '1' : '0',
+      handRaised: participant.handRaised ? '1' : '0',
+    });
+
+    eventSource = new EventSource(`/api/webrtc/events?${qs.toString()}`);
+    eventSource.onmessage = (event) => {
+      if (isLocallyDisposed) return;
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'init') {
+          if (msg.roomStatus === 'active') {
+            hasObservedActive = true;
+          } else if (
+            !isHost &&
+            msg.roomStatus === 'ended' &&
+            msg.endedAt &&
+            Number(msg.endedAt) > Date.now() - 10 * 60 * 1000 &&
+            (!msg.startedAt || Number(msg.endedAt) >= Number(msg.startedAt))
+          ) {
+            notifyRoomEndedOnce();
+            return;
+          }
+          if (Array.isArray(msg.peers)) {
+            onPeersUpdate(msg.peers);
+          }
+        } else if (msg.type === 'peers' && Array.isArray(msg.peers)) {
+          onPeersUpdate(msg.peers);
+        } else if (msg.type === 'room-status') {
+          if (msg.status === 'active') {
+            hasObservedActive = true;
+          } else if (msg.status === 'ended' && (hasObservedActive || Number(msg.endedAt || 0) >= sessionStartTime - 5000)) {
+            notifyRoomEndedOnce();
+          }
+        } else if (msg.type === 'room-ended') {
+          notifyRoomEndedOnce();
+          onSignal({
+            senderId: msg.senderId || 'host',
+            senderName: msg.senderName || 'Host',
+            targetId: null,
+            type: 'room-ended',
+            createdAt: Number(msg.createdAt || Date.now()),
+          });
+        } else if (msg.type && msg.senderId && msg.senderId !== participant.id) {
+          onSignal({
+            senderId: msg.senderId,
+            senderName: msg.senderName || 'Participant',
+            senderRole: msg.senderRole || 'Learner',
+            targetId: msg.targetId ?? null,
+            type: msg.type,
+            data: msg.data,
+            createdAt: Number(msg.createdAt || Date.now()),
+          });
+        }
+      } catch {
+        /* ignore parse notice */
+      }
+    };
+  }
+
   const handleBeforeUnload = () => {
-    deleteDoc(participantRef).catch(() => {});
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      try {
+        const blob = new Blob(
+          [JSON.stringify({ room: cleanRoom, userId: participant.id })],
+          { type: 'application/json' }
+        );
+        navigator.sendBeacon('/api/webrtc/leave', blob);
+      } catch {
+        /* ignore */
+      }
+    }
   };
 
   if (typeof window !== 'undefined') {
@@ -231,127 +294,61 @@ export function joinWebRtcRoom(
   }
 
   return () => {
+    isLocallyDisposed = true;
     if (typeof window !== 'undefined') {
       window.removeEventListener('beforeunload', handleBeforeUnload);
       window.removeEventListener('pagehide', handleBeforeUnload);
     }
-    cleanup();
+    eventSource?.close();
+    bc?.close();
+    postJson('/api/webrtc/leave', { room: cleanRoom, userId: participant.id }).catch(() => {});
   };
 }
 
 /**
- * Removes a leaving participant from Firestore and checks whether any active participants remain.
- * If 0 active participants remain (the last person just left), marks the room as 'empty' / dropped
- * and returns `{ isRoomNowEmpty: true }` so the caller can drop the live session completely.
+ * Removes a leaving participant via direct server call and checks whether any active participants remain.
  */
 export async function leaveWebRtcRoomAndCheckEmpty(
   roomName: string,
   userId: string
 ): Promise<{ isRoomNowEmpty: boolean; remainingCount: number }> {
   const cleanRoom = normalizeLiveRoomName(roomName);
-  const roomDocRef = doc(db, 'backpack', 'webrtc_rooms', 'rooms', cleanRoom);
-  const participantRef = doc(
-    db,
-    'backpack',
-    'webrtc_rooms',
-    'rooms',
-    cleanRoom,
-    'participants',
-    userId
-  );
-
   try {
-    await deleteDoc(participantRef);
-  } catch {}
-
-  try {
-    const participantsCol = collection(
-      db,
-      'backpack',
-      'webrtc_rooms',
-      'rooms',
-      cleanRoom,
-      'participants'
-    );
-    const snap = await getDocs(participantsCol);
-    const currentCutoff = Date.now() - 60000;
-    let remainingCount = 0;
-
-    snap.forEach((docSnap) => {
-      const data = docSnap.data() as WebRtcParticipant;
-      if (data && data.id && data.id !== userId) {
-        if (!data.lastSeen || data.lastSeen > currentCutoff) {
-          remainingCount++;
-        } else {
-          // Clean up stale crashed tab record
-          deleteDoc(docSnap.ref).catch(() => {});
-        }
-      }
-    });
-
-    if (remainingCount === 0) {
-      await setDoc(
-        roomDocRef,
-        {
-          roomName: cleanRoom,
-          status: 'empty',
-          endedAt: Date.now(),
-          updatedAt: Date.now(),
-        },
-        { merge: true }
-      ).catch(() => {});
-      return { isRoomNowEmpty: true, remainingCount: 0 };
+    const res = await postJson('/api/webrtc/leave', { room: cleanRoom, userId });
+    if (res && res.ok) {
+      const data = await res.json();
+      return {
+        isRoomNowEmpty: Boolean(data?.isRoomNowEmpty),
+        remainingCount: Number(data?.remainingCount || 0),
+      };
     }
-
-    return { isRoomNowEmpty: false, remainingCount };
   } catch {
-    return { isRoomNowEmpty: false, remainingCount: 0 };
+    /* ignore */
   }
+  return { isRoomNowEmpty: false, remainingCount: 0 };
 }
 
 /**
- * Sends a WebRTC signal (offer, answer, ICE candidate, mute/video state, chat) via Firestore.
- * Plain-serializes SDP & ICE candidate objects so Firestore never rejects browser prototype objects.
+ * Sends a WebRTC signal directly through the Express SSE relay (zero Firestore).
  */
 export async function sendWebRtcSignal(
   roomName: string,
   signal: Omit<WebRtcSignal, 'createdAt'>
 ): Promise<void> {
   const cleanRoom = normalizeLiveRoomName(roomName);
-  const signalsCol = collection(
-    db,
-    'backpack',
-    'webrtc_rooms',
-    'rooms',
-    cleanRoom,
-    'signals'
-  );
-  const signalDoc = doc(signalsCol);
-
-  let serializedData: any = null;
-  if (signal.data !== undefined && signal.data !== null) {
-    try {
-      serializedData = JSON.parse(JSON.stringify(signal.data));
-    } catch {
-      serializedData = null;
-    }
-  }
-
-  await setDoc(signalDoc, {
+  await postJson('/api/webrtc/signal', {
+    room: cleanRoom,
     senderId: signal.senderId,
     senderName: signal.senderName || 'Participant',
     senderRole: signal.senderRole || 'student',
     targetId: signal.targetId ?? null,
     type: signal.type,
-    data: serializedData,
-    createdAt: Date.now(),
-  }).catch((err) => {
-    console.warn('[WebRTC Firestore] Failed to send signal:', err);
+    data: signal.data ?? null,
   });
 }
 
 /**
- * Updates participant media/profile state (name, microphone muted, camera off, hand raised) in Firestore.
+ * Updates participant media/profile state directly in the server room registry.
  */
 export async function updateParticipantMediaState(
   roomName: string,
@@ -365,77 +362,34 @@ export async function updateParticipantMediaState(
   }
 ): Promise<void> {
   const cleanRoom = normalizeLiveRoomName(roomName);
-  const participantRef = doc(
-    db,
-    'backpack',
-    'webrtc_rooms',
-    'rooms',
-    cleanRoom,
-    'participants',
-    userId
-  );
-  await setDoc(
-    participantRef,
-    {
-      ...state,
-      lastSeen: Date.now(),
-    },
-    { merge: true }
-  ).catch(() => {});
+  await postJson('/api/webrtc/state', {
+    room: cleanRoom,
+    userId,
+    ...state,
+  });
 }
 
 /**
- * Ends a WebRTC classroom session across all participants (throws everyone out of the call).
+ * Ends a live room globally across all participants (direct SSE + BroadcastChannel, zero Firestore).
  */
 export async function endWebRtcClassroom(
   roomName: string,
   senderId: string
 ): Promise<void> {
   const cleanRoom = normalizeLiveRoomName(roomName);
-  const roomDocRef = doc(db, 'backpack', 'webrtc_rooms', 'rooms', cleanRoom);
-
-  await sendWebRtcSignal(cleanRoom, {
-    senderId,
-    senderName: 'Host',
-    targetId: null,
-    type: 'room-ended',
-  });
-
-  await setDoc(
-    roomDocRef,
-    {
-      roomName: cleanRoom,
-      status: 'ended',
-      endedAt: Date.now(),
-      updatedAt: Date.now(),
-    },
-    { merge: true }
-  ).catch(() => {});
-
-  // Delete all participant documents so the room is completely cleared
-  try {
-    const participantsCol = collection(
-      db,
-      'backpack',
-      'webrtc_rooms',
-      'rooms',
-      cleanRoom,
-      'participants'
-    );
-    const snap = await getDocs(participantsCol);
-    snap.forEach((docSnap) => {
-      deleteDoc(docSnap.ref).catch(() => {});
-    });
-  } catch {
-    const participantRef = doc(
-      db,
-      'backpack',
-      'webrtc_rooms',
-      'rooms',
-      cleanRoom,
-      'participants',
-      senderId
-    );
-    await deleteDoc(participantRef).catch(() => {});
+  const bc = openRoomBroadcastChannel(cleanRoom);
+  if (bc) {
+    try {
+      bc.postMessage({ type: 'room-ended', senderId, createdAt: Date.now() });
+    } catch {
+      /* ignore */
+    } finally {
+      bc.close();
+    }
   }
+  await postJson('/api/webrtc/end-room', {
+    room: cleanRoom,
+    roomName: cleanRoom,
+    senderId,
+  });
 }

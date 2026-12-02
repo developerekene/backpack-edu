@@ -20,9 +20,9 @@ import {
 } from "./DisscussionUtils";
 import { Search, Bookmark, Bell, BellOff, Users, X } from "lucide-react";
 
-const POLL_INTERVAL_MS = 20_000;
-const PRESENCE_PING_MS = 45_000;
-const ONLINE_WINDOW_MS = 2 * 60 * 1000;
+const POLL_INTERVAL_MS = 30_000;
+const PRESENCE_PING_MS = 90_000;
+const ONLINE_WINDOW_MS = 3 * 60 * 1000;
 
 type FilterTab = "all" | "unresolved" | "verified" | "pinned" | "saved";
 
@@ -48,7 +48,6 @@ export function CourseDiscussions({
     addPoll,
     voteOnPoll,
     pingPresence,
-    refreshData,
   } = useAppContext();
   const { currentUser } = useAuth();
 
@@ -113,14 +112,11 @@ export function CourseDiscussions({
     return counts;
   }, [courseChannels, discussionMessages, courseId, currentUser]);
 
-  // Polling refresh -- no real-time listeners in this storage pattern, so
-  // pick up other participants' activity every 20s while the tab is
-  // visible instead.
+  // Refresh relative timestamps cleanly; AppContext streams discussion updates in real time.
   useEffect(() => {
     const tick = () => {
       if (document.visibilityState === "visible") {
         setNow(Date.now());
-        refreshData();
       }
     };
     const interval = setInterval(tick, POLL_INTERVAL_MS);
@@ -129,7 +125,7 @@ export function CourseDiscussions({
       clearInterval(interval);
       document.removeEventListener("visibilitychange", tick);
     };
-  }, [refreshData]);
+  }, []);
 
   // Presence heartbeat.
   useEffect(() => {

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useParams, Link, useNavigate, useLocation } from "react-router-dom";
 import { useAppContext } from "../../store/AppContext";
 import { useAuth } from "../../store/AuthContext";
@@ -71,7 +71,6 @@ import {
 } from "../../lib/approval";
 import {
   getLiveClassRoomName,
-  createLiveKitMeetingUrl,
   getLiveKitDirectUrl,
   getShortSpeakerJoinUrl,
   getShortAttendeeJoinUrl,
@@ -79,9 +78,7 @@ import {
   isEventLiveActive,
   normalizeLiveRoomName,
 } from "../../lib/liveClass";
-import { endWebRtcClassroom } from "../../lib/webrtcSignaling";
-import { doc, onSnapshot } from "firebase/firestore";
-import { db } from "../../lib/firebase";
+import { endWebRtcClassroom, markWebRtcRoomActive, watchWebRtcRoomEnd } from "../../lib/webrtcSignaling";
 
 const CourseDetails = () => {
   const { courseId } = useParams();
@@ -435,38 +432,27 @@ const CourseDetails = () => {
 
   const [isStartingCall, setIsStartingCall] = useState(false);
   const [activeCallRoomName, setActiveCallRoomName] = useState<string | null>(null);
+  const handleEndCallRef = useRef<() => Promise<void>>(async () => {});
+  const liveCallRoomToWatch = useMemo(
+    () =>
+      liveCallActiveEvent && courseId
+        ? normalizeLiveRoomName(getLiveClassRoomName(liveCallActiveEvent, courseId), courseId)
+        : "",
+    [liveCallActiveEvent, courseId]
+  );
 
-  // Watch the Firestore WebRTC room status when a live call is active on this course:
-  // The moment the last person leaves the call (status becomes 'empty' or 'ended'), automatically drop the call session.
+  // Watch the live room status when a live call is active on this course (zero Firestore):
+  // The moment the host ends the call or the last person leaves, drop the call session.
   useEffect(() => {
-    if (!liveCallActiveEvent || !courseId) return;
-    const cleanRoom = normalizeLiveRoomName(
-      getLiveClassRoomName(liveCallActiveEvent, courseId),
-      courseId
-    );
-    const roomDocRef = doc(db, "backpack", "webrtc_rooms", "rooms", cleanRoom);
-
-    let isInitial = true;
-    const unsub = onSnapshot(
-      roomDocRef,
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data();
-        if (
-          !isInitial &&
-          (data?.status === "empty" || data?.status === "ended") &&
-          data?.endedAt &&
-          data.endedAt >= (liveCallActiveEvent.updatedAt || 0)
-        ) {
-          handleEndCall().catch(() => {});
-        }
-        isInitial = false;
+    if (!liveCallRoomToWatch || !courseId || isStartingCall) return;
+    return watchWebRtcRoomEnd(
+      liveCallRoomToWatch,
+      () => {
+        handleEndCallRef.current().catch(() => {});
       },
-      () => {}
+      { notifyOnEmpty: true }
     );
-
-    return () => unsub();
-  }, [liveCallActiveEvent?.id, courseId]);
+  }, [liveCallRoomToWatch, courseId, isStartingCall]);
 
   const handleStartCall = async (targetEventId?: string) => {
     const validEventId = typeof targetEventId === "string" ? targetEventId : undefined;
@@ -477,7 +463,9 @@ const CourseDetails = () => {
     if (typeof window !== "undefined" && courseId) {
       try {
         localStorage.removeItem(`bp_course_live_ended_${courseId}`);
-      } catch {}
+      } catch {
+        /* ignore */
+      }
     }
 
     try {
@@ -522,6 +510,9 @@ const CourseDetails = () => {
         }).catch(console.error);
       }
 
+      const cleanRoom = normalizeLiveRoomName(roomName, courseId);
+      markWebRtcRoomActive(cleanRoom).catch(() => {});
+
       // Synchronously lock the active call room name and open in-app call viewport on first click!
       setActiveCallRoomName(roomName);
       setIsCallActiveInApp(true);
@@ -545,19 +536,21 @@ const CourseDetails = () => {
           url.searchParams.delete("joinLive");
           url.searchParams.delete("eventId");
           window.history.replaceState(null, "", url.pathname + (url.search ? url.search : ""));
-        } catch {}
+        } catch {
+          /* ignore */
+        }
       }
     }
   };
 
-  const handleEndCall = async () => {
+  const handleEndCall = useCallback(async () => {
     // 1. Immediately dismiss live call UI so the view closes in <10ms
     setIsCallActiveInApp(false);
-    const roomToEnd = activeCallRoomName || getEffectiveRoomName(liveCallActiveEvent || activeCall);
+    const roomToEnd = activeCallRoomName || (liveCallActiveEvent || activeCall ? getLiveClassRoomName(liveCallActiveEvent || activeCall, courseId) : "");
     setActiveCallRoomName(null);
 
     if (roomToEnd) {
-      endWebRtcClassroom(roomToEnd, currentUser?.id || "instructor").catch(() => {});
+      await endWebRtcClassroom(roomToEnd, currentUser?.id || "instructor").catch(() => {});
     }
 
     // 2. Persistently record that live session for this course has ended
@@ -566,7 +559,9 @@ const CourseDetails = () => {
       try {
         localStorage.setItem(`bp_course_live_ended_${courseId}`, String(now));
         sessionStorage.removeItem(`bp_active_room_${courseId}`);
-      } catch {}
+      } catch {
+        /* ignore */
+      }
     }
 
     // 3. Synchronously clear active scheduleEvents in local state and persistent localStorage
@@ -579,7 +574,9 @@ const CourseDetails = () => {
         );
         try {
           localStorage.setItem("bp_cache_course.scheduleEvents", JSON.stringify(next));
-        } catch {}
+        } catch {
+          /* ignore */
+        }
         return next;
       });
     }
@@ -595,13 +592,15 @@ const CourseDetails = () => {
           url.searchParams.delete("joinLive");
           url.searchParams.delete("eventId");
           window.history.replaceState(null, "", url.pathname + (url.search ? url.search : ""));
-        } catch {}
+        } catch {
+          /* ignore */
+        }
       }
     }
 
     // 5. Terminate room on server & global app state
     if (roomToEnd) {
-      endLiveClassSessionApi(roomToEnd, courseId).catch(console.error);
+      await endLiveClassSessionApi(roomToEnd, courseId).catch(console.error);
     }
     try {
       if (courseId && endLiveClassSession) {
@@ -612,14 +611,30 @@ const CourseDetails = () => {
         );
         for (const evt of activeEvts) {
           const room = getLiveClassRoomName(evt, courseId);
-          endLiveClassSessionApi(room, courseId).catch(() => {});
-          updateScheduleEvent(evt.id, { isActive: false }).catch(() => {});
+          await endLiveClassSessionApi(room, courseId).catch(() => {});
+          await updateScheduleEvent(evt.id, { isActive: false, endedAt: now, updatedAt: now }).catch(() => {});
         }
       }
     } catch (err) {
       console.warn("Notice updating live class events on call end:", err);
     }
-  };
+  }, [
+    activeCallRoomName,
+    liveCallActiveEvent,
+    activeCall,
+    courseId,
+    currentUser?.id,
+    setScheduleEvents,
+    navigate,
+    location.pathname,
+    endLiveClassSession,
+    scheduleEvents,
+    updateScheduleEvent,
+  ]);
+
+  useEffect(() => {
+    handleEndCallRef.current = handleEndCall;
+  }, [handleEndCall]);
 
   const handleEnrollSubmit = async (
     paymentMethod: "one-time" | "installment",
@@ -1496,6 +1511,7 @@ const CourseDetails = () => {
             roomName={activeCallRoomName || getEffectiveRoomName(liveCallActiveEvent || activeCall)}
             participantName={participantDisplayName}
             userRole={currentUser?.role}
+            isHost={canEditCourse}
             courseId={course.id}
             onLeaveOnly={handleLeaveCallOnly}
             onClose={() => {

@@ -60,13 +60,27 @@ export const isEventOrganizer = (
   if (event.createdBy?.id && event.createdBy.id === currentUser.id) {
     return true;
   }
+  if (event.storageUid && event.storageUid === currentUser.id) {
+    return true;
+  }
   if (event.facilitatorId && event.facilitatorId === currentUser.id) {
     return true;
   }
+  const normalizedEmail = currentUser.email?.trim().toLowerCase();
   if (
     event.facilitatorEmail &&
-    currentUser.email &&
-    event.facilitatorEmail.toLowerCase() === currentUser.email.toLowerCase()
+    normalizedEmail &&
+    event.facilitatorEmail.trim().toLowerCase() === normalizedEmail
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(event.facilitators) &&
+    event.facilitators.some(
+      (f) =>
+        f.id === currentUser.id ||
+        (normalizedEmail && f.email?.trim().toLowerCase() === normalizedEmail),
+    )
   ) {
     return true;
   }
@@ -74,6 +88,13 @@ export const isEventOrganizer = (
   if (
     currentUser.role === "organization" &&
     matchesOrgIdentifier(currentUser.id, eventOrgId, organizations)
+  ) {
+    return true;
+  }
+  if (
+    currentUser.role === "org_admin" &&
+    currentUser.orgId &&
+    matchesOrgIdentifier(currentUser.orgId, eventOrgId, organizations)
   ) {
     return true;
   }
