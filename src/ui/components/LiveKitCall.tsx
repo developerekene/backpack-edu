@@ -65,6 +65,7 @@ import {
 import { centralApiClient } from '../../lib/centralApiClient';
 import { useAppContext } from '../../store/AppContext';
 import { useAuth } from '../../store/AuthContext';
+import { getStoredGuestIdentity } from '../../lib/eventEligibility';
 
 interface LiveKitCallProps {
   roomName: string;
@@ -2865,19 +2866,36 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       const elapsedMs = Date.now() - sessionStartTimeRef.current;
       const durationMins = Math.max(1, Math.round(elapsedMs / 60000));
       const targetCourseId = courseId || eventId || cleanRoomName;
-      const targetUserId = currentUser?.id || `guest_${(displayName || 'Guest').replace(/\s+/g, '_')}`;
+      const guestIdentity = !currentUser ? getStoredGuestIdentity() : null;
+      const targetUserId =
+        currentUser?.id ||
+        guestIdentity?.id ||
+        `guest_${(displayName || 'Guest').replace(/\s+/g, '_')}`;
       const targetUserName = currentUser?.name || displayName || 'Learner';
+      const targetUserEmail = currentUser?.email || guestIdentity?.email || undefined;
       const targetRole: "student" | "instructor" = effectiveRole === "instructor" ? "instructor" : "student";
+      const targetRoleLabel =
+        isHost || effectiveRole === "instructor"
+          ? "Host / Instructor"
+          : isSpeaker
+          ? "Guest Speaker"
+          : effectiveRole === "guest" || !currentUser
+          ? "Guest"
+          : "Attendee";
       const checkInIso = new Date(sessionStartTimeRef.current).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       const checkOutIso = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-      recordLiveOnlineEngagement({
+      return recordLiveOnlineEngagement({
         courseId: targetCourseId,
+        eventId,
+        roomName: cleanRoomName,
+        courseTitle: eventTitle || undefined,
         sessionTitle: eventTitle ? `Live Event: ${eventTitle}` : `Live Online Class: ${cleanRoomName}`,
         userId: targetUserId,
         userName: targetUserName,
-        userEmail: currentUser?.email,
+        userEmail: targetUserEmail,
         role: targetRole,
+        participantRoleLabel: targetRoleLabel,
         durationMinutes: durationMins,
         checkInTime: checkInIso,
         checkOutTime: checkOutIso,
@@ -2886,7 +2904,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         endClass: opts?.endClass,
       }).catch(() => {});
     },
-    [courseId, eventId, eventTitle, cleanRoomName, currentUser, displayName, effectiveRole, recordLiveOnlineEngagement],
+    [courseId, eventId, eventTitle, cleanRoomName, currentUser, displayName, effectiveRole, isHost, isSpeaker, recordLiveOnlineEngagement],
   );
 
   // Record check-in ONCE when entering and check-out ONCE when leaving/ending (never loops on context re-renders)
@@ -2898,18 +2916,18 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const hasCheckedOutRef = useRef(false);
 
   const recordCheckOutOnce = useCallback((opts?: { endClass?: boolean }) => {
-    if (hasCheckedOutRef.current) return;
+    if (hasCheckedOutRef.current) return Promise.resolve();
     hasCheckedOutRef.current = true;
-    syncAttendanceEngagementRef.current({ isLeaving: true, endClass: opts?.endClass });
+    return syncAttendanceEngagementRef.current({ isLeaving: true, endClass: opts?.endClass });
   }, []);
 
   useEffect(() => {
     if (!hasCheckedInRef.current) {
       hasCheckedInRef.current = true;
-      syncAttendanceEngagementRef.current();
+      void syncAttendanceEngagementRef.current();
     }
     return () => {
-      recordCheckOutOnce();
+      void recordCheckOutOnce();
     };
   }, [recordCheckOutOnce]);
 
@@ -3033,7 +3051,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   }, [handleRemoteHostEndedCall]);
 
   // Leave Only (Any participant leaving the call while keeping it open for others unless the room is now empty)
-  const handleLeave = () => {
+  const handleLeave = async () => {
     if (isEndingSessionRef.current) return;
     isEndingSessionRef.current = true;
 
@@ -3044,7 +3062,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
     liveKitDisconnectRef.current?.();
     cleanupLocalMediaAndConnections();
-    recordCheckOutOnce();
+    const checkoutPromise = recordCheckOutOnce();
 
     if (wasUsingLiveKit) {
       if (isLiveKitNowEmpty) {
@@ -3062,6 +3080,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
     // Guest teachers / guest speakers redirect to the home page on leave
     if (isSpeaker && typeof window !== 'undefined' && window.location.pathname.startsWith('/live')) {
+      await Promise.race([checkoutPromise, new Promise((resolve) => setTimeout(resolve, 800))]);
       window.location.href = '/';
       return;
     }
@@ -3077,7 +3096,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   // Broadcasts room-ended immediately over LiveKit DataChannel + SSE and persists room/session closure
   const handleEndClassForEveryone = async () => {
     if (!canEndCallForEveryone) {
-      handleLeave();
+      void handleLeave();
       return;
     }
     if (isEndingSessionRef.current) return;
@@ -3107,13 +3126,17 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       screenStreamRef.current.getTracks().forEach((t) => t.stop());
     }
 
-    await Promise.allSettled([
-      endWebRtcClassroom(cleanRoomName, myUserId),
-      terminateCourseLiveSession(),
-    ]);
     liveKitDisconnectRef.current?.();
     cleanupLocalMediaAndConnections();
-    recordCheckOutOnce({ endClass: true });
+
+    await Promise.race([
+      Promise.allSettled([
+        endWebRtcClassroom(cleanRoomName, myUserId),
+        terminateCourseLiveSession(),
+        recordCheckOutOnce({ endClass: true }),
+      ]),
+      new Promise((resolve) => setTimeout(resolve, 1200)),
+    ]);
 
     if (onClose) {
       onClose();

@@ -120,6 +120,7 @@ const Events: React.FC = () => {
     enrollmentRequests,
     orgJoinRequests,
     courses,
+    attendanceRecords,
     refreshData,
   } = useAppContext();
   const { myCourseIds, myCourseTypes, myCourses } = useMyCourses();
@@ -759,7 +760,26 @@ const Events: React.FC = () => {
                         <div className="inline-flex items-center gap-2 truncate">
                           <Users className="w-3.5 h-3.5 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
                           <span className="truncate font-medium">
-                            {attendanceCount} admitted / attending
+                            {(() => {
+                              const liveSessions = organizer
+                                ? attendanceRecords.filter(
+                                    (r) =>
+                                      r.eventId === evt.id ||
+                                      r.courseId === evt.id ||
+                                      (evt.roomName && r.roomName === evt.roomName),
+                                  )
+                                : [];
+                              if (organizer && liveSessions.length > 0) {
+                                const uniqueIds = new Set<string>();
+                                liveSessions.forEach((s) =>
+                                  (s.entries || []).forEach((e) => {
+                                    if (e.userId) uniqueIds.add(e.userId);
+                                  }),
+                                );
+                                return `${attendanceCount} admitted · ${uniqueIds.size} live (${liveSessions.length} session${liveSessions.length === 1 ? "" : "s"})`;
+                              }
+                              return `${attendanceCount} admitted / attending`;
+                            })()}
                           </span>
                         </div>
                       </div>

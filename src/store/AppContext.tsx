@@ -162,12 +162,17 @@ interface AppState {
   deleteAttendanceRecord: (id: string) => Promise<void>;
   recordLiveOnlineEngagement: (params: {
     courseId: string;
+    eventId?: string;
+    orgId?: string;
+    hostUid?: string;
+    roomName?: string;
     courseTitle?: string;
     sessionTitle?: string;
     userId: string;
     userName: string;
     userEmail?: string;
     role: "student" | "instructor";
+    participantRoleLabel?: string;
     durationMinutes: number;
     checkInTime?: string;
     checkOutTime?: string;
@@ -401,6 +406,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [attendanceRecords, setAttendanceRecords] = useState<
     AttendanceRecord[]
   >(() => loadCache("course.attendance", []));
+  const attendanceRecordsRef = useRef<AttendanceRecord[]>(attendanceRecords);
+  useEffect(() => {
+    attendanceRecordsRef.current = attendanceRecords;
+  }, [attendanceRecords]);
   const [gateLogs, setGateLogs] = useState<GateLogRecord[]>(() =>
     loadCache("school.gateLogs", []),
   );
@@ -879,7 +888,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           if (Array.isArray(courseObj.materials))
             allMaterials.push(...(courseObj.materials as Material[]));
           if (Array.isArray(courseObj.attendance))
-            allAttendance.push(...(courseObj.attendance as AttendanceRecord[]));
+            allAttendance.push(
+              ...(courseObj.attendance as AttendanceRecord[]).map((rec) => ({
+                ...rec,
+                storageUid: rec.storageUid || docSnap.id,
+              })),
+            );
           if (Array.isArray(courseObj.offlineRosterStudents))
             allOfflineStudents.push(
               ...(courseObj.offlineRosterStudents as OfflineRosterStudent[]),
@@ -2965,8 +2979,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   // Attendance Records (stored in backpack/{targetId}.user.course.attendance & cached locally)
   const addAttendanceRecord = async (record: AttendanceRecord) => {
     const attId = record.id || `att_${Date.now()}_${record.courseId}`;
-    const cleaned = sanitizeForFirestore({ ...record, id: attId });
-    const targetUid = currentUser?.id || "";
+    const targetUid = record.storageUid || currentUser?.id || "";
+    const cleaned = sanitizeForFirestore({
+      ...record,
+      id: attId,
+      ...(targetUid ? { storageUid: targetUid } : {}),
+    });
 
     if (targetUid) {
       await updateBackpackUserField<AttendanceRecord>(
@@ -2977,6 +2995,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
     setAttendanceRecords((prev) => {
       const next = [...prev.filter((r) => r.id !== attId), cleaned];
+      attendanceRecordsRef.current = next;
       try {
         localStorage.setItem("bp_cache_course.attendance", JSON.stringify(next));
       } catch {
@@ -2990,7 +3009,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     id: string,
     updates: Partial<AttendanceRecord>,
   ) => {
-    const targetUid = currentUser?.id || "";
+    const existingRec = attendanceRecordsRef.current.find((r) => r.id === id);
+    const targetUid =
+      updates.storageUid || existingRec?.storageUid || currentUser?.id || "";
     const cleanedUpdates = sanitizeForFirestore(updates);
 
     if (targetUid) {
@@ -3003,6 +3024,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
     setAttendanceRecords((prev) => {
       const next = prev.map((r) => (r.id === id ? { ...r, ...updates } : r));
+      attendanceRecordsRef.current = next;
       try {
         localStorage.setItem("bp_cache_course.attendance", JSON.stringify(next));
       } catch {
@@ -3015,6 +3037,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const deleteAttendanceRecord = async (id: string) => {
     setAttendanceRecords((prev) => {
       const next = prev.filter((r) => r.id !== id);
+      attendanceRecordsRef.current = next;
       try {
         localStorage.setItem("bp_cache_course.attendance", JSON.stringify(next));
       } catch {
@@ -3035,12 +3058,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   const recordLiveOnlineEngagement = async (params: {
     courseId: string;
+    eventId?: string;
+    orgId?: string;
+    hostUid?: string;
+    roomName?: string;
     courseTitle?: string;
     sessionTitle?: string;
     userId: string;
     userName: string;
     userEmail?: string;
     role: "student" | "instructor";
+    participantRoleLabel?: string;
     durationMinutes: number;
     checkInTime?: string;
     checkOutTime?: string;
@@ -3050,154 +3078,298 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   }) => {
     const nowMs = Date.now();
     const today = new Date().toISOString().split("T")[0];
-    const sessionTitle = params.sessionTitle || "Live Online Class Session";
+    const matchedEvent =
+      (params.eventId
+        ? appEvents.find((e) => e.id === params.eventId)
+        : undefined) ||
+      appEvents.find((e) => e.id === params.courseId) ||
+      (params.roomName
+        ? appEvents.find((e) => e.roomName && e.roomName === params.roomName)
+        : undefined);
+    const matchedCourse = courses.find((c) => c.id === params.courseId);
+
+    const resolvedEventId = params.eventId || matchedEvent?.id;
+    const resolvedOrgId =
+      params.orgId ||
+      matchedEvent?.orgId ||
+      matchedCourse?.orgId ||
+      matchedEvent?.createdBy?.id;
+    const resolvedTitle =
+      params.courseTitle ||
+      matchedEvent?.title ||
+      matchedCourse?.title ||
+      (resolvedEventId ? "Live Event" : "Online Course");
+    const sessionTitle =
+      params.sessionTitle ||
+      (matchedEvent
+        ? `Live Event: ${matchedEvent.title}`
+        : "Live Online Class Session");
     const duration = Math.max(1, Math.round(params.durationMinutes));
     const nowTime = new Date(nowMs).toLocaleTimeString([], {
       hour: "2-digit",
       minute: "2-digit",
     });
 
-    // Find existing session record for today (live roll call or matching online/hybrid session)
-    const existing = attendanceRecords.find(
-      (r) =>
-        r.courseId === params.courseId &&
-        r.date === today &&
-        (r.sessionStatus === "live" ||
-          ((r.mode === "online" || r.mode === "hybrid") &&
-            r.sessionTitle?.toLowerCase() === sessionTitle.toLowerCase())),
-    );
+    const matchesSessionTarget = (r: AttendanceRecord) =>
+      (Boolean(resolvedEventId) && r.eventId === resolvedEventId) ||
+      r.courseId === params.courseId ||
+      (Boolean(params.roomName) && r.roomName === params.roomName);
 
-    const newEntry: AttendanceEntry = {
+    const pickMatchingRecord = (
+      list: AttendanceRecord[],
+    ): AttendanceRecord | undefined => {
+      // 1. Always match an active live session for today first
+      const liveMatch = list.find(
+        (r) =>
+          matchesSessionTarget(r) &&
+          r.date === today &&
+          r.sessionStatus === "live",
+      );
+      if (liveMatch) return liveMatch;
+
+      // 2. If leaving or ending, also update the latest today session where this user already checked in
+      if (params.isLeaving || params.endClass) {
+        const candidates = list.filter(
+          (r) =>
+            matchesSessionTarget(r) &&
+            r.date === today &&
+            (r.entries || []).some((e) => e.userId === params.userId),
+        );
+        if (candidates.length > 0) {
+          return candidates[candidates.length - 1];
+        }
+      }
+      return undefined;
+    };
+
+    const cachedExisting = pickMatchingRecord(attendanceRecordsRef.current);
+    const storageTargetUid =
+      params.hostUid ||
+      cachedExisting?.storageUid ||
+      matchedEvent?.storageUid ||
+      matchedEvent?.orgId ||
+      matchedEvent?.createdBy?.id ||
+      matchedCourse?.orgId ||
+      matchedCourse?.createdBy ||
+      currentUser?.id ||
+      "";
+
+    const newEntry: AttendanceEntry = sanitizeForFirestore({
       id: `entry_${params.userId}_${nowMs}`,
       userId: params.userId,
       userName: params.userName,
       userEmail: params.userEmail,
       role: params.role,
       participantType: "online",
+      participantRoleLabel: params.participantRoleLabel,
       status: "present",
       activeInClass: !params.isLeaving && !params.endClass,
       checkInTime: params.checkInTime || nowTime,
       checkInMs: nowMs,
-      checkOutTime: params.isLeaving || params.endClass ? params.checkOutTime || nowTime : undefined,
+      checkOutTime:
+        params.isLeaving || params.endClass
+          ? params.checkOutTime || nowTime
+          : undefined,
       checkOutMs: params.isLeaving || params.endClass ? nowMs : undefined,
       movements: [
-        { action: "in", time: params.checkInTime || nowTime, timestampMs: nowMs, channel: "online" },
+        {
+          action: "in",
+          time: params.checkInTime || nowTime,
+          timestampMs: nowMs,
+          channel: "online",
+        },
         ...(params.isLeaving || params.endClass
-          ? [{ action: "out" as const, time: params.checkOutTime || nowTime, timestampMs: nowMs, channel: "online" as const }]
+          ? [
+              {
+                action: "out" as const,
+                time: params.checkOutTime || nowTime,
+                timestampMs: nowMs,
+                channel: "online" as const,
+              },
+            ]
           : []),
       ],
       durationMinutes: duration,
       location: params.location || "Online Live Classroom",
       method: "live_online",
-    };
+    });
 
-    if (existing && existing.id) {
-      const existingEntries = existing.entries || [];
-      const entryIdx = existingEntries.findIndex(
-        (e) => e.userId === params.userId,
-      );
-      let updatedEntries: AttendanceEntry[];
+    const mergeIntoList = (
+      sourceList: AttendanceRecord[],
+    ): { updatedList: AttendanceRecord[]; saved: AttendanceRecord } => {
+      const existing = pickMatchingRecord(sourceList);
 
-      if (entryIdx >= 0) {
-        const cur = existingEntries[entryIdx];
-        updatedEntries = [...existingEntries];
-        const prevMovements = cur.movements || [];
-        const updatedMovements = [...prevMovements];
-        if ((params.isLeaving || params.endClass) && cur.activeInClass !== false) {
-          updatedMovements.push({
-            action: "out",
-            time: params.checkOutTime || nowTime,
-            timestampMs: nowMs,
-            channel: "online",
+      if (existing && existing.id) {
+        const existingEntries = existing.entries || [];
+        const entryIdx = existingEntries.findIndex(
+          (e) => e.userId === params.userId,
+        );
+        let updatedEntries: AttendanceEntry[];
+
+        if (entryIdx >= 0) {
+          const cur = existingEntries[entryIdx];
+          updatedEntries = [...existingEntries];
+          const prevMovements = cur.movements || [];
+          const updatedMovements = [...prevMovements];
+          if (
+            (params.isLeaving || params.endClass) &&
+            cur.activeInClass !== false
+          ) {
+            updatedMovements.push({
+              action: "out",
+              time: params.checkOutTime || nowTime,
+              timestampMs: nowMs,
+              channel: "online",
+            });
+          } else if (
+            !params.isLeaving &&
+            !params.endClass &&
+            cur.activeInClass === false
+          ) {
+            updatedMovements.push({
+              action: "in",
+              time: params.checkInTime || nowTime,
+              timestampMs: nowMs,
+              channel: "online",
+            });
+          }
+          updatedEntries[entryIdx] = sanitizeForFirestore({
+            ...cur,
+            userName: params.userName || cur.userName,
+            userEmail: params.userEmail || cur.userEmail,
+            participantType: cur.participantType || "online",
+            participantRoleLabel:
+              params.participantRoleLabel || cur.participantRoleLabel,
+            activeInClass: !params.isLeaving && !params.endClass,
+            checkOutTime:
+              params.isLeaving || params.endClass
+                ? params.checkOutTime || nowTime
+                : undefined,
+            checkOutMs:
+              params.isLeaving || params.endClass ? nowMs : undefined,
+            movements: updatedMovements,
+            durationMinutes: Math.max(cur.durationMinutes || 0, duration),
+            status: "present",
+          });
+        } else {
+          updatedEntries = [...existingEntries, newEntry];
+        }
+
+        // If host/instructor ends the live class or event, check out everyone still active
+        if (params.endClass) {
+          updatedEntries = updatedEntries.map((entry) => {
+            if (
+              entry.activeInClass ||
+              (entry.status === "present" && !entry.checkOutTime)
+            ) {
+              const elapsed = entry.checkInMs
+                ? Math.max(1, Math.round((nowMs - entry.checkInMs) / 60000))
+                : entry.durationMinutes || duration;
+              return sanitizeForFirestore({
+                ...entry,
+                activeInClass: false,
+                checkOutTime: nowTime,
+                checkOutMs: nowMs,
+                durationMinutes: Math.max(entry.durationMinutes || 0, elapsed),
+                movements: [
+                  ...(entry.movements || []),
+                  {
+                    action: "out" as const,
+                    time: nowTime,
+                    timestampMs: nowMs,
+                    channel: entry.participantType || "online",
+                  },
+                ],
+              });
+            }
+            return entry;
           });
         }
-        updatedEntries[entryIdx] = {
-          ...cur,
-          participantType: cur.participantType || "online",
-          activeInClass: !params.isLeaving && !params.endClass,
-          checkOutTime: params.checkOutTime || nowTime,
-          checkOutMs: nowMs,
-          movements: updatedMovements,
-          durationMinutes: Math.max(cur.durationMinutes, duration),
-          status: "present",
-        };
-      } else {
-        updatedEntries = [...existingEntries, newEntry];
-      }
 
-      // If instructor ends the live class, automatically check out everyone still in class
-      if (params.endClass) {
-        updatedEntries = updatedEntries.map((entry) => {
-          if (entry.activeInClass || (entry.status === "present" && !entry.checkOutTime)) {
-            const elapsed = entry.checkInMs
-              ? Math.max(1, Math.round((nowMs - entry.checkInMs) / 60000))
-              : entry.durationMinutes || duration;
-            return {
-              ...entry,
-              activeInClass: false,
-              checkOutTime: nowTime,
-              checkOutMs: nowMs,
-              durationMinutes: Math.max(entry.durationMinutes || 0, elapsed),
-              movements: [
-                ...(entry.movements || []),
-                { action: "out" as const, time: nowTime, timestampMs: nowMs, channel: entry.participantType || "online" },
-              ],
-            };
-          }
-          return entry;
+        const totalMins = updatedEntries.reduce(
+          (acc, curr) => acc + (curr.durationMinutes || 0),
+          0,
+        );
+        const avgMins =
+          updatedEntries.length > 0
+            ? Math.round(totalMins / updatedEntries.length)
+            : 0;
+
+        const nextSessionStatus: "live" | "ended" = params.endClass
+          ? "ended"
+          : existing.sessionStatus === "ended"
+          ? "ended"
+          : "live";
+
+        const updatedRecord: AttendanceRecord = sanitizeForFirestore({
+          ...existing,
+          eventId: existing.eventId || resolvedEventId,
+          roomName: existing.roomName || params.roomName,
+          hostId: existing.hostId || matchedEvent?.createdBy?.id,
+          storageUid: existing.storageUid || storageTargetUid || undefined,
+          orgId: existing.orgId || resolvedOrgId,
+          courseTitle: existing.courseTitle || resolvedTitle,
+          entries: updatedEntries,
+          sessionStatus: nextSessionStatus,
+          ...(params.endClass ? { endTime: nowTime, endMs: nowMs } : {}),
+          records: {
+            ...(existing.records || {}),
+            [params.userId]: true,
+          },
+          totalAttendees: updatedEntries.filter(
+            (e) => e.status === "present" || e.status === "late",
+          ).length,
+          avgEngagementMinutes: avgMins,
+          updatedAt: new Date().toISOString(),
+          ...(params.role === "instructor"
+            ? {
+                instructorEngagement: {
+                  ...(existing.instructorEngagement || {}),
+                  instructorId: params.userId,
+                  instructorName: params.userName,
+                  participantType:
+                    existing.instructorEngagement?.participantType || "online",
+                  activeInClass: !params.isLeaving && !params.endClass,
+                  checkInTime:
+                    existing.instructorEngagement?.checkInTime ||
+                    params.checkInTime ||
+                    nowTime,
+                  checkInMs:
+                    existing.instructorEngagement?.checkInMs || nowMs,
+                  checkOutTime:
+                    params.isLeaving || params.endClass
+                      ? params.checkOutTime || nowTime
+                      : undefined,
+                  checkOutMs:
+                    params.isLeaving || params.endClass ? nowMs : undefined,
+                  durationMinutes: Math.max(
+                    existing.instructorEngagement?.durationMinutes || 0,
+                    duration,
+                  ),
+                  status: "present" as const,
+                },
+              }
+            : {}),
         });
-      }
 
-      const totalMins = updatedEntries.reduce(
-        (acc, curr) => acc + (curr.durationMinutes || 0),
-        0,
-      );
-      const avgMins =
-        updatedEntries.length > 0
-          ? Math.round(totalMins / updatedEntries.length)
-          : 0;
-
-      const recordUpdates: Partial<AttendanceRecord> = {
-        entries: updatedEntries,
-        sessionStatus: params.endClass ? "ended" : "live",
-        ...(params.endClass ? { endTime: nowTime, endMs: nowMs } : {}),
-        records: {
-          ...(existing.records || {}),
-          [params.userId]: true,
-        },
-        totalAttendees: updatedEntries.filter(
-          (e) => e.status === "present" || e.status === "late",
-        ).length,
-        avgEngagementMinutes: avgMins,
-        updatedAt: new Date().toISOString(),
-      };
-
-      if (params.role === "instructor") {
-        recordUpdates.instructorEngagement = {
-          ...(existing.instructorEngagement || {}),
-          instructorId: params.userId,
-          instructorName: params.userName,
-          participantType: existing.instructorEngagement?.participantType || "online",
-          activeInClass: !params.isLeaving && !params.endClass,
-          checkInTime: existing.instructorEngagement?.checkInTime || params.checkInTime || nowTime,
-          checkInMs: existing.instructorEngagement?.checkInMs || nowMs,
-          checkOutTime: params.isLeaving || params.endClass ? params.checkOutTime || nowTime : undefined,
-          checkOutMs: params.isLeaving || params.endClass ? nowMs : undefined,
-          durationMinutes: Math.max(existing.instructorEngagement?.durationMinutes || 0, duration),
-          status: "present",
+        return {
+          updatedList: sourceList.map((r) =>
+            r.id === existing.id ? updatedRecord : r,
+          ),
+          saved: updatedRecord,
         };
       }
 
-      await updateAttendanceRecord(existing.id, recordUpdates);
-    } else {
-      const newRecId = `att_online_${nowMs}_${params.courseId}`;
-      const courseObj = courses.find((c) => c.id === params.courseId);
-
-      const newRecord: AttendanceRecord = {
+      const newRecId = `att_online_${nowMs}_${resolvedEventId || params.courseId}`;
+      const newRecord: AttendanceRecord = sanitizeForFirestore({
         id: newRecId,
         courseId: params.courseId,
-        courseTitle: params.courseTitle || courseObj?.title || "Online Course",
-        orgId: courseObj?.orgId,
+        courseTitle: resolvedTitle,
+        eventId: resolvedEventId,
+        roomName: params.roomName,
+        hostId: matchedEvent?.createdBy?.id,
+        storageUid: storageTargetUid || undefined,
+        orgId: resolvedOrgId,
         date: today,
         mode: "online",
         sessionStatus: params.endClass ? "ended" : "live",
@@ -3225,16 +3397,61 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 activeInClass: !params.isLeaving && !params.endClass,
                 checkInTime: params.checkInTime || nowTime,
                 checkInMs: nowMs,
-                checkOutTime: params.isLeaving || params.endClass ? params.checkOutTime || nowTime : undefined,
-                checkOutMs: params.isLeaving || params.endClass ? nowMs : undefined,
+                checkOutTime:
+                  params.isLeaving || params.endClass
+                    ? params.checkOutTime || nowTime
+                    : undefined,
+                checkOutMs:
+                  params.isLeaving || params.endClass ? nowMs : undefined,
                 durationMinutes: duration,
                 status: "present",
               },
             }
           : {}),
-      };
+      });
 
-      await addAttendanceRecord(newRecord);
+      return {
+        updatedList: [...sourceList, newRecord],
+        saved: newRecord,
+      };
+    };
+
+    let savedRecord: AttendanceRecord | null = null;
+    if (storageTargetUid) {
+      await updateBackpackUserField<AttendanceRecord>(
+        storageTargetUid,
+        "course.attendance",
+        (backendList) => {
+          const { updatedList, saved } = mergeIntoList(backendList);
+          savedRecord = saved;
+          return updatedList;
+        },
+      );
+    }
+
+    if (!savedRecord) {
+      const { saved } = mergeIntoList(attendanceRecordsRef.current);
+      savedRecord = saved;
+    }
+
+    const finalRecord = savedRecord;
+    if (finalRecord) {
+      setAttendanceRecords((prev) => {
+        const next = [
+          ...prev.filter((r) => r.id !== finalRecord.id),
+          finalRecord,
+        ];
+        attendanceRecordsRef.current = next;
+        try {
+          localStorage.setItem(
+            "bp_cache_course.attendance",
+            JSON.stringify(next),
+          );
+        } catch {
+          /* ignore */
+        }
+        return next;
+      });
     }
   };
 

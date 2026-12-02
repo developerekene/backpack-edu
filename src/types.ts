@@ -662,6 +662,7 @@ export interface AttendanceEntry {
   userEmail?: string;
   role: "student" | "instructor";
   participantType?: "online" | "offline"; // Online auto-registered vs Offline added
+  participantRoleLabel?: string; // e.g., "Host / Instructor", "Guest Speaker", "Guest", "Attendee"
   status: AttendanceStatus;
   activeInClass?: boolean; // True while currently in class awaiting check-out
   checkInTime?: string; // e.g. "08:30 AM"
@@ -688,6 +689,10 @@ export interface AttendanceRecord {
   id?: string;
   courseId: string;
   courseTitle?: string;
+  eventId?: string;
+  roomName?: string;
+  hostId?: string;
+  storageUid?: string;
   orgId?: string;
   date: string; // YYYY-MM-DD
   records?: Record<string, boolean>; // backward-compatible userId -> isPresent

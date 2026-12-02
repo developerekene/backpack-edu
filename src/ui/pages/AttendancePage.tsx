@@ -11,6 +11,7 @@ import {
   buildSampleAttendanceCsv,
   ParsedAttendancePerson,
 } from "../../lib/attendanceImport";
+import { isEventOrganizer } from "../../lib/eventEligibility";
 import {
   Clock,
   CheckCircle2,
@@ -215,15 +216,27 @@ export const AttendancePage: React.FC = () => {
     );
   }, [currentUser, courses, isOrganization, isOrgAdmin, isSuperAdmin, isInstructor, userOrg, enrollmentRequests]);
 
-  // Relevant Attendance Records (strictly associated with user/organization courses)
+  // Relevant Attendance Records (associated with user/organization courses & hosted events)
   const relevantAttendanceRecords = useMemo(() => {
     if (isSuperAdmin) return attendanceRecords;
     const myCourseIds = new Set(myCourses.map((c) => c.id));
-    return attendanceRecords.filter((r) =>
-      myCourseIds.has(r.courseId) ||
-      (r.orgId && (r.orgId === currentUser?.id || (userOrg && r.orgId === userOrg.id)))
+    const myHostedEventIds = new Set(
+      events
+        .filter((evt) => isEventOrganizer(evt, currentUser, organizations))
+        .map((evt) => evt.id),
     );
-  }, [isSuperAdmin, myCourses, attendanceRecords, currentUser, userOrg]);
+    return attendanceRecords
+      .filter(
+        (r) =>
+          myCourseIds.has(r.courseId) ||
+          (r.eventId && myHostedEventIds.has(r.eventId)) ||
+          myHostedEventIds.has(r.courseId) ||
+          (r.orgId &&
+            (r.orgId === currentUser?.id ||
+              (userOrg && r.orgId === userOrg.id))),
+      )
+      .sort((a, b) => (b.startMs || 0) - (a.startMs || 0));
+  }, [isSuperAdmin, myCourses, events, organizations, attendanceRecords, currentUser, userOrg]);
 
   // Relevant Teacher Duty Records
   const relevantTeacherDutyRecords = useMemo(() => {
@@ -3328,6 +3341,13 @@ export const AttendancePage: React.FC = () => {
                               </span>
                             )}
 
+                            {(record.eventId ||
+                              record.sessionTitle?.startsWith("Live Event:")) && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20">
+                                Live Event
+                              </span>
+                            )}
+
                             {record.verificationCode && (
                               <span className="font-mono text-[10px] bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] px-2 py-0.5 rounded-md font-bold">
                                 PIN: {record.verificationCode}
@@ -3482,7 +3502,12 @@ export const AttendancePage: React.FC = () => {
                               {entries.map((entry, idx) => (
                                 <tr key={entry.id || entry.userId || idx} className="hover:bg-white/70 dark:hover:bg-slate-800/40">
                                   <td className="py-2 pr-3 font-bold text-slate-900 dark:text-white">
-                                    {entry.userName}
+                                    <span>{entry.userName}</span>
+                                    {entry.participantRoleLabel && (
+                                      <span className="block text-[10px] font-medium text-slate-400">
+                                        {entry.participantRoleLabel}
+                                      </span>
+                                    )}
                                   </td>
                                   <td className="py-2 pr-3 uppercase text-[10px] font-bold text-slate-500 dark:text-slate-400">
                                     {entry.participantType || "online"}
