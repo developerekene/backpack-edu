@@ -49,15 +49,26 @@ export interface WebRtcSignal {
  * ensuring connections succeed across different networks, mobile carriers, NATs, and firewalls.
  */
 export const WEBRTC_ICE_SERVERS: RTCIceServer[] = [
-  // Fast Global Public STUN
+  // Google & Cloudflare Global Public STUN
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' },
-  // OpenRelay Public TURN (UDP & TCP/TLS Port 443 for strict mobile/corporate NATs)
+  { urls: 'stun:stun.relay.metered.ca:80' },
+  // OpenRelay Public TURN (UDP 80/443 + TCP/TLS 443 for mobile carriers & corporate NATs)
   {
     urls: [
       'turn:openrelay.metered.ca:80',
       'turn:openrelay.metered.ca:443',
       'turns:openrelay.metered.ca:443?transport=tcp',
+    ],
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: [
+      'turn:standard.relay.metered.ca:80',
+      'turn:standard.relay.metered.ca:80?transport=tcp',
+      'turn:standard.relay.metered.ca:443',
+      'turns:standard.relay.metered.ca:443?transport=tcp',
     ],
     username: 'openrelayproject',
     credential: 'openrelayproject',
