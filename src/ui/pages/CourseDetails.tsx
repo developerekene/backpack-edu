@@ -78,9 +78,7 @@ import {
   isEventLiveActive,
   normalizeLiveRoomName,
 } from "../../lib/liveClass";
-import { endWebRtcClassroom } from "../../lib/webrtcSignaling";
-import { doc, onSnapshot, setDoc } from "firebase/firestore";
-import { db } from "../../lib/firebase";
+import { endWebRtcClassroom, markWebRtcRoomActive, watchWebRtcRoomEnd } from "../../lib/webrtcSignaling";
 
 const CourseDetails = () => {
   const { courseId } = useParams();
@@ -443,34 +441,17 @@ const CourseDetails = () => {
     [liveCallActiveEvent, courseId]
   );
 
-  // Watch the Firestore WebRTC room status when a live call is active on this course:
-  // The moment the host ends the call (status becomes 'ended') or the last person leaves ('empty'), drop the call session.
+  // Watch the live room status when a live call is active on this course (zero Firestore):
+  // The moment the host ends the call or the last person leaves, drop the call session.
   useEffect(() => {
-    if (!liveCallRoomToWatch || !courseId) return;
-    const roomDocRef = doc(db, "backpack", "webrtc_rooms", "rooms", liveCallRoomToWatch);
-
-    let hasObservedActive = false;
-    const unsub = onSnapshot(
-      roomDocRef,
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data();
-        if (data?.status === "active") {
-          hasObservedActive = true;
-          return;
-        }
-        if (
-          !isStartingCall &&
-          hasObservedActive &&
-          (data?.status === "ended" || data?.status === "empty")
-        ) {
-          handleEndCallRef.current().catch(() => {});
-        }
+    if (!liveCallRoomToWatch || !courseId || isStartingCall) return;
+    return watchWebRtcRoomEnd(
+      liveCallRoomToWatch,
+      () => {
+        handleEndCallRef.current().catch(() => {});
       },
-      () => {}
+      { notifyOnEmpty: true }
     );
-
-    return () => unsub();
   }, [liveCallRoomToWatch, courseId, isStartingCall]);
 
   const handleStartCall = async (targetEventId?: string) => {
@@ -530,11 +511,7 @@ const CourseDetails = () => {
       }
 
       const cleanRoom = normalizeLiveRoomName(roomName, courseId);
-      setDoc(
-        doc(db, "backpack", "webrtc_rooms", "rooms", cleanRoom),
-        { roomName: cleanRoom, status: "active", updatedAt: Date.now() },
-        { merge: true }
-      ).catch(() => {});
+      markWebRtcRoomActive(cleanRoom).catch(() => {});
 
       // Synchronously lock the active call room name and open in-app call viewport on first click!
       setActiveCallRoomName(roomName);

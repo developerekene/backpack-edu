@@ -7,7 +7,18 @@ import {
   useParticipants,
   useLocalParticipant,
 } from '@livekit/components-react';
-import { RoomEvent } from 'livekit-client';
+import {
+  Room,
+  RoomEvent,
+  Track,
+  VideoPresets,
+  createLocalAudioTrack,
+  createLocalVideoTrack,
+  LocalAudioTrack,
+  LocalVideoTrack,
+  RemoteParticipant,
+  DisconnectReason,
+} from 'livekit-client';
 import '@livekit/components-styles';
 import {
   Mic,
@@ -52,7 +63,6 @@ import {
   WEBRTC_ICE_SERVERS,
 } from '../../lib/webrtcSignaling';
 import { centralApiClient } from '../../lib/centralApiClient';
-import { isFirestoreQuotaCooldownActive } from '../../lib/firebase';
 import { useAppContext } from '../../store/AppContext';
 import { useAuth } from '../../store/AuthContext';
 
@@ -121,6 +131,15 @@ const LocalMicSpeakingVisualizer: React.FC = () => {
   );
 };
 
+interface LiveKitSyncedProfile {
+  displayName?: string;
+  role?: string;
+  isGuestSpeaker?: boolean;
+  isGuest?: boolean;
+}
+
+const DEFAULT_LIVEKIT_CLOUD_URL = 'wss://backpack-442s1fsa.livekit.cloud';
+
 /**
  * Real-time reactive participants drawer for the LiveKit Cloud room.
  * Displays all active participants, dynamically updating as people join and leave,
@@ -131,7 +150,9 @@ const LiveKitParticipantsPanel: React.FC<{
   onClose: () => void;
   onOpenInvite: () => void;
   effectiveRole: string;
-}> = ({ isOpen, onClose, onOpenInvite, effectiveRole }) => {
+  syncedProfiles: Record<string, LiveKitSyncedProfile>;
+  localDisplayName: string;
+}> = ({ isOpen, onClose, onOpenInvite, effectiveRole, syncedProfiles, localDisplayName }) => {
   const participants = useParticipants();
 
   if (!isOpen) return null;
@@ -156,33 +177,41 @@ const LiveKitParticipantsPanel: React.FC<{
 
       <div className="flex-1 overflow-y-auto p-3 space-y-2">
         {participants.map((p) => {
-          let metadata: {
-            isGuestSpeaker?: boolean;
-            role?: string;
-            isGuest?: boolean;
-            displayName?: string;
-          } = {};
+          let metadata: LiveKitSyncedProfile = {};
           try {
             if (p.metadata) metadata = JSON.parse(p.metadata);
           } catch {
             /* ignore */
           }
+          const synced = syncedProfiles[p.identity] || {};
+          const resolvedRole = synced.role || metadata.role;
 
           const isSpeaker =
-            metadata.isGuestSpeaker ||
-            metadata.role === 'guest_speaker' ||
-            metadata.role === 'speaker';
+            Boolean(synced.isGuestSpeaker) ||
+            Boolean(metadata.isGuestSpeaker) ||
+            resolvedRole === 'guest_speaker' ||
+            resolvedRole === 'speaker' ||
+            p.identity.startsWith('[Speaker]');
           const isLead =
-            metadata.role === 'instructor' ||
-            metadata.role === 'teacher' ||
-            (!metadata.role && p.isLocal && effectiveRole === 'instructor');
+            resolvedRole === 'instructor' ||
+            resolvedRole === 'teacher' ||
+            (!resolvedRole && p.isLocal && effectiveRole === 'instructor');
           const isGuest =
-            metadata.isGuest ||
-            metadata.role === 'guest' ||
+            Boolean(synced.isGuest) ||
+            Boolean(metadata.isGuest) ||
+            resolvedRole === 'guest' ||
             p.identity.startsWith('guest_');
 
+          const cleanedIdentity = (p.name || p.identity || 'Participant')
+            .replace(/^\[Speaker\]\s*/i, '')
+            .replace(/\s+-\s+[a-z0-9]{4,6}$/i, '');
+
           const nameToDisplay =
-            metadata.displayName || p.name || p.identity || 'Participant';
+            (p.isLocal ? localDisplayName : undefined) ||
+            synced.displayName ||
+            metadata.displayName ||
+            cleanedIdentity ||
+            'Participant';
 
           return (
             <div
@@ -562,13 +591,45 @@ interface ChatMessage {
 }
 
 /**
- * Registers LiveKit Cloud room disconnect callback and guarantees microphone publishes when unmuted.
+ * Registers LiveKit Cloud room disconnect callback, immediately publishes pre-captured
+ * audio & video tracks independently (never letting a missing camera block mic audio),
+ * unlocks speaker playback, and syncs participant metadata / room-ended events over DataChannel.
  */
 const LiveKitRoomController: React.FC<{
   initialAudioEnabled: boolean;
+  initialVideoEnabled: boolean;
+  preCapturedAudioTrackRef: React.MutableRefObject<LocalAudioTrack | null>;
+  preCapturedVideoTrackRef: React.MutableRefObject<LocalVideoTrack | null>;
   disconnectRef: React.MutableRefObject<(() => void) | null>;
-}> = ({ initialAudioEnabled, disconnectRef }) => {
+  localProfile: LiveKitSyncedProfile;
+  onProfileReceived: (identity: string, profile: LiveKitSyncedProfile) => void;
+  onRoomEndedSignal: () => void;
+  onMediaWarning: (warning: string) => void;
+}> = ({
+  initialAudioEnabled,
+  initialVideoEnabled,
+  preCapturedAudioTrackRef,
+  preCapturedVideoTrackRef,
+  disconnectRef,
+  localProfile,
+  onProfileReceived,
+  onRoomEndedSignal,
+  onMediaWarning,
+}) => {
   const room = useRoomContext();
+  const hasPublishedAudioRef = useRef(false);
+  const hasPublishedVideoRef = useRef(false);
+  const onProfileReceivedRef = useRef(onProfileReceived);
+  const onRoomEndedSignalRef = useRef(onRoomEndedSignal);
+  const onMediaWarningRef = useRef(onMediaWarning);
+  const localProfileRef = useRef(localProfile);
+
+  useEffect(() => {
+    onProfileReceivedRef.current = onProfileReceived;
+    onRoomEndedSignalRef.current = onRoomEndedSignal;
+    onMediaWarningRef.current = onMediaWarning;
+    localProfileRef.current = localProfile;
+  }, [onProfileReceived, onRoomEndedSignal, onMediaWarning, localProfile]);
 
   useEffect(() => {
     disconnectRef.current = () => {
@@ -582,19 +643,180 @@ const LiveKitRoomController: React.FC<{
   }, [room, disconnectRef]);
 
   useEffect(() => {
-    const ensureMicOnConnect = () => {
-      if (initialAudioEnabled !== false && !room.localParticipant.isMicrophoneEnabled) {
-        room.localParticipant.setMicrophoneEnabled(true).catch(() => {});
+    if (!room) return;
+    let disposed = false;
+
+    const unlockAudioElements = () => {
+      room.startAudio().catch(() => {});
+      if (typeof document !== 'undefined') {
+        document.querySelectorAll('audio').forEach((el) => {
+          try {
+            el.muted = false;
+            el.volume = 1;
+            const playPromise = el.play();
+            if (playPromise && typeof playPromise.catch === 'function') {
+              playPromise.catch(() => {});
+            }
+          } catch {
+            /* ignore */
+          }
+        });
       }
     };
-    if (room.state === 'connected') {
-      ensureMicOnConnect();
-    }
-    room.on(RoomEvent.Connected, ensureMicOnConnect);
-    return () => {
-      room.off(RoomEvent.Connected, ensureMicOnConnect);
+
+    const broadcastLocalProfile = () => {
+      if (disposed || room.state !== 'connected') return;
+      try {
+        const payload = JSON.stringify({
+          kind: 'bp-profile',
+          identity: room.localParticipant.identity,
+          ...localProfileRef.current,
+        });
+        room.localParticipant
+          .publishData(new TextEncoder().encode(payload), { reliable: true })
+          .catch(() => {});
+      } catch {
+        /* ignore */
+      }
     };
-  }, [room, initialAudioEnabled]);
+
+    const publishInitialTracks = () => {
+      if (disposed) return;
+
+      if (initialAudioEnabled !== false && !hasPublishedAudioRef.current) {
+        hasPublishedAudioRef.current = true;
+        if (!room.localParticipant.isMicrophoneEnabled) {
+          const cachedAudio = preCapturedAudioTrackRef.current;
+          if (cachedAudio && cachedAudio.mediaStreamTrack?.readyState !== 'ended') {
+            preCapturedAudioTrackRef.current = null;
+            room.localParticipant
+              .publishTrack(cachedAudio, { source: Track.Source.Microphone })
+              .catch(() => {
+                cachedAudio.stop();
+                return room.localParticipant.setMicrophoneEnabled(true);
+              })
+              .catch(() => {
+                onMediaWarningRef.current(
+                  'Microphone access was unavailable. Tap the mic button to speak.'
+                );
+              });
+          } else {
+            room.localParticipant.setMicrophoneEnabled(true).catch(() => {
+              onMediaWarningRef.current(
+                'Microphone access was unavailable. Tap the mic button to speak.'
+              );
+            });
+          }
+        }
+      }
+
+      if (initialVideoEnabled !== false && !hasPublishedVideoRef.current) {
+        hasPublishedVideoRef.current = true;
+        if (!room.localParticipant.isCameraEnabled) {
+          const cachedVideo = preCapturedVideoTrackRef.current;
+          if (cachedVideo && cachedVideo.mediaStreamTrack?.readyState !== 'ended') {
+            preCapturedVideoTrackRef.current = null;
+            room.localParticipant
+              .publishTrack(cachedVideo, { source: Track.Source.Camera })
+              .catch(() => {
+                cachedVideo.stop();
+                return room.localParticipant.setCameraEnabled(true);
+              })
+              .catch(() => {
+                onMediaWarningRef.current(
+                  'Camera was not detected or was blocked. Your microphone remains active.'
+                );
+              });
+          } else {
+            room.localParticipant.setCameraEnabled(true).catch(() => {
+              onMediaWarningRef.current(
+                'Camera was not detected or was blocked. Your microphone remains active.'
+              );
+            });
+          }
+        }
+      }
+    };
+
+    const handleSignalConnected = () => {
+      // Run on next tick after LiveKitRoom's synchronous SignalConnected defaults settle
+      setTimeout(() => {
+        if (!disposed) {
+          publishInitialTracks();
+        }
+      }, 0);
+    };
+
+    const handleConnected = () => {
+      publishInitialTracks();
+      unlockAudioElements();
+      broadcastLocalProfile();
+    };
+
+    const handleParticipantConnected = () => {
+      broadcastLocalProfile();
+    };
+
+    const handleTrackSubscribed = () => {
+      unlockAudioElements();
+    };
+
+    const handleDataReceived = (payloadBytes: Uint8Array, participant?: RemoteParticipant) => {
+      try {
+        const text = new TextDecoder().decode(payloadBytes);
+        const parsed = JSON.parse(text) as {
+          kind?: string;
+          identity?: string;
+          displayName?: string;
+          role?: string;
+          isGuestSpeaker?: boolean;
+          isGuest?: boolean;
+        };
+        if (parsed.kind === 'bp-room-ended') {
+          onRoomEndedSignalRef.current();
+          return;
+        }
+        if (parsed.kind === 'bp-profile') {
+          const id = parsed.identity || participant?.identity;
+          if (id) {
+            onProfileReceivedRef.current(id, {
+              displayName: parsed.displayName,
+              role: parsed.role,
+              isGuestSpeaker: parsed.isGuestSpeaker,
+              isGuest: parsed.isGuest,
+            });
+          }
+        }
+      } catch {
+        /* ignore non-JSON data packets */
+      }
+    };
+
+    room.on(RoomEvent.SignalConnected, handleSignalConnected);
+    room.on(RoomEvent.Connected, handleConnected);
+    room.on(RoomEvent.ParticipantConnected, handleParticipantConnected);
+    room.on(RoomEvent.TrackSubscribed, handleTrackSubscribed);
+    room.on(RoomEvent.DataReceived, handleDataReceived);
+
+    if (room.state === 'connected') {
+      handleConnected();
+    }
+
+    return () => {
+      disposed = true;
+      room.off(RoomEvent.SignalConnected, handleSignalConnected);
+      room.off(RoomEvent.Connected, handleConnected);
+      room.off(RoomEvent.ParticipantConnected, handleParticipantConnected);
+      room.off(RoomEvent.TrackSubscribed, handleTrackSubscribed);
+      room.off(RoomEvent.DataReceived, handleDataReceived);
+    };
+  }, [
+    room,
+    initialAudioEnabled,
+    initialVideoEnabled,
+    preCapturedAudioTrackRef,
+    preCapturedVideoTrackRef,
+  ]);
 
   return null;
 };
@@ -839,9 +1061,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 }) => {
   const wsUrlFromEnv = import.meta.env.VITE_LIVEKIT_URL || null;
   const [token, setToken] = useState<string | null>(null);
-  const [isConnecting, setIsConnecting] = useState<boolean>(Boolean(wsUrlFromEnv));
-  const [resolvedWsUrl, setResolvedWsUrl] = useState<string | null>(wsUrlFromEnv);
-  const [useLiveKitRoom, setUseLiveKitRoom] = useState<boolean>(Boolean(wsUrlFromEnv));
+  const [isConnecting, setIsConnecting] = useState<boolean>(true);
+  const [resolvedWsUrl, setResolvedWsUrl] = useState<string | null>(wsUrlFromEnv || DEFAULT_LIVEKIT_CLOUD_URL);
+  const [useLiveKitRoom, setUseLiveKitRoom] = useState<boolean>(true);
   const [sessionAccessError, setSessionAccessError] = useState<string | null>(null);
   const [callEndedByHostNotice, setCallEndedByHostNotice] = useState<boolean>(false);
   const [mediaDeviceWarning, setMediaDeviceWarning] = useState<string | null>(null);
@@ -849,8 +1071,15 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState<boolean>(false);
   const [sessionInstanceId] = useState<string>(() => Math.random().toString(36).substring(2, 7));
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [liveKitProfiles, setLiveKitProfiles] = useState<Record<string, LiveKitSyncedProfile>>({});
   const containerRef = useRef<HTMLDivElement>(null);
   const isEndingSessionRef = useRef<boolean>(false);
+  const useLiveKitRoomRef = useRef<boolean>(true);
+  useEffect(() => {
+    useLiveKitRoomRef.current = useLiveKitRoom;
+  }, [useLiveKitRoom]);
+  const preCapturedAudioTrackRef = useRef<LocalAudioTrack | null>(null);
+  const preCapturedVideoTrackRef = useRef<LocalVideoTrack | null>(null);
 
   // Online class attendance & engagement duration tracking
   const { recordLiveOnlineEngagement, endLiveClassSession, scheduleEvents, setScheduleEvents, updateScheduleEvent } = useAppContext();
@@ -900,6 +1129,10 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
   // Participant Name (reactive so auth or pre-join name changes propagate immediately)
   const displayName = participantName || currentUser?.name || currentUser?.email || 'Guest Learner';
+  const displayNameRef = useRef<string>(displayName);
+  useEffect(() => {
+    displayNameRef.current = displayName;
+  }, [displayName]);
 
   // Classroom Features
   const [captionsLanguage, setCaptionsLanguage] = useState<string>('en-US');
@@ -935,7 +1168,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     ? 'Guest'
     : 'Learner';
 
-  // Register short links in Firestore on mount so `/g/<code>` and `/j/<code>` expand to the exact room URL on any device
+  // Register short links locally/in-memory on mount so `/g/<code>` and `/j/<code>` resolve without touching Firestore
   useEffect(() => {
     registerShortLiveLink(cleanRoomName, courseId, eventId).catch(() => {});
   }, [cleanRoomName, courseId, eventId]);
@@ -1041,25 +1274,126 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       .slice(0, 24)}_${sessionInstanceId}`;
   }, [currentUser?.id, displayName, sessionInstanceId]);
 
-  // Request LiveKit Token from server-side SDK endpoint (backed by Render URL service)
-  const uniqueParticipantIdentity = `${(currentUser?.id || displayName || 'guest')
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, '_')
-    .slice(0, 32)}_${sessionInstanceId}`;
+  // Human-readable LiveKit identity stabilized at mount so auth refreshes never trigger mid-call reconnects
+  const [uniqueParticipantIdentity] = useState<string>(() => {
+    const cleanBase =
+      (participantName || currentUser?.name || currentUser?.email || 'Participant')
+        .replace(/[^\w\s.-]/g, '')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .slice(0, 26) || 'Participant';
+    const speakerPrefix = isGuestSpeaker || userRole === 'guest_speaker' || userRole === 'speaker' ? '[Speaker] ' : '';
+    return `${speakerPrefix}${cleanBase} - ${sessionInstanceId}`;
+  });
+
+  // Dedicated LiveKit Room instance pre-configured for <1s audio/video connection
+  const lkRoom = useMemo(() => {
+    return new Room({
+      adaptiveStream: true,
+      dynacast: false,
+      singlePeerConnection: true,
+      stopLocalTrackOnUnpublish: true,
+      audioCaptureDefaults: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+      videoCaptureDefaults: {
+        resolution: VideoPresets.h540.resolution,
+      },
+      publishDefaults: {
+        simulcast: true,
+        dtx: false,
+        red: true,
+        stopMicTrackOnMute: false,
+      },
+    });
+  }, []);
+
+  const lkRoomRef = useRef<Room>(lkRoom);
+  useEffect(() => {
+    lkRoomRef.current = lkRoom;
+  }, [lkRoom]);
+
+  useEffect(() => {
+    return () => {
+      lkRoom.disconnect().catch(() => {});
+      if (preCapturedAudioTrackRef.current) {
+        preCapturedAudioTrackRef.current.stop();
+        preCapturedAudioTrackRef.current = null;
+      }
+      if (preCapturedVideoTrackRef.current) {
+        preCapturedVideoTrackRef.current.stop();
+        preCapturedVideoTrackRef.current = null;
+      }
+    };
+  }, [lkRoom]);
+
+  // Parallel pre-warm: DNS/TLS/WS connection + mic/camera hardware capture start immediately on mount alongside token request
+  useEffect(() => {
+    if (!useLiveKitRoom) {
+      if (preCapturedAudioTrackRef.current) {
+        preCapturedAudioTrackRef.current.stop();
+        preCapturedAudioTrackRef.current = null;
+      }
+      if (preCapturedVideoTrackRef.current) {
+        preCapturedVideoTrackRef.current.stop();
+        preCapturedVideoTrackRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const warmupWsUrl = wsUrlFromEnv || DEFAULT_LIVEKIT_CLOUD_URL;
+    lkRoom.prepareConnection(warmupWsUrl).catch(() => {});
+
+    if (initialAudioEnabled !== false && !preCapturedAudioTrackRef.current) {
+      createLocalAudioTrack({
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      })
+        .then((track) => {
+          if (cancelled || !useLiveKitRoomRef.current) {
+            track.stop();
+            return;
+          }
+          preCapturedAudioTrackRef.current = track;
+        })
+        .catch(() => {
+          /* fallback handled cleanly when room connects */
+        });
+    }
+
+    if (initialVideoEnabled !== false && !preCapturedVideoTrackRef.current) {
+      createLocalVideoTrack({
+        resolution: VideoPresets.h540.resolution,
+      })
+        .then((track) => {
+          if (cancelled || !useLiveKitRoomRef.current) {
+            track.stop();
+            return;
+          }
+          preCapturedVideoTrackRef.current = track;
+        })
+        .catch(() => {
+          /* missing/busy camera never blocks audio */
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [useLiveKitRoom, lkRoom, wsUrlFromEnv, initialAudioEnabled, initialVideoEnabled]);
 
   useEffect(() => {
     let isMounted = true;
 
     async function loadToken() {
-      // If LiveKit URL is not configured in environment, immediately activate native WebRTC classroom engine
-      if (!wsUrlFromEnv) {
-        setUseLiveKitRoom(false);
-        setIsConnecting(false);
-        return;
-      }
-
       setSessionAccessError(null);
+      setIsConnecting(true);
       try {
+        const currentName = displayNameRef.current;
         const res = await centralApiClient('/api/livekit/token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1067,10 +1401,10 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             room: cleanRoomName,
             identity: uniqueParticipantIdentity,
             roomName: cleanRoomName,
-            participantName: displayName,
+            participantName: currentName,
             role: effectiveRole,
             isGuestSpeaker: isSpeaker,
-            isGuest: effectiveRole === 'guest' || !currentUser,
+            isGuest: effectiveRole === 'guest',
             courseId,
           }),
         });
@@ -1083,27 +1417,24 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             setSessionAccessError('Students are not permitted to start live classes. Please wait until your instructor activates the session.');
           } else if (data.status === 'ENDED' || data.error?.includes('ended')) {
             setSessionAccessError('This live class session has been ended by the instructor.');
-          } else {
-            setSessionAccessError(data.error || 'Unable to connect to live class session.');
           }
           setUseLiveKitRoom(false);
           return;
         }
 
-        if (data.token) {
+        const targetWs = data.livekitUrl || data.wsUrl || wsUrlFromEnv || DEFAULT_LIVEKIT_CLOUD_URL;
+        if (targetWs) {
+          lkRoom.prepareConnection(targetWs, data.token).catch(() => {});
           setToken(data.token);
-          const targetWs = data.livekitUrl || data.wsUrl || wsUrlFromEnv;
-          if (targetWs) {
-            setResolvedWsUrl(targetWs);
-            setUseLiveKitRoom(true);
-          } else {
-            setUseLiveKitRoom(false);
-          }
+          setResolvedWsUrl(targetWs);
+          setUseLiveKitRoom(true);
+        } else {
+          setUseLiveKitRoom(false);
         }
       } catch (err: unknown) {
         if (!isMounted) return;
         const message = err instanceof Error ? err.message : 'Failed to fetch token';
-        console.warn('LiveKit token status:', message);
+        console.warn('LiveKit token fallback to SSE WebRTC:', message);
         setUseLiveKitRoom(false);
       } finally {
         if (isMounted) {
@@ -1117,10 +1448,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [cleanRoomName, displayName, uniqueParticipantIdentity, effectiveRole, wsUrlFromEnv, courseId, isSpeaker, currentUser]);
+  }, [cleanRoomName, uniqueParticipantIdentity, effectiveRole, wsUrlFromEnv, courseId, isSpeaker, lkRoom]);
 
   const handleRegenerateToken = async () => {
     setIsConnecting(true);
+    setSessionAccessError(null);
     try {
       const res = await centralApiClient('/api/livekit/token', {
         method: 'POST',
@@ -1129,22 +1461,24 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           room: cleanRoomName,
           identity: uniqueParticipantIdentity,
           roomName: cleanRoomName,
-          participantName: displayName,
+          participantName: displayNameRef.current,
           role: effectiveRole,
+          isGuestSpeaker: isSpeaker,
           courseId,
         }),
       });
       const data = await res.json();
       if (data.token) {
+        const targetWs = data.livekitUrl || data.wsUrl || wsUrlFromEnv || DEFAULT_LIVEKIT_CLOUD_URL;
+        lkRoom.prepareConnection(targetWs, data.token).catch(() => {});
         setToken(data.token);
-        const targetWs = data.livekitUrl || data.wsUrl || wsUrlFromEnv;
-        if (targetWs) {
-          setResolvedWsUrl(targetWs);
-          setUseLiveKitRoom(true);
-        }
+        setResolvedWsUrl(targetWs);
+        setUseLiveKitRoom(true);
+      } else {
+        setUseLiveKitRoom(false);
       }
     } catch {
-      // Ignore
+      setUseLiveKitRoom(false);
     } finally {
       setIsConnecting(false);
     }
@@ -2555,22 +2889,40 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     [courseId, eventId, eventTitle, cleanRoomName, currentUser, displayName, effectiveRole, recordLiveOnlineEngagement],
   );
 
-  // Periodic engagement sync every 180s (skipping when Firestore quota cooldown is active) and check-out on unmount
+  // Record check-in ONCE when entering and check-out ONCE when leaving/ending (never loops on context re-renders)
+  const syncAttendanceEngagementRef = useRef(syncAttendanceEngagement);
   useEffect(() => {
-    syncAttendanceEngagement();
-    const syncInterval = setInterval(() => {
-      if (!isFirestoreQuotaCooldownActive()) {
-        syncAttendanceEngagement();
-      }
-    }, 180000);
-    return () => {
-      clearInterval(syncInterval);
-      syncAttendanceEngagement({ isLeaving: true });
-    };
+    syncAttendanceEngagementRef.current = syncAttendanceEngagement;
   }, [syncAttendanceEngagement]);
+  const hasCheckedInRef = useRef(false);
+  const hasCheckedOutRef = useRef(false);
 
-  // Clean up local streams, WebRTC connections, and storage
+  const recordCheckOutOnce = useCallback((opts?: { endClass?: boolean }) => {
+    if (hasCheckedOutRef.current) return;
+    hasCheckedOutRef.current = true;
+    syncAttendanceEngagementRef.current({ isLeaving: true, endClass: opts?.endClass });
+  }, []);
+
+  useEffect(() => {
+    if (!hasCheckedInRef.current) {
+      hasCheckedInRef.current = true;
+      syncAttendanceEngagementRef.current();
+    }
+    return () => {
+      recordCheckOutOnce();
+    };
+  }, [recordCheckOutOnce]);
+
+  // Clean up local streams, pre-captured tracks, WebRTC connections, and storage
   const cleanupLocalMediaAndConnections = useCallback(() => {
+    if (preCapturedAudioTrackRef.current) {
+      preCapturedAudioTrackRef.current.stop();
+      preCapturedAudioTrackRef.current = null;
+    }
+    if (preCapturedVideoTrackRef.current) {
+      preCapturedVideoTrackRef.current.stop();
+      preCapturedVideoTrackRef.current = null;
+    }
     if (webrtcCleanupRef.current) {
       webrtcCleanupRef.current();
       webrtcCleanupRef.current = null;
@@ -2645,7 +2997,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     isEndingSessionRef.current = true;
     liveKitDisconnectRef.current?.();
     cleanupLocalMediaAndConnections();
-    syncAttendanceEngagement({ isLeaving: true });
+    recordCheckOutOnce();
 
     if (courseId && !eventId) {
       const now = Date.now();
@@ -2674,7 +3026,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     }
 
     setCallEndedByHostNotice(true);
-  }, [cleanupLocalMediaAndConnections, courseId, eventId, onClose, setScheduleEvents, syncAttendanceEngagement]);
+  }, [cleanupLocalMediaAndConnections, courseId, eventId, onClose, setScheduleEvents, recordCheckOutOnce]);
 
   useEffect(() => {
     handleRemoteHostEndedCallRef.current = handleRemoteHostEndedCall;
@@ -2683,17 +3035,30 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   // Leave Only (Any participant leaving the call while keeping it open for others unless the room is now empty)
   const handleLeave = () => {
     if (isEndingSessionRef.current) return;
-    cleanupLocalMediaAndConnections();
-    syncAttendanceEngagement({ isLeaving: true });
+    isEndingSessionRef.current = true;
 
-    // Check if we were the last person in the room; if so, drop the live session completely
-    leaveWebRtcRoomAndCheckEmpty(cleanRoomName, myUserId)
-      .then(({ isRoomNowEmpty }) => {
-        if (isRoomNowEmpty) {
-          terminateCourseLiveSession().catch(() => {});
-        }
-      })
-      .catch(() => {});
+    const wasUsingLiveKit = useLiveKitRoomRef.current;
+    const isLiveKitNowEmpty = wasUsingLiveKit
+      ? lkRoomRef.current.remoteParticipants.size === 0
+      : false;
+
+    liveKitDisconnectRef.current?.();
+    cleanupLocalMediaAndConnections();
+    recordCheckOutOnce();
+
+    if (wasUsingLiveKit) {
+      if (isLiveKitNowEmpty) {
+        terminateCourseLiveSession().catch(() => {});
+      }
+    } else {
+      leaveWebRtcRoomAndCheckEmpty(cleanRoomName, myUserId)
+        .then(({ isRoomNowEmpty }) => {
+          if (isRoomNowEmpty) {
+            terminateCourseLiveSession().catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
 
     // Guest teachers / guest speakers redirect to the home page on leave
     if (isSpeaker && typeof window !== 'undefined' && window.location.pathname.startsWith('/live')) {
@@ -2709,7 +3074,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   };
 
   // End Call for Everyone (Strictly restricted to the event/classroom admin):
-  // Broadcasts room-ended to disconnect everyone immediately and persists room/session closure
+  // Broadcasts room-ended immediately over LiveKit DataChannel + SSE and persists room/session closure
   const handleEndClassForEveryone = async () => {
     if (!canEndCallForEveryone) {
       handleLeave();
@@ -2717,6 +3082,22 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     }
     if (isEndingSessionRef.current) return;
     isEndingSessionRef.current = true;
+
+    // Instant DataChannel broadcast to all LiveKit participants before disconnecting
+    try {
+      if (lkRoomRef.current && lkRoomRef.current.state === 'connected') {
+        const endSignal = JSON.stringify({
+          kind: 'bp-room-ended',
+          senderIdentity: lkRoomRef.current.localParticipant.identity,
+        });
+        await lkRoomRef.current.localParticipant.publishData(
+          new TextEncoder().encode(endSignal),
+          { reliable: true }
+        );
+      }
+    } catch {
+      /* ignore */
+    }
 
     // Immediately stop camera/mic hardware lights
     if (localStreamRef.current) {
@@ -2732,7 +3113,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     ]);
     liveKitDisconnectRef.current?.();
     cleanupLocalMediaAndConnections();
-    syncAttendanceEngagement({ endClass: true });
+    recordCheckOutOnce({ endClass: true });
 
     if (onClose) {
       onClose();
@@ -2740,6 +3121,23 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       onLeaveOnly();
     }
   };
+
+  const handleProfileReceived = useCallback((identity: string, profile: LiveKitSyncedProfile) => {
+    setLiveKitProfiles((prev) => ({
+      ...prev,
+      [identity]: profile,
+    }));
+  }, []);
+
+  const localProfilePayload = useMemo<LiveKitSyncedProfile>(
+    () => ({
+      displayName,
+      role: effectiveRole,
+      isGuestSpeaker: isSpeaker,
+      isGuest: effectiveRole === 'guest',
+    }),
+    [displayName, effectiveRole, isSpeaker]
+  );
 
   // 0a. Call Ended by Host Notice View
   if (callEndedByHostNotice) {
@@ -2801,6 +3199,37 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             </button>
           )}
         </div>
+      </div>
+    );
+  }
+
+  // 0c. Fast Connecting State (prevents booting Native WebRTC while LiveKit token resolves in ~200ms)
+  if (useLiveKitRoom && (isConnecting || !token)) {
+    return (
+      <div
+        ref={containerRef}
+        className={`bg-slate-950 overflow-hidden shadow-2xl border border-slate-800 relative w-full flex flex-col items-center justify-center p-6 text-center ${
+          isFullscreen ? 'fixed inset-0 z-[9999] w-screen h-[100dvh] rounded-none border-none' : 'rounded-2xl min-h-[460px]'
+        }`}
+        style={{ height: isFullscreen ? '100dvh' : '78dvh' }}
+      >
+        <div className="w-12 h-12 rounded-full border-4 border-indigo-500/20 border-t-indigo-500 animate-spin mb-4" />
+        <h3 className="text-white font-bold text-sm sm:text-base">
+          Connecting to {eventTitle || cleanRoomName}...
+        </h3>
+        <p className="text-slate-400 text-xs mt-1">
+          Preparing instant audio &amp; video stream
+        </p>
+        {(onLeaveOnly || onClose) && (
+          <button
+            type="button"
+            onClick={handleLeave}
+            className="mt-5 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl border border-slate-700 transition flex items-center space-x-1.5 cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Cancel</span>
+          </button>
+        )}
       </div>
     );
   }
@@ -2885,23 +3314,27 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         {/* LiveKit Official Room and Video Conference */}
         <div className="flex-1 min-h-0 relative overflow-hidden bg-slate-950">
           <LiveKitRoom
-            video={initialVideoEnabled !== false}
-            audio={initialAudioEnabled !== false}
+            room={lkRoom}
+            video={false}
+            audio={false}
             token={token}
             serverUrl={resolvedWsUrl}
-            connectOptions={{ autoSubscribe: true }}
-            options={{
-              adaptiveStream: true,
-              dynacast: true,
-              audioCaptureDefaults: {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
-              },
+            connectOptions={{
+              autoSubscribe: true,
+              maxRetries: 3,
+              websocketTimeout: 10000,
+              peerConnectionTimeout: 10000,
             }}
             data-lk-theme="default"
             style={{ height: '100%', width: '100%' }}
-            onDisconnected={handleLeave}
+            onDisconnected={(reason) => {
+              if (isEndingSessionRef.current) return;
+              if (reason === DisconnectReason.ROOM_DELETED) {
+                handleRemoteHostEndedCallRef.current();
+                return;
+              }
+              handleLeave();
+            }}
             onMediaDeviceFailure={(failure) => {
               console.warn('LiveKit media device issue:', failure);
               setMediaDeviceWarning(
@@ -2909,13 +3342,28 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               );
             }}
             onError={(err) => {
-              console.warn('LiveKit connection error:', err);
+              console.warn('LiveKit connection warning:', err);
               const msg = err?.message?.toLowerCase() || '';
-              if (!msg.includes('permission') && !msg.includes('device') && !msg.includes('notfound')) {
-                setSessionAccessError(
-                  'Unable to reach the live classroom audio/video server. Please tap Check Status to reconnect.'
+              const isMediaErr =
+                msg.includes('permission') ||
+                msg.includes('device') ||
+                msg.includes('notfound') ||
+                msg.includes('notreadable') ||
+                msg.includes('notallowed') ||
+                msg.includes('overconstrained') ||
+                msg.includes('could not start') ||
+                msg.includes('camera') ||
+                msg.includes('microphone') ||
+                msg.includes('abort');
+              if (isMediaErr) {
+                setMediaDeviceWarning(
+                  'Camera or microphone could not be started automatically. Use the controls below to enable it.'
                 );
+                return;
               }
+              // Fall back seamlessly to direct SSE WebRTC engine if LiveKit SFU fails
+              setUseLiveKitRoom(false);
+              setToken(null);
             }}
           >
             {/* Top Right Live Controls & Visualizers Overlay */}
@@ -2928,7 +3376,14 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             </div>
             <LiveKitRoomController
               initialAudioEnabled={initialAudioEnabled !== false}
+              initialVideoEnabled={initialVideoEnabled !== false}
+              preCapturedAudioTrackRef={preCapturedAudioTrackRef}
+              preCapturedVideoTrackRef={preCapturedVideoTrackRef}
               disconnectRef={liveKitDisconnectRef}
+              localProfile={localProfilePayload}
+              onProfileReceived={handleProfileReceived}
+              onRoomEndedSignal={() => handleRemoteHostEndedCallRef.current()}
+              onMediaWarning={(msg) => setMediaDeviceWarning(msg)}
             />
             <MobileAudioPlaybackGuard
               mediaWarning={mediaDeviceWarning}
@@ -2940,6 +3395,8 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               onClose={() => setIsParticipantsDrawerOpen(false)}
               onOpenInvite={() => setIsInviteModalOpen(true)}
               effectiveRole={effectiveRole}
+              syncedProfiles={liveKitProfiles}
+              localDisplayName={displayName}
             />
           </LiveKitRoom>
         </div>
