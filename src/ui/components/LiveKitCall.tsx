@@ -756,52 +756,12 @@ const RemoteVideoTile: React.FC<{
   };
 }> = ({ participant }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const audioRef = useRef<HTMLAudioElement>(null);
-  const [audioBlocked, setAudioBlocked] = useState(false);
 
   const hasVideoTrack =
     !participant.isVideoOff &&
     participant.stream &&
     participant.stream.getVideoTracks().length > 0 &&
     participant.stream.getVideoTracks().some((t) => t.enabled !== false && t.readyState !== 'ended');
-
-  const tryPlayAudio = useCallback(() => {
-    const stream = participant.stream;
-    const audioEl = audioRef.current;
-    if (!stream || !audioEl) return;
-    if (audioEl.srcObject !== stream) {
-      audioEl.srcObject = stream;
-    }
-    audioEl.muted = false;
-    audioEl.volume = 1;
-    const playPromise = audioEl.play();
-    if (playPromise && typeof playPromise.then === 'function') {
-      playPromise
-        .then(() => setAudioBlocked(false))
-        .catch(() => setAudioBlocked(true));
-    }
-  }, [participant.stream]);
-
-  useEffect(() => {
-    tryPlayAudio();
-    const stream = participant.stream;
-    if (!stream) return;
-    stream.addEventListener('addtrack', tryPlayAudio);
-    return () => {
-      stream.removeEventListener('addtrack', tryPlayAudio);
-    };
-  }, [tryPlayAudio, participant.stream, participant.trackVersion]);
-
-  useEffect(() => {
-    if (!audioBlocked) return;
-    const unlock = () => tryPlayAudio();
-    window.addEventListener('pointerdown', unlock, { passive: true });
-    window.addEventListener('keydown', unlock, { passive: true });
-    return () => {
-      window.removeEventListener('pointerdown', unlock);
-      window.removeEventListener('keydown', unlock);
-    };
-  }, [audioBlocked, tryPlayAudio]);
 
   useEffect(() => {
     const stream = participant.stream;
@@ -829,17 +789,6 @@ const RemoteVideoTile: React.FC<{
         participant.isSpeaking ? 'border-emerald-500/80 ring-2 ring-emerald-500/30' : 'border-slate-800'
       }`}
     >
-      <audio ref={audioRef} autoPlay playsInline />
-      {audioBlocked && (
-        <button
-          type="button"
-          onClick={tryPlayAudio}
-          className="absolute top-3 right-3 z-20 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shadow-lg flex items-center space-x-1.5 animate-bounce cursor-pointer"
-        >
-          <Volume2 className="w-3.5 h-3.5" />
-          <span>Tap to Hear Audio</span>
-        </button>
-      )}
       {hasVideoTrack ? (
         <video
           ref={videoRef}
@@ -2731,17 +2680,16 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     handleRemoteHostEndedCallRef.current = handleRemoteHostEndedCall;
   }, [handleRemoteHostEndedCall]);
 
-  // Leave Only (Student, Guest Teacher, or Instructor choosing "Just leave the call"):
-  // Removes ONLY this user from the call. Never lets a student terminate the session for an active host.
+  // Leave Only (Any participant leaving the call while keeping it open for others unless the room is now empty)
   const handleLeave = () => {
     if (isEndingSessionRef.current) return;
     cleanupLocalMediaAndConnections();
     syncAttendanceEngagement({ isLeaving: true });
 
-    // Remove this participant and mark room 'empty' ONLY if 0 active participants remain in Firestore
+    // Check if we were the last person in the room; if so, drop the live session completely
     leaveWebRtcRoomAndCheckEmpty(cleanRoomName, myUserId)
       .then(({ isRoomNowEmpty }) => {
-        if (isRoomNowEmpty && (effectiveRole === 'instructor' || isHost)) {
+        if (isRoomNowEmpty) {
           terminateCourseLiveSession().catch(() => {});
         }
       })

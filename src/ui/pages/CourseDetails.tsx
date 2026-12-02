@@ -444,46 +444,34 @@ const CourseDetails = () => {
   );
 
   // Watch the Firestore WebRTC room status when a live call is active on this course:
-  // 1. If the instructor explicitly ended the call for everyone ('ended'), close it for all participants.
-  // 2. If the room became 'empty' after the instructor already left (!isCallActiveInApp), drop the live session.
+  // The moment the host ends the call (status becomes 'ended') or the last person leaves ('empty'), drop the call session.
   useEffect(() => {
-    if (!liveCallRoomToWatch || !liveCallActiveEvent || !courseId) return;
-    const activeUpdatedAt = liveCallActiveEvent.updatedAt || 0;
+    if (!liveCallRoomToWatch || !courseId) return;
     const roomDocRef = doc(db, "backpack", "webrtc_rooms", "rooms", liveCallRoomToWatch);
 
-    let isInitial = true;
     let hasObservedActive = false;
     const unsub = onSnapshot(
       roomDocRef,
       (snap) => {
-        if (!snap.exists()) {
-          isInitial = false;
-          return;
-        }
+        if (!snap.exists()) return;
         const data = snap.data();
         if (data?.status === "active") {
           hasObservedActive = true;
-          isInitial = false;
           return;
         }
-
-        const isNewerThanEvent =
-          Boolean(data?.endedAt) && data.endedAt >= activeUpdatedAt;
-
-        if ((!isInitial || hasObservedActive) && isNewerThanEvent) {
-          if (data?.status === "ended") {
-            handleEndCallRef.current().catch(() => {});
-          } else if (data?.status === "empty" && !isCallActiveInApp) {
-            handleEndCallRef.current().catch(() => {});
-          }
+        if (
+          !isStartingCall &&
+          hasObservedActive &&
+          (data?.status === "ended" || data?.status === "empty")
+        ) {
+          handleEndCallRef.current().catch(() => {});
         }
-        isInitial = false;
       },
       () => {}
     );
 
     return () => unsub();
-  }, [liveCallRoomToWatch, liveCallActiveEvent?.id, liveCallActiveEvent?.updatedAt, courseId, isCallActiveInApp]);
+  }, [liveCallRoomToWatch, courseId, isStartingCall]);
 
   const handleStartCall = async (targetEventId?: string) => {
     const validEventId = typeof targetEventId === "string" ? targetEventId : undefined;
