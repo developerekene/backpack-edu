@@ -1016,7 +1016,9 @@ export interface EventAttendee {
   userId: string;
   name: string;
   email?: string;
-  role?: Role | "guest";
+  role?: Role | "guest" | "guest_speaker";
+  isGuestSpeaker?: boolean;
+  sessionId?: string;
   status: "going" | "maybe" | "not_going";
   courseId?: string;
   courseTitle?: string;
@@ -1034,7 +1036,9 @@ export interface EventWaitingParticipant {
   userId: string;
   name: string;
   email?: string;
-  role?: Role | "guest";
+  role?: Role | "guest" | "guest_speaker";
+  isGuestSpeaker?: boolean;
+  sessionId?: string;
   requestedAt: string;
   status: "waiting" | "admitted" | "rejected";
   admittedAt?: string;
@@ -1051,6 +1055,10 @@ export interface AppEvent {
   location: string;
   link?: string;
   roomName?: string;
+  liveSessionActive?: boolean;
+  liveSessionId?: string;
+  liveStartedAt?: string;
+  liveEndedAt?: string;
   eventType?: EventVisibilityType;
   category?: EventFormatCategory;
   orgId?: string;

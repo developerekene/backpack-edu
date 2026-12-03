@@ -3451,7 +3451,11 @@ export const AttendancePage: React.FC = () => {
                                 }}
                                 className="px-3 py-1.5 rounded-xl bg-[#0078d4]/10 hover:bg-[#0078d4]/20 text-[#0078d4] dark:text-[#04a4ec] font-bold text-[11px] whitespace-nowrap cursor-pointer"
                               >
-                                {record.sessionStatus === "live" ? "Manage / End Class" : "Open Roll Call"}
+                                {record.sessionStatus === "live"
+                                  ? record.eventId
+                                    ? "Manage / End Event"
+                                    : "Manage / End Class"
+                                  : "Open Roll Call"}
                               </button>
                             )}
 

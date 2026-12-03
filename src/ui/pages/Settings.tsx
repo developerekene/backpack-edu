@@ -4,7 +4,6 @@ import { useAppContext } from '../../store/AppContext';
 import { 
     ShieldCheck, 
     User as UserIcon, 
-    Send, 
     AlertTriangle, 
     Bell, 
     CheckCircle2, 
@@ -29,7 +28,7 @@ import { useAccessibility } from '../../store/AccessibilityContext';
 export const Settings = () => {
     const navigate = useNavigate();
     const { currentUser, updateCurrentUser } = useAuth();
-    const { addNotification, organizations, updateOrganization } = useAppContext();
+    const { organizations, updateOrganization } = useAppContext();
     const { openAccessibilityModal, examTimeMultiplier, dyslexicFont, colorFilter, ttsEnabled } = useAccessibility();
     const existingOrg = organizations.find(o => o.ownerId === currentUser?.id || o.id === currentUser?.id);
     const [loading, setLoading] = useState(false);
@@ -66,7 +65,6 @@ export const Settings = () => {
 
     // Push state
     const [pushPermission, setPushPermission] = useState<NotificationPermission>(() => getNotificationPermission());
-    const [testAlertSent, setTestAlertSent] = useState(false);
     const [saveSuccess, setSaveSuccess] = useState(false);
 
     if (!currentUser) return null;
@@ -393,20 +391,6 @@ export const Settings = () => {
                 body: "You will receive real-time desktop alerts for live classes, course updates, and grades."
             });
         }
-    };
-
-    const handleTestPush = () => {
-        sendPushNotification("Backpack LMS Push Test 🚀", {
-            body: "Desktop push notifications are active for your profile!",
-            linkUrl: "/profile"
-        });
-        addNotification({
-            title: "Settings Test Notification 🔔",
-            message: "Push notifications are set up successfully.",
-            type: "info"
-        });
-        setTestAlertSent(true);
-        setTimeout(() => setTestAlertSent(false), 3000);
     };
 
     // Save Profile & CV / Resume Details
@@ -851,23 +835,13 @@ export const Settings = () => {
                                     <span>Enable Push Notifications</span>
                                 </button>
                             ) : (
-                                <button
-                                    onClick={handleTestPush}
-                                    className="px-4 py-2 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-200 rounded-lg text-xs font-bold transition flex items-center space-x-2"
-                                >
-                                    <Send className="w-4 h-4 text-indigo-500" />
-                                    <span>Send Test Push</span>
-                                </button>
+                                <span className="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 rounded-lg text-xs font-bold">
+                                    <CheckCircle2 className="w-4 h-4" />
+                                    <span>Push Alerts Enabled</span>
+                                </span>
                             )}
                         </div>
                     </div>
-
-                    {testAlertSent && (
-                        <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl flex items-center text-xs font-bold text-emerald-500">
-                            <CheckCircle2 className="w-4 h-4 mr-2" />
-                            Test push notification dispatched! Check your desktop banner.
-                        </div>
-                    )}
                 </div>
             </div>
 

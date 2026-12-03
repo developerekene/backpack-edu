@@ -2449,6 +2449,28 @@ async function resolveLiveKitTokenPayload(params: {
   };
 }
 
+const HOST_CALLER_ROLES = new Set([
+  "instructor",
+  "teacher",
+  "organization",
+  "org_admin",
+  "admin",
+  "host",
+  "organizer",
+  "super_admin",
+]);
+
+const isAuthorizedHostCaller = (
+  role: string,
+  isGuestSpeaker: boolean,
+  explicitHostFlag?: boolean,
+): boolean => {
+  if (isGuestSpeaker) return false;
+  const lower = (role || "").trim().toLowerCase();
+  if (HOST_CALLER_ROLES.has(lower)) return true;
+  return Boolean(explicitHostFlag) && lower !== "student" && lower !== "guest" && lower !== "attendee";
+};
+
 app.post("/api/livekit/token", async (req, res) => {
   try {
     const effectiveRoom = String(req.body.roomName || req.body.room || "backpack-live-class").trim();
@@ -2457,6 +2479,47 @@ app.post("/api/livekit/token", async (req, res) => {
     const isGuestSpeaker = Boolean(req.body.isGuestSpeaker || role === "guest_speaker" || role === "speaker");
     const isGuest = Boolean(req.body.isGuest || !req.body.identity || String(req.body.identity).startsWith("guest_"));
     const identity = req.body.identity ? String(req.body.identity) : undefined;
+    const explicitHost = req.body.isHost === true || req.body.isHost === "1";
+    const isHostCaller = isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost);
+    const cleanRoom = sanitizeWebRtcRoom(effectiveRoom) || "backpack-live-class";
+    const existingMeta = roomMetaMap.get(cleanRoom);
+
+    if (isHostCaller) {
+      const now = Date.now();
+      const wasActive = existingMeta?.status === "active";
+      roomMetaMap.set(cleanRoom, {
+        status: "active",
+        startedAt: wasActive ? existingMeta.startedAt : now,
+        updatedAt: now,
+      });
+      if (!wasActive) {
+        const roomMap = webrtcRooms.get(cleanRoom);
+        if (roomMap) {
+          for (const client of roomMap.values()) {
+            writeSseEvent(client.res, { type: "room-status", status: "active", startedAt: now });
+          }
+        }
+      }
+    } else if (!existingMeta || existingMeta.status !== "active") {
+      if (existingMeta?.status === "ended") {
+        return res.status(403).json({
+          token: null,
+          wsUrl: null,
+          livekitUrl: null,
+          roomName: effectiveRoom,
+          status: "ENDED",
+          error: "This live session has been ended by the host.",
+        });
+      }
+      return res.status(403).json({
+        token: null,
+        wsUrl: null,
+        livekitUrl: null,
+        roomName: effectiveRoom,
+        status: "INACTIVE_STUDENT_REJECTED",
+        error: "Session has not been started or restarted by the host yet.",
+      });
+    }
 
     const payload = await resolveLiveKitTokenPayload({
       roomName: effectiveRoom,
@@ -2658,6 +2721,18 @@ app.get("/api/webrtc/events", (req, res) => {
     return res.status(400).json({ error: "room and userId are required" });
   }
 
+  const roleLower = role.toLowerCase();
+  const isSpeakerRole = roleLower === "guest_speaker" || roleLower === "speaker";
+  const isHostCaller = isAuthorizedHostCaller(role, isSpeakerRole, isHost);
+  const existingMeta = roomMetaMap.get(room);
+
+  if (!watcherOnly && !isHostCaller && (!existingMeta || existingMeta.status !== "active")) {
+    return res.status(403).json({
+      error: existingMeta?.status === "ended" ? "ENDED" : "INACTIVE_STUDENT_REJECTED",
+      message: "Session has not been started or restarted by the host yet.",
+    });
+  }
+
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
@@ -2666,11 +2741,17 @@ app.get("/api/webrtc/events", (req, res) => {
   (res as FlushableResponse).flushHeaders?.();
 
   const now = Date.now();
-  const existingMeta = roomMetaMap.get(room);
-  if (isHost) {
-    roomMetaMap.set(room, { status: "active", startedAt: now, updatedAt: now });
-  } else if (!watcherOnly && (!existingMeta || existingMeta.status === "empty")) {
-    roomMetaMap.set(room, { status: "active", startedAt: now, updatedAt: now });
+  if (isHostCaller) {
+    const wasActive = existingMeta?.status === "active";
+    roomMetaMap.set(room, { status: "active", startedAt: wasActive ? existingMeta.startedAt : now, updatedAt: now });
+    if (!wasActive) {
+      const existingRoomMap = webrtcRooms.get(room);
+      if (existingRoomMap) {
+        for (const watcher of existingRoomMap.values()) {
+          writeSseEvent(watcher.res, { type: "room-status", status: "active", startedAt: now });
+        }
+      }
+    }
   }
 
   const keepAliveTimer = setInterval(() => {
