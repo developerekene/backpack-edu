@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { LiveKitCall } from "./LiveKitCall";
 import { normalizeLiveRoomName } from "../../lib/liveClass";
+import { markWebRtcRoomActive } from "../../lib/webrtcSignaling";
 import {
   X,
   CalendarDays,
@@ -153,6 +154,7 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     rejectWaitingRoomUser,
     getWaitingRoomStatus,
     getWaitingParticipants,
+    startEventLiveSession,
     approveEvent,
     rejectEvent,
     deleteEvent,
@@ -167,6 +169,7 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   const isAuthenticated = Boolean(currentUser);
   const isSuperAdmin = isSuperAdminUser(currentUser);
   const isOrganizer = isEventOrganizer(event, currentUser, organizations);
+  const isHostUser = isOrganizer || isSuperAdmin;
   const eventApproved = isEventApproved(event);
   const approvalStatus = getEventApprovalStatus(event);
 
@@ -199,6 +202,52 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   const roomSlug = normalizeLiveRoomName(event.roomName || `evt-${event.id}`);
   const [isLiveStageOpen, setIsLiveStageOpen] = useState(false);
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
+  const [serverRoomActive, setServerRoomActive] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!roomSlug) return;
+    let active = true;
+
+    fetch(`/api/webrtc/room-status?room=${encodeURIComponent(roomSlug)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setServerRoomActive(data.status === "active");
+      })
+      .catch(() => {});
+
+    let es: EventSource | null = null;
+    if (typeof EventSource !== "undefined") {
+      const qs = new URLSearchParams({
+        room: roomSlug,
+        userId: `evt_modal_${Math.random().toString(36).slice(2, 8)}`,
+        watcherOnly: "1",
+      });
+      es = new EventSource(`/api/webrtc/events?${qs.toString()}`);
+      es.onmessage = (msgEvt) => {
+        if (!active) return;
+        try {
+          const msg = JSON.parse(msgEvt.data);
+          if (msg.type === "init") {
+            setServerRoomActive(msg.roomStatus === "active");
+          } else if (msg.type === "room-status") {
+            setServerRoomActive(msg.status === "active");
+          } else if (msg.type === "room-ended") {
+            setServerRoomActive(false);
+          }
+        } catch {
+          /* ignore */
+        }
+      };
+    }
+
+    return () => {
+      active = false;
+      es?.close();
+    };
+  }, [roomSlug]);
+
+  const isLiveSessionActive = Boolean(event.liveSessionActive) || serverRoomActive;
 
   const eventAttendanceSessions = React.useMemo(() => {
     return attendanceRecords
@@ -299,7 +348,14 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     currentUser?.name || guestIdentity?.name || guestName.trim() || "Participant";
 
   /* ---- Actions ---- */
-  const handleEnterLiveRoom = () => {
+  const handleEnterLiveRoom = async () => {
+    if (!isHostUser && !isLiveSessionActive) {
+      return;
+    }
+    if (isHostUser) {
+      void startEventLiveSession(event.id);
+      await markWebRtcRoomActive(roomSlug).catch(() => {});
+    }
     onClose();
     const params = new URLSearchParams();
     params.set("eventId", event.id);
@@ -312,6 +368,9 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
 
   const handleJoinPrivateEvent = () => {
     if (!currentUser || !userCanJoin) return;
+    if (!isHostUser && !event.link && (mode === "online" || mode === "allevent") && !isLiveSessionActive) {
+      return;
+    }
 
     if (!isAttending(event.id, currentUser.id)) {
       markAttendance(event.id, {
@@ -325,12 +384,13 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     }
 
     if (!event.link && (mode === "online" || mode === "allevent")) {
-      handleEnterLiveRoom();
+      void handleEnterLiveRoom();
     }
   };
 
   const handleJoinWaitingRoom = async () => {
     if (eventType !== "go_live") return;
+    if (!isHostUser && !isLiveSessionActive) return;
 
     if (currentUser) {
       setIsBusy(true);
@@ -546,8 +606,8 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
             <DetailRow
               icon={Link2}
               label="Session Link"
-              value={event.link || `Built-in Live Room (${roomSlug})`}
-              mono
+              value={event.link || "Built-in Live Event Room"}
+              mono={Boolean(event.link)}
             />
           </div>
 
@@ -563,7 +623,7 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
           </div>
 
           {/* ---------------- ORGANIZER WAITING ROOM MODERATION ---------------- */}
-          {isOrganizer && eventType === "go_live" && (
+          {isHostUser && (eventType === "go_live" || waitingParticipants.length > 0) && (
             <div className="rounded-2xl border border-[#0078d4]/25 bg-[#f0f7fd] dark:bg-[#132838] p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -609,7 +669,11 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                           {wp.name}
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {wp.role === "guest" ? "Guest Visitor" : wp.role || "Member"}
+                          {wp.isGuestSpeaker || (wp.role as string) === "guest_speaker"
+                            ? "Guest Speaker 🎙️"
+                            : wp.role === "guest"
+                            ? "Guest Visitor"
+                            : wp.role || "Member"}
                           {wp.email ? ` · ${wp.email}` : ""}
                         </p>
                       </div>
@@ -959,7 +1023,7 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                   ? "Event Declined by Super Admin"
                   : "Waiting for Super Admin Approval"}
               </button>
-            ) : isOrganizer ? (
+            ) : isHostUser ? (
               <>
                 {event.link ? (
                   <a
@@ -978,14 +1042,23 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                     className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-sm font-semibold transition shadow-sm cursor-pointer"
                   >
                     <Video className="w-4 h-4" />
-                    Host Live Event Room
+                    {isLiveSessionActive ? "Enter Live Event Room" : "Start Live Event Room"}
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 )}
               </>
             ) : eventType === "go_live" ? (
-              /* ---- GO LIVE PARTICIPANT FLOW (No org restriction; Waiting Room) ---- */
-              waitingStatus === "admitted" || attending ? (
+              /* ---- GO LIVE PARTICIPANT FLOW (Host-started session + Waiting Room) ---- */
+              !event.link && !isLiveSessionActive ? (
+                <button
+                  type="button"
+                  disabled
+                  className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-sm font-semibold cursor-not-allowed"
+                >
+                  <Hourglass className="w-4 h-4" />
+                  Waiting for Host to Start Event
+                </button>
+              ) : waitingStatus === "admitted" || attending ? (
                 <>
                   {event.link ? (
                     <a
@@ -1069,6 +1142,15 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                 <Lock className="w-4 h-4" />
                 Accepted Organization Members Only
               </button>
+            ) : !event.link && (mode === "online" || mode === "allevent") && !isLiveSessionActive ? (
+              <button
+                type="button"
+                disabled
+                className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-sm font-semibold cursor-not-allowed"
+              >
+                <Hourglass className="w-4 h-4" />
+                Waiting for Host to Start Event
+              </button>
             ) : attending ? (
               <>
                 {event.link ? (
@@ -1127,8 +1209,8 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
           <LiveKitCall
             roomName={roomSlug}
             participantName={displayName}
-            userRole={isOrganizer ? "instructor" : currentUser?.role || "student"}
-            isHost={isOrganizer}
+            userRole={isHostUser ? "instructor" : currentUser?.role || "student"}
+            isHost={isHostUser}
             courseId={event.courseId}
             eventId={event.id}
             eventTitle={event.title}

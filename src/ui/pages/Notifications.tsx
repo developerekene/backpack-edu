@@ -13,12 +13,10 @@ import {
   Info,
   Search,
   ShieldCheck,
-  Send,
   ExternalLink,
   X,
   Clock,
   ArrowRight,
-  CheckCircle2,
   Radio,
 } from "lucide-react";
 import { AppNotification } from "../../types";
@@ -42,7 +40,6 @@ export const Notifications: React.FC = () => {
     markAllNotificationsRead,
     clearNotifications,
     deleteNotification,
-    addNotification,
   } = useAppContext();
 
   const { currentUser } = useAuth();
@@ -63,7 +60,6 @@ export const Notifications: React.FC = () => {
   const [pushPermission, setPushPermission] = useState<NotificationPermission>(
     getNotificationPermission(),
   );
-  const [testPushStatus, setTestPushStatus] = useState<string | null>(null);
 
   // Determine authorized / enrolled course IDs for current user
   const userEnrolledCourseIds = useMemo(() => {
@@ -254,34 +250,6 @@ export const Notifications: React.FC = () => {
     }
   };
 
-  const handleSendTestPush = () => {
-    if (pushPermission !== "granted") {
-      handleRequestPush();
-      return;
-    }
-    playNotificationChime();
-    const notif = sendPushNotification("Backpack Browser Alert 🚀", {
-      body: "Browser push notifications are active! You will receive timely reminders for live sessions and coursework.",
-      linkUrl: "/notifications",
-    });
-
-    if (notif) {
-      setTestPushStatus("Push notification sent to system tray!");
-      setTimeout(() => setTestPushStatus(null), 3500);
-    } else {
-      setTestPushStatus("Push notification blocked by browser settings.");
-      setTimeout(() => setTestPushStatus(null), 3500);
-    }
-
-    // Also add to in-app notification list
-    addNotification({
-      title: "Test Browser Notification 🚀",
-      message: "Browser push notifications and audio reminders are fully configured and functional.",
-      type: "info",
-      linkUrl: "/notifications",
-    });
-  };
-
   // Helper for type icons and colors
   const getCategoryDetails = (type: AppNotification["type"]) => {
     switch (type) {
@@ -415,17 +383,11 @@ export const Notifications: React.FC = () => {
               <p className="text-xs text-slate-600 dark:text-slate-300 max-w-xl leading-relaxed">
                 Receive instant pop-ups on your desktop or phone browser whenever live classes start, grades are released, or course materials are uploaded.
               </p>
-              {testPushStatus && (
-                <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400 flex items-center pt-0.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
-                  {testPushStatus}
-                </p>
-              )}
             </div>
           </div>
 
-          <div className="flex items-center space-x-2 self-start md:self-center shrink-0">
-            {pushPermission !== "granted" ? (
+          {pushPermission !== "granted" && (
+            <div className="flex items-center space-x-2 self-start md:self-center shrink-0">
               <button
                 onClick={handleRequestPush}
                 className="px-4 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs sm:text-sm font-bold transition shadow-xs flex items-center cursor-pointer font-heading"
@@ -433,16 +395,8 @@ export const Notifications: React.FC = () => {
                 <Bell className="w-4 h-4 mr-1.5" />
                 <span>Enable Browser Alerts</span>
               </button>
-            ) : (
-              <button
-                onClick={handleSendTestPush}
-                className="px-3.5 py-2 bg-white dark:bg-[#1a384f] hover:bg-slate-50 dark:hover:bg-[#204461] text-slate-800 dark:text-slate-200 border border-[#b8daf4] dark:border-[#254b68] rounded-xl text-xs font-bold transition shadow-xs flex items-center cursor-pointer font-heading"
-              >
-                <Send className="w-3.5 h-3.5 mr-1.5 text-[#0078d4] dark:text-[#04a4ec]" />
-                <span>Send Test Browser Alert</span>
-              </button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </div>
 
