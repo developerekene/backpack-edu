@@ -16,7 +16,23 @@ export async function centralApiClient(endpoint: string, options: RequestInit = 
   try {
     const localRes = await fetch(endpoint, options);
     if (localRes.ok || (localRes.status < 500 && localRes.status !== 404)) {
-      return localRes;
+      if (endpoint.includes("/livekit/token") && localRes.ok) {
+        const cloned = localRes.clone();
+        const json = await cloned.json().catch(() => null);
+        if (json?.token && (json?.wsUrl || json?.livekitUrl)) {
+          return new Response(
+            JSON.stringify({
+              ...json,
+              wsUrl: json.wsUrl || json.livekitUrl,
+              livekitUrl: json.livekitUrl || json.wsUrl,
+            }),
+            { status: localRes.status, statusText: localRes.statusText, headers: localRes.headers }
+          );
+        }
+        // Fall through to Render LiveKit token endpoint when local response had no token
+      } else {
+        return localRes;
+      }
     }
   } catch {
     // Fall through to Render backend if local server is unreachable

@@ -2350,47 +2350,37 @@ app.get("/api/paystack/verify/:reference", async (req, res) => {
   return res.status(400).json({ success: false, message: "Verification failed." });
 });
 
-// --- LiveKit Token generation endpoint ---
-app.post("/api/livekit/token", async (req, res) => {
-  try {
-    const effectiveRoom = req.body.roomName || req.body.room || "backpack-live-class";
-    const effectiveName = (req.body.participantName || req.body.name || "Guest Participant").trim();
-    const role = req.body.role || (req.body.isGuestSpeaker ? "guest_speaker" : "student");
-    const isGuestSpeaker = Boolean(req.body.isGuestSpeaker || role === "guest_speaker" || role === "speaker");
-    const isGuest = Boolean(req.body.isGuest || !req.body.identity || req.body.identity.startsWith("guest_"));
-    const identity = req.body.identity;
+// --- LiveKit Token helper & endpoints ---
+const KEYSAFE_LIVEKIT_TOKEN_URL = `${KEYSAFE_PROXY_BASE}/api/livekit/token`;
 
-    const apiKey =
-      process.env.LIVEKIT_API_KEY ||
-      process.env.VITE_LIVEKIT_API_KEY ||
-      "devkey";
-    const apiSecret =
-      process.env.LIVEKIT_API_SECRET ||
-      process.env.VITE_LIVEKIT_API_SECRET ||
-      "secretsecretsecretsecretsecretsecret";
-    const wsUrl = process.env.LIVEKIT_URL || process.env.VITE_LIVEKIT_URL;
+async function resolveLiveKitTokenPayload(params: {
+  roomName: string;
+  participantName: string;
+  role: string;
+  isGuestSpeaker: boolean;
+  isGuest: boolean;
+  identity?: string;
+}) {
+  const effectiveRoom = params.roomName || "backpack-live-class";
+  const effectiveName = (params.participantName || "Guest Participant").trim();
+  const participantIdentity =
+    (params.identity || "").trim() ||
+    `${params.isGuest ? "guest_" : ""}${(effectiveName || "user").replace(/[^a-zA-Z0-9_-]/g, "_")}_${Math.random().toString(36).substring(2, 7)}`;
 
-    if (!wsUrl) {
-      return res.status(200).json({
-        token: null,
-        wsUrl: null,
-        livekitUrl: null,
-        roomName: effectiveRoom,
-        status: "FALLBACK_ENGINE_ACTIVE",
-      });
-    }
+  const apiKey = process.env.LIVEKIT_API_KEY || process.env.VITE_LIVEKIT_API_KEY;
+  const apiSecret = process.env.LIVEKIT_API_SECRET || process.env.VITE_LIVEKIT_API_SECRET;
+  const wsUrl = process.env.LIVEKIT_URL || process.env.VITE_LIVEKIT_URL;
 
-    const participantIdentity =
-      identity ||
-      `${isGuest ? "guest_" : ""}${(effectiveName || "user").replace(/[^a-zA-Z0-9_-]/g, "_")}_${Math.random().toString(36).substring(2, 7)}`;
+  // 1. Direct local SDK token signing when configured in environment
+  if (wsUrl && apiKey && apiSecret) {
     const at = new AccessToken(apiKey, apiSecret, {
       identity: participantIdentity,
       name: effectiveName || "Participant",
       metadata: JSON.stringify({
         displayName: effectiveName,
-        role: isGuestSpeaker ? "guest_speaker" : role,
-        isGuestSpeaker,
-        isGuest,
+        role: params.isGuestSpeaker ? "guest_speaker" : params.role,
+        isGuestSpeaker: params.isGuestSpeaker,
+        isGuest: params.isGuest,
       }),
     });
     at.addGrant({
@@ -2399,20 +2389,237 @@ app.post("/api/livekit/token", async (req, res) => {
       canPublish: true,
       canSubscribe: true,
       canPublishData: true,
+      canUpdateOwnMetadata: true,
       canPublishSources: ["camera", "microphone", "screen_share", "screen_share_audio"],
     });
     const token = await at.toJwt();
-    return res.json({ token, wsUrl: wsUrl || null, roomName: effectiveRoom });
+    return {
+      success: true,
+      token,
+      wsUrl,
+      livekitUrl: wsUrl,
+      roomName: effectiveRoom,
+      room: effectiveRoom,
+      identity: participantIdentity,
+    };
+  }
+
+  // 2. Direct KeySafe LiveKit Cloud token minting (passes directly to LiveKit Cloud SFU)
+  try {
+    const response = await fetch(KEYSAFE_LIVEKIT_TOKEN_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+      },
+      signal: AbortSignal.timeout(10000),
+      body: JSON.stringify({
+        room: effectiveRoom,
+        roomName: effectiveRoom,
+        identity: participantIdentity,
+        participantName: effectiveName,
+        name: effectiveName,
+        role: params.isGuestSpeaker ? "guest_speaker" : params.role,
+      }),
+    });
+    const json = await response.json().catch(() => null);
+    const targetUrl = json?.livekitUrl || json?.wsUrl;
+    if (response.ok && json?.token && targetUrl) {
+      return {
+        success: true,
+        token: json.token,
+        wsUrl: targetUrl,
+        livekitUrl: targetUrl,
+        roomName: effectiveRoom,
+        room: effectiveRoom,
+        identity: json.identity || participantIdentity,
+      };
+    }
+  } catch (err) {
+    console.warn("[LiveKit Token] KeySafe relay notice:", err);
+  }
+
+  return {
+    token: null,
+    wsUrl: null,
+    livekitUrl: null,
+    roomName: effectiveRoom,
+    status: "FALLBACK_ENGINE_ACTIVE",
+  };
+}
+
+const HOST_CALLER_ROLES = new Set([
+  "instructor",
+  "teacher",
+  "organization",
+  "org_admin",
+  "admin",
+  "host",
+  "organizer",
+  "super_admin",
+]);
+
+const isAuthorizedHostCaller = (
+  role: string,
+  isGuestSpeaker: boolean,
+  explicitHostFlag?: boolean,
+): boolean => {
+  if (isGuestSpeaker) return false;
+  const lower = (role || "").trim().toLowerCase();
+  if (HOST_CALLER_ROLES.has(lower)) return true;
+  return Boolean(explicitHostFlag) && lower !== "student" && lower !== "guest" && lower !== "attendee";
+};
+
+app.post("/api/livekit/token", async (req, res) => {
+  try {
+    const effectiveRoom = String(req.body.roomName || req.body.room || "backpack-live-class").trim();
+    const effectiveName = String(req.body.participantName || req.body.name || "Guest Participant").trim();
+    const role = String(req.body.role || (req.body.isGuestSpeaker ? "guest_speaker" : "student"));
+    const isGuestSpeaker = Boolean(req.body.isGuestSpeaker || role === "guest_speaker" || role === "speaker");
+    const isGuest = Boolean(req.body.isGuest || !req.body.identity || String(req.body.identity).startsWith("guest_"));
+    const identity = req.body.identity ? String(req.body.identity) : undefined;
+    const explicitHost = req.body.isHost === true || req.body.isHost === "1";
+    const isHostCaller = isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost);
+    const cleanRoom = sanitizeWebRtcRoom(effectiveRoom) || "backpack-live-class";
+    const existingMeta = roomMetaMap.get(cleanRoom);
+
+    if (isHostCaller) {
+      const now = Date.now();
+      const wasActive = existingMeta?.status === "active";
+      roomMetaMap.set(cleanRoom, {
+        status: "active",
+        startedAt: wasActive ? existingMeta.startedAt : now,
+        updatedAt: now,
+      });
+      if (!wasActive) {
+        const roomMap = webrtcRooms.get(cleanRoom);
+        if (roomMap) {
+          for (const client of roomMap.values()) {
+            writeSseEvent(client.res, { type: "room-status", status: "active", startedAt: now });
+          }
+        }
+      }
+    } else if (!existingMeta || existingMeta.status !== "active") {
+      if (existingMeta?.status === "ended") {
+        return res.status(403).json({
+          token: null,
+          wsUrl: null,
+          livekitUrl: null,
+          roomName: effectiveRoom,
+          status: "ENDED",
+          error: "This live session has been ended by the host.",
+        });
+      }
+      return res.status(403).json({
+        token: null,
+        wsUrl: null,
+        livekitUrl: null,
+        roomName: effectiveRoom,
+        status: "INACTIVE_STUDENT_REJECTED",
+        error: "Session has not been started or restarted by the host yet.",
+      });
+    }
+
+    const payload = await resolveLiveKitTokenPayload({
+      roomName: effectiveRoom,
+      participantName: effectiveName,
+      role,
+      isGuestSpeaker,
+      isGuest,
+      identity,
+    });
+    return res.status(200).json(payload);
   } catch (err) {
     return res.status(500).json({ error: String(err) });
   }
 });
 
-// --- Backpack Native WebRTC Room Signaling Engine ---
+app.post("/api/livekit/create-url", async (req, res) => {
+  try {
+    const effectiveRoom = sanitizeWebRtcRoom(String(req.body?.roomName || req.body?.room || "backpack-live-class")) || "backpack-live-class";
+    const effectiveName = String(req.body?.participantName || req.body?.name || "Instructor").trim();
+    const role = String(req.body?.role || "instructor");
+    const courseId = req.body?.courseId ? String(req.body.courseId) : undefined;
+
+    const tokenPayload = await resolveLiveKitTokenPayload({
+      roomName: effectiveRoom,
+      participantName: effectiveName,
+      role,
+      isGuestSpeaker: role === "guest_speaker" || role === "speaker",
+      isGuest: false,
+    });
+
+    const params = new URLSearchParams();
+    if (courseId) params.set("courseId", courseId);
+    const joinPath = `/live/${effectiveRoom}${params.toString() ? `?${params.toString()}` : ""}`;
+
+    return res.status(200).json({
+      success: true,
+      url: joinPath,
+      joinUrl: joinPath,
+      roomName: effectiveRoom,
+      token: tokenPayload.token || undefined,
+      wsUrl: tokenPayload.wsUrl || null,
+      livekitUrl: tokenPayload.livekitUrl || null,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: String(err) });
+  }
+});
+
+// --- In-memory Short Link Registry (zero Firestore quota) ---
+interface ShortLiveLinkRecord {
+  code: string;
+  roomName: string;
+  courseId: string | null;
+  eventId: string | null;
+  fullSpeakerPath: string;
+  fullAttendeePath: string;
+  updatedAt: number;
+}
+
+const shortLiveLinkRegistry = new Map<string, ShortLiveLinkRecord>();
+
+app.post("/api/livekit/short-link", (req, res) => {
+  const { code, roomName, courseId, eventId, fullSpeakerPath, fullAttendeePath } = req.body || {};
+  const cleanCode = String(code || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!cleanCode || !roomName) {
+    return res.status(400).json({ success: false, message: "code and roomName are required" });
+  }
+  const record: ShortLiveLinkRecord = {
+    code: cleanCode,
+    roomName: String(roomName),
+    courseId: courseId ? String(courseId) : null,
+    eventId: eventId ? String(eventId) : null,
+    fullSpeakerPath: String(fullSpeakerPath || `/live/${roomName}?role=speaker`),
+    fullAttendeePath: String(fullAttendeePath || `/live/${roomName}`),
+    updatedAt: Date.now(),
+  };
+  shortLiveLinkRegistry.set(cleanCode, record);
+  return res.json({ success: true, record });
+});
+
+app.get("/api/livekit/short-link/:code", (req, res) => {
+  const cleanCode = String(req.params.code || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  const record = shortLiveLinkRegistry.get(cleanCode);
+  if (!record) {
+    return res.status(404).json({ success: false, message: "Short link not found" });
+  }
+  return res.json({ success: true, record });
+});
+
+// --- Backpack Zero-Firebase Real-Time Room State & WebRTC Signaling Engine ---
 interface PeerClient {
   id: string;
-  name: string;
+  displayName: string;
   role: string;
+  isMuted: boolean;
+  isVideoOff: boolean;
+  handRaised: boolean;
+  joinedAt: number;
+  lastSeen: number;
+  watcherOnly?: boolean;
   res: express.Response;
 }
 
@@ -2426,24 +2633,127 @@ const sanitizeWebRtcRoom = (name: string): string => {
 };
 
 const webrtcRooms = new Map<string, Map<string, PeerClient>>();
+const roomMetaMap = new Map<string, { status: "active" | "ended" | "empty"; startedAt: number; endedAt?: number; updatedAt: number }>();
+
+const getActivePeersList = (roomMap: Map<string, PeerClient> | undefined, excludeId?: string) => {
+  if (!roomMap) return [];
+  return Array.from(roomMap.values())
+    .filter((p) => !p.watcherOnly && p.id !== excludeId)
+    .map((p) => ({
+      id: p.id,
+      displayName: p.displayName,
+      role: p.role,
+      isMuted: p.isMuted,
+      isVideoOff: p.isVideoOff,
+      handRaised: p.handRaised,
+      joinedAt: p.joinedAt,
+      lastSeen: p.lastSeen,
+    }));
+};
+
+const writeSseEvent = (res: express.Response, payload: unknown) => {
+  try {
+    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  } catch {
+    /* ignore closed socket */
+  }
+};
+
+const broadcastPeersSnapshot = (room: string) => {
+  const roomMap = webrtcRooms.get(room);
+  if (!roomMap) return;
+  const allPeers = getActivePeersList(roomMap);
+  for (const client of roomMap.values()) {
+    if (!client.watcherOnly) {
+      writeSseEvent(client.res, {
+        type: "peers",
+        peers: allPeers.filter((p) => p.id !== client.id),
+      });
+    }
+  }
+};
+
+app.post("/api/webrtc/start-room", (req, res) => {
+  const room = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  if (!room) {
+    return res.status(400).json({ success: false, error: "room is required" });
+  }
+  const now = Date.now();
+  roomMetaMap.set(room, { status: "active", startedAt: now, updatedAt: now });
+  const roomMap = webrtcRooms.get(room);
+  if (roomMap) {
+    for (const client of roomMap.values()) {
+      writeSseEvent(client.res, { type: "room-status", status: "active", startedAt: now });
+    }
+  }
+  return res.json({ success: true, room, status: "active", startedAt: now });
+});
+
+app.get("/api/webrtc/room-status", (req, res) => {
+  const room = sanitizeWebRtcRoom(String(req.query.room || ""));
+  if (!room) {
+    return res.status(400).json({ error: "room is required" });
+  }
+  const roomMap = webrtcRooms.get(room);
+  const peerCount = getActivePeersList(roomMap).length;
+  const meta = roomMetaMap.get(room);
+  return res.json({
+    room,
+    status: meta?.status || (peerCount > 0 ? "active" : "idle"),
+    startedAt: meta?.startedAt || null,
+    endedAt: meta?.endedAt || null,
+    peerCount,
+  });
+});
 
 app.get("/api/webrtc/events", (req, res) => {
   const room = sanitizeWebRtcRoom(String(req.query.room || ""));
   const userId = String(req.query.userId || "").trim();
-  const userName = String(req.query.userName || "Participant").trim();
+  const displayName = String(req.query.userName || req.query.displayName || "Participant").trim();
   const role = String(req.query.role || "student").trim();
+  const watcherOnly = String(req.query.watcherOnly || "") === "1";
+  const isHost = String(req.query.isHost || "") === "1";
+  const isMuted = String(req.query.isMuted || "") === "1";
+  const isVideoOff = String(req.query.isVideoOff || "") === "1";
+  const handRaised = String(req.query.handRaised || "") === "1";
 
   if (!room || !userId) {
     return res.status(400).json({ error: "room and userId are required" });
   }
 
+  const roleLower = role.toLowerCase();
+  const isSpeakerRole = roleLower === "guest_speaker" || roleLower === "speaker";
+  const isHostCaller = isAuthorizedHostCaller(role, isSpeakerRole, isHost);
+  const existingMeta = roomMetaMap.get(room);
+
+  if (!watcherOnly && !isHostCaller && (!existingMeta || existingMeta.status !== "active")) {
+    return res.status(403).json({
+      error: existingMeta?.status === "ended" ? "ENDED" : "INACTIVE_STUDENT_REJECTED",
+      message: "Session has not been started or restarted by the host yet.",
+    });
+  }
+
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
   type FlushableResponse = express.Response & { flushHeaders?: () => void };
   (res as FlushableResponse).flushHeaders?.();
 
-  // Heartbeat to prevent browser / proxy timeouts
+  const now = Date.now();
+  if (isHostCaller) {
+    const wasActive = existingMeta?.status === "active";
+    roomMetaMap.set(room, { status: "active", startedAt: wasActive ? existingMeta.startedAt : now, updatedAt: now });
+    if (!wasActive) {
+      const existingRoomMap = webrtcRooms.get(room);
+      if (existingRoomMap) {
+        for (const watcher of existingRoomMap.values()) {
+          writeSseEvent(watcher.res, { type: "room-status", status: "active", startedAt: now });
+        }
+      }
+    }
+  }
+
   const keepAliveTimer = setInterval(() => {
     try {
       res.write(": keep-alive\n\n");
@@ -2457,59 +2767,66 @@ app.get("/api/webrtc/events", (req, res) => {
   }
 
   const roomMap = webrtcRooms.get(room)!;
-  const client: PeerClient = { id: userId, name: userName, role, res };
+  const client: PeerClient = {
+    id: userId,
+    displayName,
+    role,
+    isMuted,
+    isVideoOff,
+    handRaised,
+    joinedAt: now,
+    lastSeen: now,
+    watcherOnly,
+    res,
+  };
   roomMap.set(userId, client);
 
-  // Send current participants list to the joining user
-  const existingPeers = Array.from(roomMap.values())
-    .filter((p) => p.id !== userId)
-    .map((p) => ({ id: p.id, name: p.name, role: p.role }));
+  const metaNow = roomMetaMap.get(room);
+  const existingPeers = getActivePeersList(roomMap, userId);
 
-  res.write(
-    `data: ${JSON.stringify({ type: "init", peers: existingPeers })}\n\n`
-  );
+  writeSseEvent(res, {
+    type: "init",
+    peers: watcherOnly ? [] : existingPeers,
+    roomStatus: metaNow?.status || "active",
+    startedAt: metaNow?.startedAt || null,
+    endedAt: metaNow?.endedAt || null,
+  });
 
-  // Notify other participants in the room that a new peer joined
-  for (const [peerId, peer] of roomMap.entries()) {
-    if (peerId !== userId) {
-      try {
-        peer.res.write(
-          `data: ${JSON.stringify({
-            type: "user-joined",
-            user: { id: userId, name: userName, role },
-          })}\n\n`
-        );
-      } catch {
-        /* ignore */
-      }
-    }
+  if (!watcherOnly) {
+    broadcastPeersSnapshot(room);
   }
 
   req.on("close", () => {
     clearInterval(keepAliveTimer);
-    roomMap.delete(userId);
+    if (roomMap.get(userId) === client) {
+      roomMap.delete(userId);
+    }
+    const remaining = getActivePeersList(roomMap).length;
     if (roomMap.size === 0) {
       webrtcRooms.delete(room);
-    } else {
-      for (const peer of roomMap.values()) {
-        try {
-          peer.res.write(
-            `data: ${JSON.stringify({
-              type: "user-left",
-              userId,
-            })}\n\n`
-          );
-        } catch {
-          /* ignore */
+    }
+    if (!watcherOnly) {
+      if (remaining === 0) {
+        const curMeta = roomMetaMap.get(room);
+        if (curMeta && curMeta.status === "active") {
+          const endTime = Date.now();
+          roomMetaMap.set(room, { ...curMeta, status: "empty", endedAt: endTime, updatedAt: endTime });
+          if (roomMap.size > 0) {
+            for (const watcher of roomMap.values()) {
+              writeSseEvent(watcher.res, { type: "room-status", status: "empty", endedAt: endTime });
+            }
+          }
         }
+      } else {
+        broadcastPeersSnapshot(room);
       }
     }
   });
 });
 
 app.post("/api/webrtc/signal", (req, res) => {
-  const { room: rawRoom, senderId, senderName, targetId, type, data } = req.body || {};
-  const room = sanitizeWebRtcRoom(rawRoom);
+  const { room: rawRoom, senderId, senderName, senderRole, targetId, type, data } = req.body || {};
+  const room = sanitizeWebRtcRoom(String(rawRoom || ""));
   if (!room || !senderId || !type) {
     return res.status(400).json({ error: "Missing required fields" });
   }
@@ -2519,33 +2836,28 @@ app.post("/api/webrtc/signal", (req, res) => {
     return res.json({ success: true, delivered: 0 });
   }
 
-  const payload = JSON.stringify({
+  const signalPayload = {
     type,
     senderId,
-    senderName,
+    senderName: senderName || "Participant",
+    senderRole: senderRole || "Learner",
+    targetId: targetId ?? null,
     data,
-  });
+    createdAt: Date.now(),
+  };
 
   let delivered = 0;
   if (targetId) {
-    const targetPeer = roomMap.get(targetId);
+    const targetPeer = roomMap.get(String(targetId));
     if (targetPeer) {
-      try {
-        targetPeer.res.write(`data: ${payload}\n\n`);
-        delivered++;
-      } catch {
-        /* ignore */
-      }
+      writeSseEvent(targetPeer.res, signalPayload);
+      delivered++;
     }
   } else {
     for (const [peerId, peer] of roomMap.entries()) {
       if (peerId !== senderId) {
-        try {
-          peer.res.write(`data: ${payload}\n\n`);
-          delivered++;
-        } catch {
-          /* ignore */
-        }
+        writeSseEvent(peer.res, signalPayload);
+        delivered++;
       }
     }
   }
@@ -2553,13 +2865,77 @@ app.post("/api/webrtc/signal", (req, res) => {
   return res.json({ success: true, delivered });
 });
 
-app.post("/api/webrtc/end-room", (req, res) => {
-  const room = sanitizeWebRtcRoom(req.body?.room || req.body?.roomName);
-  if (room && webrtcRooms.has(room)) {
+app.post("/api/webrtc/state", (req, res) => {
+  const { room: rawRoom, userId, displayName, role, isMuted, isVideoOff, handRaised } = req.body || {};
+  const room = sanitizeWebRtcRoom(String(rawRoom || ""));
+  if (!room || !userId) {
+    return res.status(400).json({ error: "room and userId are required" });
+  }
+  const roomMap = webrtcRooms.get(room);
+  const client = roomMap?.get(String(userId));
+  if (client) {
+    if (displayName !== undefined) client.displayName = String(displayName);
+    if (role !== undefined) client.role = String(role);
+    if (isMuted !== undefined) client.isMuted = Boolean(isMuted);
+    if (isVideoOff !== undefined) client.isVideoOff = Boolean(isVideoOff);
+    if (handRaised !== undefined) client.handRaised = Boolean(handRaised);
+    client.lastSeen = Date.now();
+    broadcastPeersSnapshot(room);
+  }
+  return res.json({ success: true });
+});
+
+app.post("/api/webrtc/leave", (req, res) => {
+  const room = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  const userId = String(req.body?.userId || "").trim();
+  if (!room) {
+    return res.json({ isRoomNowEmpty: false, remainingCount: 0 });
+  }
+  const roomMap = webrtcRooms.get(room);
+  if (roomMap && userId) {
+    roomMap.delete(userId);
+  }
+  const remainingCount = getActivePeersList(roomMap).length;
+  if (roomMap && roomMap.size === 0) {
+    webrtcRooms.delete(room);
+  }
+  if (remainingCount === 0) {
+    const now = Date.now();
+    const cur = roomMetaMap.get(room);
+    roomMetaMap.set(room, { startedAt: cur?.startedAt || now, status: "empty", endedAt: now, updatedAt: now });
+    if (roomMap) {
+      for (const watcher of roomMap.values()) {
+        writeSseEvent(watcher.res, { type: "room-status", status: "empty", endedAt: now });
+      }
+    }
+    return res.json({ isRoomNowEmpty: true, remainingCount: 0 });
+  }
+  broadcastPeersSnapshot(room);
+  return res.json({ isRoomNowEmpty: false, remainingCount });
+});
+
+function closeWebRtcRoom(room: string, senderId?: string) {
+  if (!room) return;
+  const now = Date.now();
+  const prev = roomMetaMap.get(room);
+  roomMetaMap.set(room, {
+    startedAt: prev?.startedAt || now,
+    status: "ended",
+    endedAt: now,
+    updatedAt: now,
+  });
+
+  if (webrtcRooms.has(room)) {
     const roomMap = webrtcRooms.get(room)!;
     for (const peer of roomMap.values()) {
+      writeSseEvent(peer.res, {
+        type: "room-ended",
+        senderId: senderId || "host",
+        senderName: "Host",
+        targetId: null,
+        createdAt: now,
+      });
       try {
-        peer.res.write(`data: ${JSON.stringify({ type: "room-ended" })}\n\n`);
         peer.res.end();
       } catch {
         /* ignore */
@@ -2567,26 +2943,21 @@ app.post("/api/webrtc/end-room", (req, res) => {
     }
     webrtcRooms.delete(room);
   }
+}
+
+app.post("/api/webrtc/end-room", (req, res) => {
+  const room = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  const senderId = req.body?.senderId ? String(req.body.senderId) : undefined;
+  closeWebRtcRoom(room, senderId);
   return res.json({ success: true });
 });
 
 // LiveKit End Room Endpoint
 app.post("/api/livekit/end-room", async (req, res) => {
-  const { roomName, courseId } = req.body || {};
+  const { roomName, courseId, senderId } = req.body || {};
   const rawRoom = String(roomName || req.body?.room || "").trim();
   const room = sanitizeWebRtcRoom(rawRoom);
-  if (room && webrtcRooms.has(room)) {
-    const roomMap = webrtcRooms.get(room)!;
-    for (const peer of roomMap.values()) {
-      try {
-        peer.res.write(`data: ${JSON.stringify({ type: "room-ended" })}\n\n`);
-        peer.res.end();
-      } catch {
-        /* ignore */
-      }
-    }
-    webrtcRooms.delete(room);
-  }
+  closeWebRtcRoom(room, senderId ? String(senderId) : undefined);
 
   const wsUrl = process.env.LIVEKIT_URL || process.env.VITE_LIVEKIT_URL;
   const apiKey = process.env.LIVEKIT_API_KEY || process.env.VITE_LIVEKIT_API_KEY;

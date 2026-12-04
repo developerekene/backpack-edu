@@ -1,7 +1,5 @@
 import { ScheduleEvent } from '../types';
 import { centralApiClient, fetchLiveKitToken } from './centralApiClient';
-import { db, isFirestoreQuotaCooldownActive, isFirestoreQuotaError, triggerFirestoreQuotaCooldown } from './firebase';
-import { doc, setDoc, getDoc } from 'firebase/firestore';
 
 const registeredShortLinkSignatures = new Map<string, string>();
 
@@ -266,22 +264,25 @@ export const registerShortLiveLink = async (
     }
   }
 
-  if (!alreadySyncedRemote && !isFirestoreQuotaCooldownActive()) {
+  if (!alreadySyncedRemote) {
     try {
-      const shortRef = doc(db, 'backpack', 'webrtc_rooms', 'short_links', code);
-      await setDoc(shortRef, payload, { merge: true });
-      registeredShortLinkSignatures.set(code, signature);
-      if (typeof window !== 'undefined') {
-        try {
-          localStorage.setItem(cacheKey, JSON.stringify({ ...payload, remoteSyncedAt: Date.now() }));
-        } catch {
-          /* ignore */
+      const res = await fetch('/api/livekit/short-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        registeredShortLinkSignatures.set(code, signature);
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem(cacheKey, JSON.stringify({ ...payload, remoteSyncedAt: Date.now() }));
+          } catch {
+            /* ignore */
+          }
         }
       }
-    } catch (err) {
-      if (isFirestoreQuotaError(err)) {
-        triggerFirestoreQuotaCooldown();
-      }
+    } catch {
+      /* ignore */
     }
   }
 
@@ -320,12 +321,12 @@ export const resolveShortLiveCode = async (
     }
   }
 
-  // 2. Look up in Firestore short_links registry BEFORE course fallback (critical so event rooms resolve to their exact room!)
+  // 2. Look up in server short_links registry BEFORE course fallback (zero Firestore)
   try {
-    const shortRef = doc(db, 'backpack', 'webrtc_rooms', 'short_links', cleanCode);
-    const snap = await getDoc(shortRef);
-    if (snap.exists()) {
-      const data = snap.data();
+    const res = await fetch(`/api/livekit/short-link/${encodeURIComponent(cleanCode)}`);
+    if (res.ok) {
+      const json = await res.json();
+      const data = json?.record;
       if (data?.fullSpeakerPath || data?.roomName) {
         const room = normalizeLiveRoomName(data.roomName, data.courseId || undefined);
         const params = new URLSearchParams();

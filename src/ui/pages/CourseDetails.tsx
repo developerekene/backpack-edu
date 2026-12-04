@@ -78,9 +78,7 @@ import {
   isEventLiveActive,
   normalizeLiveRoomName,
 } from "../../lib/liveClass";
-import { endWebRtcClassroom } from "../../lib/webrtcSignaling";
-import { doc, onSnapshot, setDoc } from "firebase/firestore";
-import { db } from "../../lib/firebase";
+import { endWebRtcClassroom, markWebRtcRoomActive, watchWebRtcRoomEnd } from "../../lib/webrtcSignaling";
 
 const CourseDetails = () => {
   const { courseId } = useParams();
@@ -111,17 +109,7 @@ const CourseDetails = () => {
   } = useAppContext();
   const { currentUser } = useAuth();
   
-  const [isCallActiveInApp, setIsCallActiveInApp] = useState(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      return (
-        params.get("live") === "true" ||
-        params.get("joinLive") === "true" ||
-        Boolean(params.get("eventId"))
-      );
-    }
-    return false;
-  });
+  const [isCallActiveInApp, setIsCallActiveInApp] = useState(false);
 
   const [isPreviewAsStudent, setIsPreviewAsStudent] = useState<boolean>(() => {
     if (typeof window !== "undefined") {
@@ -140,26 +128,6 @@ const CourseDetails = () => {
     }
     return "classroom";
   });
-
-  useEffect(() => {
-    const params = new URLSearchParams(
-      location.search || window.location.search,
-    );
-    const wantsLive =
-      params.get("live") === "true" ||
-      params.get("joinLive") === "true" ||
-      Boolean(params.get("eventId"));
-
-    if (wantsLive) {
-      const timer = setTimeout(() => {
-        setIsCallActiveInApp(true);
-        setViewMode("classroom");
-        const el = document.getElementById("live-class-viewport");
-        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
-      }, 150);
-      return () => clearTimeout(timer);
-    }
-  }, [location.search, courseId]);
 
   const [activeTab, setActiveTab] = useState<
     | "info"
@@ -433,6 +401,26 @@ const CourseDetails = () => {
   };
 
   const [isStartingCall, setIsStartingCall] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(
+      location.search || window.location.search,
+    );
+    const wantsLive =
+      params.get("live") === "true" ||
+      params.get("joinLive") === "true" ||
+      Boolean(params.get("eventId"));
+
+    if (wantsLive && (canStartVideoCall || Boolean(liveCallActiveEvent))) {
+      const timer = setTimeout(() => {
+        setIsCallActiveInApp(true);
+        setViewMode("classroom");
+        const el = document.getElementById("live-class-viewport");
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 150);
+      return () => clearTimeout(timer);
+    }
+  }, [location.search, courseId, canStartVideoCall, liveCallActiveEvent]);
   const [activeCallRoomName, setActiveCallRoomName] = useState<string | null>(null);
   const handleEndCallRef = useRef<() => Promise<void>>(async () => {});
   const liveCallRoomToWatch = useMemo(
@@ -443,34 +431,17 @@ const CourseDetails = () => {
     [liveCallActiveEvent, courseId]
   );
 
-  // Watch the Firestore WebRTC room status when a live call is active on this course:
-  // The moment the host ends the call (status becomes 'ended') or the last person leaves ('empty'), drop the call session.
+  // Watch the live room status when a live call is active on this course (zero Firestore):
+  // The moment the host ends the call or the last person leaves, drop the call session.
   useEffect(() => {
-    if (!liveCallRoomToWatch || !courseId) return;
-    const roomDocRef = doc(db, "backpack", "webrtc_rooms", "rooms", liveCallRoomToWatch);
-
-    let hasObservedActive = false;
-    const unsub = onSnapshot(
-      roomDocRef,
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data();
-        if (data?.status === "active") {
-          hasObservedActive = true;
-          return;
-        }
-        if (
-          !isStartingCall &&
-          hasObservedActive &&
-          (data?.status === "ended" || data?.status === "empty")
-        ) {
-          handleEndCallRef.current().catch(() => {});
-        }
+    if (!liveCallRoomToWatch || !courseId || isStartingCall) return;
+    return watchWebRtcRoomEnd(
+      liveCallRoomToWatch,
+      () => {
+        handleEndCallRef.current().catch(() => {});
       },
-      () => {}
+      { notifyOnEmpty: true }
     );
-
-    return () => unsub();
   }, [liveCallRoomToWatch, courseId, isStartingCall]);
 
   const handleStartCall = async (targetEventId?: string) => {
@@ -530,11 +501,7 @@ const CourseDetails = () => {
       }
 
       const cleanRoom = normalizeLiveRoomName(roomName, courseId);
-      setDoc(
-        doc(db, "backpack", "webrtc_rooms", "rooms", cleanRoom),
-        { roomName: cleanRoom, status: "active", updatedAt: Date.now() },
-        { merge: true }
-      ).catch(() => {});
+      markWebRtcRoomActive(cleanRoom).catch(() => {});
 
       // Synchronously lock the active call room name and open in-app call viewport on first click!
       setActiveCallRoomName(roomName);
@@ -1475,47 +1442,49 @@ const CourseDetails = () => {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 shrink-0 w-full sm:w-auto">
-            <button
-              onClick={() =>
-                handleCopyClassUrl(getEffectiveRoomName(liveCallActiveEvent))
-              }
-              className="flex-1 sm:flex-none px-4 py-2.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs rounded-xl transition flex items-center justify-center border border-slate-200 dark:border-slate-700 shadow-2xs cursor-pointer font-heading"
-              title="Copy direct join link to share with students or guests"
-            >
-              {copiedClassLink ? (
-                <Check className="w-4 h-4 mr-1.5 text-emerald-500" />
-              ) : (
-                <Share2 className="w-4 h-4 mr-1.5 text-slate-400" />
-              )}
-              <span>
-                {copiedClassLink ? "Copied Link!" : "Copy Class Link"}
-              </span>
-            </button>
-            <button
-              onClick={() =>
-                handleCopySpeakerClassUrl(getEffectiveRoomName(liveCallActiveEvent))
-              }
-              className="flex-1 sm:flex-none px-3.5 py-2.5 bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/40 dark:hover:bg-purple-900/40 text-purple-700 dark:text-purple-300 font-bold text-xs rounded-xl transition flex items-center justify-center border border-purple-200 dark:border-purple-800 shadow-2xs cursor-pointer font-heading"
-              title="Copy guest speaker link for external presenters"
-            >
-              {copiedSpeakerClassLink ? (
-                <Check className="w-4 h-4 mr-1.5 text-emerald-500" />
-              ) : (
-                <Sparkles className="w-4 h-4 mr-1.5 text-purple-500" />
-              )}
-              <span>
-                {copiedSpeakerClassLink ? "Copied Speaker Link!" : "Invite Guest Speaker 🎙️"}
-              </span>
-            </button>
-            {canEditCourse && (
-              <button
-                onClick={() => handleEndCall()}
-                className="flex-1 sm:flex-none px-3.5 py-2.5 bg-rose-100 hover:bg-rose-200 dark:bg-rose-900/40 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 font-bold text-xs rounded-xl transition flex items-center justify-center border border-rose-300 dark:border-rose-800 shadow-2xs cursor-pointer font-heading"
-                title="End live session permanently and dismiss this alert"
-              >
-                <PhoneOff className="w-3.5 h-3.5 mr-1.5" />
-                <span>End Session</span>
-              </button>
+            {canEditCourse && !isStudent && (
+              <>
+                <button
+                  onClick={() =>
+                    handleCopyClassUrl(getEffectiveRoomName(liveCallActiveEvent))
+                  }
+                  className="flex-1 sm:flex-none px-4 py-2.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs rounded-xl transition flex items-center justify-center border border-slate-200 dark:border-slate-700 shadow-2xs cursor-pointer font-heading"
+                  title="Copy direct join link to share with students or guests"
+                >
+                  {copiedClassLink ? (
+                    <Check className="w-4 h-4 mr-1.5 text-emerald-500" />
+                  ) : (
+                    <Share2 className="w-4 h-4 mr-1.5 text-slate-400" />
+                  )}
+                  <span>
+                    {copiedClassLink ? "Copied Link!" : "Copy Class Link"}
+                  </span>
+                </button>
+                <button
+                  onClick={() =>
+                    handleCopySpeakerClassUrl(getEffectiveRoomName(liveCallActiveEvent))
+                  }
+                  className="flex-1 sm:flex-none px-3.5 py-2.5 bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/40 dark:hover:bg-purple-900/40 text-purple-700 dark:text-purple-300 font-bold text-xs rounded-xl transition flex items-center justify-center border border-purple-200 dark:border-purple-800 shadow-2xs cursor-pointer font-heading"
+                  title="Copy guest speaker link for external presenters"
+                >
+                  {copiedSpeakerClassLink ? (
+                    <Check className="w-4 h-4 mr-1.5 text-emerald-500" />
+                  ) : (
+                    <Sparkles className="w-4 h-4 mr-1.5 text-purple-500" />
+                  )}
+                  <span>
+                    {copiedSpeakerClassLink ? "Copied Speaker Link!" : "Invite Guest Speaker 🎙️"}
+                  </span>
+                </button>
+                <button
+                  onClick={() => handleEndCall()}
+                  className="flex-1 sm:flex-none px-3.5 py-2.5 bg-rose-100 hover:bg-rose-200 dark:bg-rose-900/40 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 font-bold text-xs rounded-xl transition flex items-center justify-center border border-rose-300 dark:border-rose-800 shadow-2xs cursor-pointer font-heading"
+                  title="End live session permanently and dismiss this alert"
+                >
+                  <PhoneOff className="w-3.5 h-3.5 mr-1.5" />
+                  <span>End Session</span>
+                </button>
+              </>
             )}
             <button
               onClick={() => setIsCallActiveInApp(true)}
@@ -1534,8 +1503,9 @@ const CourseDetails = () => {
             roomName={activeCallRoomName || getEffectiveRoomName(liveCallActiveEvent || activeCall)}
             participantName={participantDisplayName}
             userRole={currentUser?.role}
-            isHost={canEditCourse}
+            isHost={canStartVideoCall}
             courseId={course.id}
+            courseTitle={course.title}
             onLeaveOnly={handleLeaveCallOnly}
             onClose={() => {
               handleEndCall().catch(console.error);

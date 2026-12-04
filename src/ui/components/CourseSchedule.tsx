@@ -6,7 +6,7 @@ import { Calendar, Video, Plus, Trash2, PhoneOff } from 'lucide-react';
 import { ProctoringSession } from './ProctoringSession';
 import { LiveKitCall } from './LiveKitCall';
 import { getLiveClassRoomName, getJitsiMeetingUrl, createLiveKitMeetingUrl, getLiveKitDirectUrl, endLiveClassSessionApi, isEventLiveActive } from '../../lib/liveClass';
-import { endWebRtcClassroom } from '../../lib/webrtcSignaling';
+import { endWebRtcClassroom, markWebRtcRoomActive } from '../../lib/webrtcSignaling';
 
 export const CourseSchedule = ({
     courseId,
@@ -19,8 +19,9 @@ export const CourseSchedule = ({
     onJoinLiveCall?: (roomName: string) => void;
     onStartLiveCall?: (roomName: string) => void;
 }) => {
-    const { scheduleEvents, addScheduleEvent, updateScheduleEvent, deleteScheduleEvent, endLiveClassSession, organizations } = useAppContext();
+    const { scheduleEvents, courses, addScheduleEvent, updateScheduleEvent, deleteScheduleEvent, endLiveClassSession, organizations } = useAppContext();
     const { currentUser } = useAuth();
+    const currentCourse = courses.find(c => c.id === courseId);
     const courseEvents = scheduleEvents.filter(e => e.courseId === courseId).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
     
     const myOrg = organizations.find(o => o.ownerId === currentUser?.id || o.id === currentUser?.id);
@@ -207,10 +208,18 @@ export const CourseSchedule = ({
                                                             <button 
                                                                 onClick={() => {
                                                                     const room = getEventRoomName(evt);
+                                                                    if (typeof window !== 'undefined' && courseId) {
+                                                                        try {
+                                                                            localStorage.removeItem(`bp_course_live_ended_${courseId}`);
+                                                                        } catch {
+                                                                            /* ignore */
+                                                                        }
+                                                                    }
+                                                                    markWebRtcRoomActive(room).catch(() => {});
                                                                     setActiveLiveKitRoom(room);
                                                                     if (onStartLiveCall) onStartLiveCall(room);
                                                                     const meetingUrl = evt.meetingUrl || getLiveKitDirectUrl(room);
-                                                                    updateScheduleEvent(evt.id, { isActive: true, meetingUrl }).catch(() => {});
+                                                                    updateScheduleEvent(evt.id, { isActive: true, endedAt: undefined, updatedAt: Date.now(), meetingUrl }).catch(() => {});
                                                                     createLiveKitMeetingUrl({
                                                                         roomName: room,
                                                                         courseId,
@@ -285,6 +294,7 @@ export const CourseSchedule = ({
                                                             userRole={currentUser?.role}
                                                             isHost={!isStudent}
                                                             courseId={courseId}
+                                                            courseTitle={currentCourse?.title || evt.title}
                                                             onLeaveOnly={() => setActiveLiveKitRoom(null)}
                                                             onClose={() => setActiveLiveKitRoom(null)}
                                                         />

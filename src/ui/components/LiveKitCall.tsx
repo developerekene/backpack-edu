@@ -1,13 +1,26 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   LiveKitRoom,
   VideoConference,
   useAudioPlayback,
   useRoomContext,
   useParticipants,
-  useLocalParticipant,
 } from '@livekit/components-react';
-import { RoomEvent } from 'livekit-client';
+import {
+  Room,
+  RoomEvent,
+  Track,
+  VideoPresets,
+  createLocalAudioTrack,
+  createLocalVideoTrack,
+  LocalAudioTrack,
+  LocalVideoTrack,
+  RemoteParticipant,
+  DisconnectReason,
+  ConnectionState,
+  ConnectionError,
+} from 'livekit-client';
 import '@livekit/components-styles';
 import {
   Mic,
@@ -52,9 +65,11 @@ import {
   WEBRTC_ICE_SERVERS,
 } from '../../lib/webrtcSignaling';
 import { centralApiClient } from '../../lib/centralApiClient';
-import { isFirestoreQuotaCooldownActive } from '../../lib/firebase';
+import { isSuperAdminUser } from '../../lib/approval';
 import { useAppContext } from '../../store/AppContext';
+import { useEventContext } from '../../store/EventContext';
 import { useAuth } from '../../store/AuthContext';
+import { getStoredGuestIdentity } from '../../lib/eventEligibility';
 
 interface LiveKitCallProps {
   roomName: string;
@@ -62,6 +77,7 @@ interface LiveKitCallProps {
   userRole?: string;
   isHost?: boolean;
   courseId?: string;
+  courseTitle?: string;
   eventId?: string;
   eventTitle?: string;
   onClose?: () => void;
@@ -71,55 +87,106 @@ interface LiveKitCallProps {
   isGuestSpeaker?: boolean;
 }
 
-/**
- * Visualizer that gives users immediate feedback on their own microphone:
- * Shows whether their mic is live and pulsing sound wave bars when they talk.
- */
-const LocalMicSpeakingVisualizer: React.FC = () => {
-  const { localParticipant } = useLocalParticipant();
-  const isMicEnabled = localParticipant.isMicrophoneEnabled;
-  const isSpeaking = localParticipant.isSpeaking;
+const stripParticipantIdentitySuffix = (raw: string): string =>
+  raw
+    .replace(/^\[Speaker\]\s*/i, '')
+    .replace(/\s+-\s+[a-z0-9]{4,6}$/i, '')
+    .trim();
 
-  return (
-    <div
-      className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-xs font-semibold transition-all ${
-        !isMicEnabled
-          ? 'bg-red-500/20 text-red-300 border border-red-500/40'
-          : isSpeaking
-          ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-500/60 shadow-sm animate-pulse'
-          : 'bg-slate-800/80 text-slate-300 border border-slate-700/80'
-      }`}
-      title={
-        !isMicEnabled
-          ? 'Your microphone is currently muted.'
-          : isSpeaking
-          ? 'Your microphone is detecting voice audio right now.'
-          : 'Your microphone is connected and ready.'
-      }
-    >
-      {!isMicEnabled ? (
-        <>
-          <MicOff className="w-3.5 h-3.5 text-red-400" />
-          <span className="hidden sm:inline">Muted</span>
-        </>
-      ) : isSpeaking ? (
-        <>
-          <div className="flex items-center space-x-0.5">
-            <span className="w-1 h-3 bg-emerald-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
-            <span className="w-1 h-4 bg-emerald-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
-            <span className="w-1 h-2 bg-emerald-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
-          </div>
-          <span className="font-bold text-emerald-200">Speaking 🎙️</span>
-        </>
-      ) : (
-        <>
-          <Mic className="w-3.5 h-3.5 text-emerald-400" />
-          <span className="hidden sm:inline">Mic Ready</span>
-        </>
+/**
+ * Portals our single bottom Leave (and host-only End for All) button cleanly into
+ * LiveKit's `.lk-control-bar`, guarantees `.lk-chat-header .lk-close-button` is visible
+ * and labeled "Close", and strips internal random suffixes from rendered participant names
+ * without altering LiveKit's blue speaking tile frame.
+ */
+const LiveKitDomPortalController: React.FC<{
+  containerRef: React.RefObject<HTMLDivElement | null>;
+  onLeave: () => void;
+  onEndForAll: () => void;
+  canEndCallForEveryone: boolean;
+}> = ({ containerRef, onLeave, onEndForAll, canEndCallForEveryone }) => {
+  const [controlBarTarget, setControlBarTarget] = useState<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root) return;
+
+    const syncDom = () => {
+      const bar = root.querySelector('.lk-video-conference .lk-control-bar') as HTMLElement | null;
+      setControlBarTarget((prev) => (prev === bar ? prev : bar));
+
+      // Ensure LiveKit Chat drawer header always renders a visible Close button
+      const closeBtns = root.querySelectorAll('.lk-chat-header .lk-close-button');
+      closeBtns.forEach((el) => {
+        const btn = el as HTMLElement;
+        btn.setAttribute('aria-label', 'Close chat');
+        btn.setAttribute('title', 'Close chat');
+        if (!btn.querySelector('.bp-chat-close-label')) {
+          const span = document.createElement('span');
+          span.className = 'bp-chat-close-label';
+          span.textContent = 'Close';
+          span.style.marginLeft = '4px';
+          btn.appendChild(span);
+        }
+      });
+
+      // Strip internal suffix hashes from rendered participant name labels
+      const nameNodes = root.querySelectorAll('.lk-participant-name');
+      nameNodes.forEach((node) => {
+        const current = node.textContent || '';
+        const cleaned = stripParticipantIdentitySuffix(current);
+        if (cleaned && cleaned !== current) {
+          node.textContent = cleaned;
+        }
+      });
+    };
+
+    syncDom();
+    const observer = new MutationObserver(syncDom);
+    observer.observe(root, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [containerRef]);
+
+  if (!controlBarTarget) return null;
+
+  return createPortal(
+    <div className="flex items-center gap-1 sm:gap-1.5 ml-0.5 sm:ml-1 shrink-0" data-bp-bottom-leave="true">
+      <button
+        type="button"
+        onClick={onLeave}
+        className="lk-button !bg-slate-700 hover:!bg-slate-600 !text-white !border !border-slate-600 !rounded-lg !px-2 !py-1.5 sm:!px-3 sm:!py-2 text-xs font-bold flex items-center justify-center sm:space-x-1.5 cursor-pointer shrink-0"
+        title="Leave call (call stays open for others)"
+        aria-label="Leave call"
+      >
+        <LogOut className="w-4 h-4 shrink-0" />
+        <span className="hidden sm:inline">Leave</span>
+      </button>
+
+      {canEndCallForEveryone && (
+        <button
+          type="button"
+          onClick={onEndForAll}
+          className="lk-button !bg-red-600 hover:!bg-red-500 !text-white !border !border-red-500 !rounded-lg !px-2 !py-1.5 sm:!px-3 sm:!py-2 text-xs font-bold flex items-center justify-center sm:space-x-1.5 cursor-pointer shrink-0"
+          title="End call for everyone permanently"
+          aria-label="End call for everyone"
+        >
+          <PhoneOff className="w-4 h-4 shrink-0" />
+          <span className="hidden sm:inline">End for All</span>
+        </button>
       )}
-    </div>
+    </div>,
+    controlBarTarget,
   );
 };
+
+interface LiveKitSyncedProfile {
+  displayName?: string;
+  role?: string;
+  isGuestSpeaker?: boolean;
+  isGuest?: boolean;
+}
+
+const DEFAULT_LIVEKIT_CLOUD_URL = 'wss://backpack-442s1fsa.livekit.cloud';
 
 /**
  * Real-time reactive participants drawer for the LiveKit Cloud room.
@@ -129,9 +196,11 @@ const LocalMicSpeakingVisualizer: React.FC = () => {
 const LiveKitParticipantsPanel: React.FC<{
   isOpen: boolean;
   onClose: () => void;
-  onOpenInvite: () => void;
   effectiveRole: string;
-}> = ({ isOpen, onClose, onOpenInvite, effectiveRole }) => {
+  syncedProfiles: Record<string, LiveKitSyncedProfile>;
+  localDisplayName: string;
+  isEventCall?: boolean;
+}> = ({ isOpen, onClose, effectiveRole, syncedProfiles, localDisplayName, isEventCall = false }) => {
   const participants = useParticipants();
 
   if (!isOpen) return null;
@@ -142,13 +211,14 @@ const LiveKitParticipantsPanel: React.FC<{
         <div className="flex items-center space-x-2">
           <Users className="w-4 h-4 text-indigo-400" />
           <h4 className="text-xs font-bold text-white uppercase tracking-wider">
-            In Classroom ({participants.length})
+            {isEventCall ? `In Event (${participants.length})` : `In Classroom (${participants.length})`}
           </h4>
         </div>
         <button
           type="button"
           onClick={onClose}
           className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition cursor-pointer"
+          aria-label="Close participants"
         >
           <X className="w-4 h-4" />
         </button>
@@ -156,42 +226,47 @@ const LiveKitParticipantsPanel: React.FC<{
 
       <div className="flex-1 overflow-y-auto p-3 space-y-2">
         {participants.map((p) => {
-          let metadata: {
-            isGuestSpeaker?: boolean;
-            role?: string;
-            isGuest?: boolean;
-            displayName?: string;
-          } = {};
+          let metadata: LiveKitSyncedProfile = {};
           try {
             if (p.metadata) metadata = JSON.parse(p.metadata);
           } catch {
             /* ignore */
           }
+          const synced = syncedProfiles[p.identity] || {};
+          const resolvedRole = synced.role || metadata.role;
 
           const isSpeaker =
-            metadata.isGuestSpeaker ||
-            metadata.role === 'guest_speaker' ||
-            metadata.role === 'speaker';
+            Boolean(synced.isGuestSpeaker) ||
+            Boolean(metadata.isGuestSpeaker) ||
+            resolvedRole === 'guest_speaker' ||
+            resolvedRole === 'speaker' ||
+            p.identity.startsWith('[Speaker]');
           const isLead =
-            metadata.role === 'instructor' ||
-            metadata.role === 'teacher' ||
-            (!metadata.role && p.isLocal && effectiveRole === 'instructor');
+            resolvedRole === 'instructor' ||
+            resolvedRole === 'teacher' ||
+            resolvedRole === 'super_admin' ||
+            (!resolvedRole && p.isLocal && effectiveRole === 'instructor');
           const isGuest =
-            metadata.isGuest ||
-            metadata.role === 'guest' ||
+            Boolean(synced.isGuest) ||
+            Boolean(metadata.isGuest) ||
+            resolvedRole === 'guest' ||
             p.identity.startsWith('guest_');
 
+          const cleanedIdentity = (p.name || p.identity || 'Participant')
+            .replace(/^\[Speaker\]\s*/i, '')
+            .replace(/\s+-\s+[a-z0-9]{4,6}$/i, '');
+
           const nameToDisplay =
-            metadata.displayName || p.name || p.identity || 'Participant';
+            (p.isLocal ? localDisplayName : undefined) ||
+            synced.displayName ||
+            metadata.displayName ||
+            cleanedIdentity ||
+            'Participant';
 
           return (
             <div
               key={p.sid || p.identity}
-              className={`p-2.5 rounded-xl border flex items-center justify-between transition ${
-                p.isSpeaking
-                  ? 'bg-indigo-950/50 border-indigo-500 shadow-xs ring-1 ring-indigo-500/50'
-                  : 'bg-slate-950/60 border-slate-800/80 hover:border-slate-700'
-              }`}
+              className="p-2.5 rounded-xl border bg-slate-950/60 border-slate-800/80 hover:border-slate-700 flex items-center justify-between transition"
             >
               <div className="flex items-center space-x-2.5 min-w-0">
                 <div
@@ -206,9 +281,6 @@ const LiveKitParticipantsPanel: React.FC<{
                   }`}
                 >
                   {nameToDisplay.charAt(0).toUpperCase()}
-                  {p.isSpeaking && (
-                    <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
-                  )}
                 </div>
 
                 <div className="min-w-0">
@@ -230,7 +302,7 @@ const LiveKitParticipantsPanel: React.FC<{
                       </span>
                     ) : isLead ? (
                       <span className="px-1.5 py-0.2 bg-blue-500/20 text-blue-300 border border-blue-500/30 rounded text-[9px] font-bold">
-                        Lead Instructor
+                        {isEventCall ? 'Host' : 'Lead Instructor'}
                       </span>
                     ) : isGuest ? (
                       <span className="px-1.5 py-0.2 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded text-[9px] font-bold">
@@ -238,7 +310,7 @@ const LiveKitParticipantsPanel: React.FC<{
                       </span>
                     ) : (
                       <span className="px-1.5 py-0.2 bg-slate-800 text-slate-400 rounded text-[9px]">
-                        Learner
+                        {isEventCall ? 'Attendee' : 'Learner'}
                       </span>
                     )}
                   </div>
@@ -261,17 +333,6 @@ const LiveKitParticipantsPanel: React.FC<{
           );
         })}
       </div>
-
-      <div className="p-3 border-t border-slate-800 bg-slate-950/80">
-        <button
-          type="button"
-          onClick={onOpenInvite}
-          className="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 shadow-sm cursor-pointer"
-        >
-          <UserPlus className="w-3.5 h-3.5" />
-          <span>Invite People / Guest Speaker</span>
-        </button>
-      </div>
     </div>
   );
 };
@@ -281,8 +342,8 @@ const LiveKitParticipantsPanel: React.FC<{
  */
 const LiveKitParticipantsTrigger: React.FC<{
   onToggleDrawer: () => void;
-  onOpenInvite: () => void;
-}> = ({ onToggleDrawer, onOpenInvite }) => {
+  isEventCall?: boolean;
+}> = ({ onToggleDrawer, isEventCall = false }) => {
   const participants = useParticipants();
   return (
     <div className="flex items-center space-x-1.5">
@@ -290,27 +351,17 @@ const LiveKitParticipantsTrigger: React.FC<{
         type="button"
         onClick={onToggleDrawer}
         className="px-2.5 py-1.5 bg-slate-800/95 hover:bg-slate-700 text-slate-200 border border-slate-700/80 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition shrink-0 cursor-pointer shadow-sm"
-        title="View Classroom Participants"
+        title={isEventCall ? 'View Event Participants' : 'View Classroom Participants'}
       >
         <Users className="w-3.5 h-3.5 text-indigo-400" />
         <span>Participants ({participants.length})</span>
-      </button>
-
-      <button
-        type="button"
-        onClick={onOpenInvite}
-        className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 transition shrink-0 cursor-pointer shadow-sm"
-        title="Invite People / External Guest Speaker"
-      >
-        <UserPlus className="w-3.5 h-3.5" />
-        <span className="hidden sm:inline">Invite</span>
       </button>
     </div>
   );
 };
 
 /**
- * Universal Invite Modal supporting Attendee & Guest Speaker Links
+ * Host-Only Invite Modal supporting Attendee & Guest Speaker Links
  */
 const InvitePeopleModal: React.FC<{
   isOpen: boolean;
@@ -321,7 +372,8 @@ const InvitePeopleModal: React.FC<{
   copiedSpeakerUrl: boolean;
   onCopyAttendee: () => void;
   onCopySpeaker: () => void;
-  roomName: string;
+  sessionTitle: string;
+  isEventCall?: boolean;
 }> = ({
   isOpen,
   onClose,
@@ -331,7 +383,8 @@ const InvitePeopleModal: React.FC<{
   copiedSpeakerUrl,
   onCopyAttendee,
   onCopySpeaker,
-  roomName,
+  sessionTitle,
+  isEventCall = false,
 }) => {
   if (!isOpen) return null;
 
@@ -345,7 +398,7 @@ const InvitePeopleModal: React.FC<{
             </div>
             <div>
               <h3 className="font-bold text-white text-base">
-                Invite to &ldquo;{roomName}&rdquo;
+                Invite to &ldquo;{sessionTitle}&rdquo;
               </h3>
               <p className="text-xs text-slate-400">
                 Share direct links. External participants join without creating an account.
@@ -361,24 +414,34 @@ const InvitePeopleModal: React.FC<{
           </button>
         </div>
 
-        {/* Enrolled Student Notice */}
+        {/* Participant Notice */}
         <div className="p-3 rounded-2xl bg-emerald-950/30 border border-emerald-800/50 text-[11px] text-emerald-200 leading-relaxed">
-          <strong className="text-emerald-300 font-bold">Note for Course Students:</strong> Enrolled students on your course do not need an invite link — their screen automatically rings when you start a live class so they can join with one click.
+          {isEventCall ? (
+            <>
+              <strong className="text-emerald-300 font-bold">Event Session Rules:</strong> Attendees can join only once you start the event. Guest speakers arriving via the speaker link are admitted temporarily per session through the waiting room.
+            </>
+          ) : (
+            <>
+              <strong className="text-emerald-300 font-bold">Note for Course Students:</strong> Enrolled students on your course do not need an invite link — their screen automatically rings when you start a live class so they can join with one click.
+            </>
+          )}
         </div>
 
-        {/* 1. Guest Teacher / Guest Speaker Short Link (Primary) */}
+        {/* 1. Guest Teacher / Guest Speaker Short Link (Host Only) */}
         <div className="space-y-2 p-3.5 bg-purple-950/30 rounded-2xl border border-purple-900/60">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-purple-200 flex items-center">
               <Sparkles className="w-3.5 h-3.5 mr-1.5 text-purple-400" />
-              Short Guest Teacher / Speaker Link 🎙️
+              {isEventCall ? 'Guest Speaker Invite Link 🎙️' : 'Short Guest Teacher / Speaker Link 🎙️'}
             </span>
             <span className="text-[10px] bg-purple-500/20 text-purple-300 border border-purple-500/30 px-2 py-0.5 rounded-full font-extrabold uppercase">
-              Shortened Link
+              Host Invite Only
             </span>
           </div>
           <p className="text-[11px] text-purple-300">
-            Easy to copy and remember. When the guest teacher clicks or enters this short link, it automatically expands to the full classroom URL.
+            {isEventCall
+              ? 'Only people joining with this Guest Speaker link can request guest speaker access for the current session.'
+              : 'Easy to copy and remember. When the guest teacher clicks or enters this short link, it automatically expands to the full classroom URL.'}
           </p>
           <div className="flex items-center gap-2">
             <input
@@ -398,19 +461,21 @@ const InvitePeopleModal: React.FC<{
           </div>
         </div>
 
-        {/* 2. External Guest / Attendee Short Link */}
+        {/* 2. Attendee / Guest Short Link */}
         <div className="space-y-2 p-3.5 bg-slate-950/80 rounded-2xl border border-slate-800">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-white flex items-center">
               <Users className="w-3.5 h-3.5 mr-1.5 text-blue-400" />
-              External Attendee Short Link
+              {isEventCall ? 'Attendee Direct Join Link' : 'External Attendee Short Link'}
             </span>
             <span className="text-[10px] bg-blue-500/20 text-blue-300 border border-blue-500/30 px-2 py-0.5 rounded-full font-semibold">
-              External Guests
+              {isEventCall ? 'Attendees' : 'External Guests'}
             </span>
           </div>
           <p className="text-[11px] text-slate-400">
-            Short link for external guests who are not enrolled in the course.
+            {isEventCall
+              ? 'Share with attendees joining this live event.'
+              : 'Short link for external guests who are not enrolled in the course.'}
           </p>
           <div className="flex items-center gap-2">
             <input
@@ -452,7 +517,8 @@ const InvitePeopleModal: React.FC<{
 const MobileAudioPlaybackGuard: React.FC<{
   mediaWarning: string | null;
   onDismissMediaWarning: () => void;
-}> = ({ mediaWarning, onDismissMediaWarning }) => {
+  isEventCall?: boolean;
+}> = ({ mediaWarning, onDismissMediaWarning, isEventCall = false }) => {
   const room = useRoomContext();
   const { canPlayAudio, startAudio } = useAudioPlayback(room);
   const [unlocking, setUnlocking] = useState(false);
@@ -531,7 +597,11 @@ const MobileAudioPlaybackGuard: React.FC<{
         >
           <Volume2 className="w-4 h-4 shrink-0" />
           <span>
-            {unlocking ? 'Enabling Call Audio...' : 'Audio Blocked by Browser — Tap Here to Hear Class'}
+            {unlocking
+              ? 'Enabling Call Audio...'
+              : isEventCall
+              ? 'Audio Blocked by Browser — Tap Here to Hear Event'
+              : 'Audio Blocked by Browser — Tap Here to Hear Class'}
           </span>
         </button>
       )}
@@ -554,6 +624,28 @@ const MobileAudioPlaybackGuard: React.FC<{
   );
 };
 
+const LIVEKIT_ROOM_STYLE: React.CSSProperties = { height: '100%', width: '100%' };
+
+const LiveElapsedTimer: React.FC = React.memo(() => {
+  const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
+
+  useEffect(() => {
+    const start = Date.now();
+    const timer = setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - start) / 1000));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  return (
+    <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+      {Math.floor(elapsedSeconds / 60)}m {elapsedSeconds % 60}s
+    </span>
+  );
+});
+
+LiveElapsedTimer.displayName = 'LiveElapsedTimer';
+
 interface ChatMessage {
   sender: string;
   text: string;
@@ -562,17 +654,56 @@ interface ChatMessage {
 }
 
 /**
- * Registers LiveKit Cloud room disconnect callback and guarantees microphone publishes when unmuted.
+ * Registers LiveKit Cloud room disconnect callback, immediately publishes pre-captured
+ * audio & video tracks in parallel once connected (without premature track reservations),
+ * unlocks speaker playback, and syncs participant metadata / room-ended events over DataChannel.
  */
 const LiveKitRoomController: React.FC<{
   initialAudioEnabled: boolean;
+  initialVideoEnabled: boolean;
+  preCapturedAudioTrackRef: React.MutableRefObject<LocalAudioTrack | null>;
+  preCapturedVideoTrackRef: React.MutableRefObject<LocalVideoTrack | null>;
+  preCaptureAudioPromiseRef: React.MutableRefObject<Promise<LocalAudioTrack | null> | null>;
+  preCaptureVideoPromiseRef: React.MutableRefObject<Promise<LocalVideoTrack | null> | null>;
   disconnectRef: React.MutableRefObject<(() => void) | null>;
-}> = ({ initialAudioEnabled, disconnectRef }) => {
+  localProfile: LiveKitSyncedProfile;
+  onProfileReceived: (identity: string, profile: LiveKitSyncedProfile) => void;
+  onRoomEndedSignal: () => void;
+  onMediaWarning: (warning: string) => void;
+}> = ({
+  initialAudioEnabled,
+  initialVideoEnabled,
+  preCapturedAudioTrackRef,
+  preCapturedVideoTrackRef,
+  preCaptureAudioPromiseRef,
+  preCaptureVideoPromiseRef,
+  disconnectRef,
+  localProfile,
+  onProfileReceived,
+  onRoomEndedSignal,
+  onMediaWarning,
+}) => {
   const room = useRoomContext();
+  const hasPublishedAudioRef = useRef(false);
+  const hasPublishedVideoRef = useRef(false);
+  const isPublishingInitialRef = useRef(false);
+  const onProfileReceivedRef = useRef(onProfileReceived);
+  const onRoomEndedSignalRef = useRef(onRoomEndedSignal);
+  const onMediaWarningRef = useRef(onMediaWarning);
+  const localProfileRef = useRef(localProfile);
+
+  useEffect(() => {
+    onProfileReceivedRef.current = onProfileReceived;
+    onRoomEndedSignalRef.current = onRoomEndedSignal;
+    onMediaWarningRef.current = onMediaWarning;
+    localProfileRef.current = localProfile;
+  }, [onProfileReceived, onRoomEndedSignal, onMediaWarning, localProfile]);
 
   useEffect(() => {
     disconnectRef.current = () => {
-      room.disconnect().catch(() => {});
+      if (room.state !== ConnectionState.Disconnected) {
+        room.disconnect().catch(() => {});
+      }
     };
     return () => {
       if (disconnectRef.current) {
@@ -582,19 +713,267 @@ const LiveKitRoomController: React.FC<{
   }, [room, disconnectRef]);
 
   useEffect(() => {
-    const ensureMicOnConnect = () => {
-      if (initialAudioEnabled !== false && !room.localParticipant.isMicrophoneEnabled) {
-        room.localParticipant.setMicrophoneEnabled(true).catch(() => {});
+    if (!room) return;
+    let disposed = false;
+
+    const unlockAudioElements = () => {
+      room.startAudio().catch(() => {});
+      if (typeof document !== 'undefined') {
+        document.querySelectorAll('audio').forEach((el) => {
+          try {
+            el.muted = false;
+            el.volume = 1;
+            const playPromise = el.play();
+            if (playPromise && typeof playPromise.catch === 'function') {
+              playPromise.catch(() => {});
+            }
+          } catch {
+            /* ignore */
+          }
+        });
       }
     };
-    if (room.state === 'connected') {
-      ensureMicOnConnect();
-    }
-    room.on(RoomEvent.Connected, ensureMicOnConnect);
-    return () => {
-      room.off(RoomEvent.Connected, ensureMicOnConnect);
+
+    const broadcastLocalProfile = () => {
+      if (disposed || room.state !== ConnectionState.Connected) return;
+      try {
+        const payload = JSON.stringify({
+          kind: 'bp-profile',
+          identity: room.localParticipant.identity,
+          ...localProfileRef.current,
+        });
+        room.localParticipant
+          .publishData(new TextEncoder().encode(payload), { reliable: true })
+          .catch(() => {});
+      } catch {
+        /* ignore */
+      }
     };
-  }, [room, initialAudioEnabled]);
+
+    const acquireInitialAudioTrack = async (): Promise<LocalAudioTrack | null> => {
+      const existingCached = preCapturedAudioTrackRef.current;
+      if (existingCached && existingCached.mediaStreamTrack?.readyState === 'live') {
+        preCapturedAudioTrackRef.current = null;
+        return existingCached;
+      }
+      if (preCaptureAudioPromiseRef.current) {
+        try {
+          const awaited = await preCaptureAudioPromiseRef.current;
+          preCapturedAudioTrackRef.current = null;
+          if (awaited && awaited.mediaStreamTrack?.readyState === 'live') {
+            return awaited;
+          }
+        } catch {
+          /* fallback below */
+        }
+      }
+      if (disposed || room.state !== ConnectionState.Connected) return null;
+      return createLocalAudioTrack({
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      });
+    };
+
+    const acquireInitialVideoTrack = async (): Promise<LocalVideoTrack | null> => {
+      const existingCached = preCapturedVideoTrackRef.current;
+      if (existingCached && existingCached.mediaStreamTrack?.readyState === 'live') {
+        preCapturedVideoTrackRef.current = null;
+        return existingCached;
+      }
+      if (preCaptureVideoPromiseRef.current) {
+        try {
+          const awaited = await preCaptureVideoPromiseRef.current;
+          preCapturedVideoTrackRef.current = null;
+          if (awaited && awaited.mediaStreamTrack?.readyState === 'live') {
+            return awaited;
+          }
+        } catch {
+          /* fallback below */
+        }
+      }
+      if (disposed || room.state !== ConnectionState.Connected) return null;
+      return createLocalVideoTrack({
+        resolution: VideoPresets.h540.resolution,
+      });
+    };
+
+    const publishInitialAudio = async () => {
+      if (
+        disposed ||
+        room.state !== ConnectionState.Connected ||
+        initialAudioEnabled === false ||
+        hasPublishedAudioRef.current
+      ) {
+        return;
+      }
+      hasPublishedAudioRef.current = true;
+      const existingMic = room.localParticipant.getTrackPublication(Track.Source.Microphone);
+      if (room.localParticipant.isMicrophoneEnabled || existingMic) {
+        return;
+      }
+
+      let track: LocalAudioTrack | null;
+      try {
+        track = await acquireInitialAudioTrack();
+      } catch {
+        onMediaWarningRef.current(
+          'Microphone access was unavailable. Tap the mic button to speak.'
+        );
+        return;
+      }
+      if (!track || track.mediaStreamTrack?.readyState !== 'live') {
+        track?.stop();
+        return;
+      }
+      if (disposed || room.state !== ConnectionState.Connected) {
+        track.stop();
+        return;
+      }
+      track.source = Track.Source.Microphone;
+      try {
+        await room.localParticipant.publishTrack(track, {
+          source: Track.Source.Microphone,
+        });
+      } catch (err) {
+        track.stop();
+        if (!disposed && room.state === ConnectionState.Connected && !(err instanceof ConnectionError)) {
+          onMediaWarningRef.current(
+            'Microphone access was unavailable. Tap the mic button to speak.'
+          );
+        }
+      }
+    };
+
+    const publishInitialVideo = async () => {
+      if (
+        disposed ||
+        room.state !== ConnectionState.Connected ||
+        initialVideoEnabled === false ||
+        hasPublishedVideoRef.current
+      ) {
+        return;
+      }
+      hasPublishedVideoRef.current = true;
+      const existingCam = room.localParticipant.getTrackPublication(Track.Source.Camera);
+      if (room.localParticipant.isCameraEnabled || existingCam) {
+        return;
+      }
+
+      let track: LocalVideoTrack | null;
+      try {
+        track = await acquireInitialVideoTrack();
+      } catch {
+        onMediaWarningRef.current(
+          'Camera was not detected or was blocked. Your microphone remains active.'
+        );
+        return;
+      }
+      if (!track || track.mediaStreamTrack?.readyState !== 'live') {
+        track?.stop();
+        return;
+      }
+      if (disposed || room.state !== ConnectionState.Connected) {
+        track.stop();
+        return;
+      }
+      track.source = Track.Source.Camera;
+      try {
+        await room.localParticipant.publishTrack(track, {
+          source: Track.Source.Camera,
+        });
+      } catch (err) {
+        track.stop();
+        if (!disposed && room.state === ConnectionState.Connected && !(err instanceof ConnectionError)) {
+          onMediaWarningRef.current(
+            'Camera was not detected or was blocked. Your microphone remains active.'
+          );
+        }
+      }
+    };
+
+    const publishInitialTracks = async () => {
+      if (disposed || room.state !== ConnectionState.Connected || isPublishingInitialRef.current) {
+        return;
+      }
+      isPublishingInitialRef.current = true;
+      try {
+        await Promise.allSettled([publishInitialAudio(), publishInitialVideo()]);
+      } finally {
+        isPublishingInitialRef.current = false;
+      }
+    };
+
+    const handleConnected = () => {
+      void publishInitialTracks();
+      unlockAudioElements();
+      broadcastLocalProfile();
+    };
+
+    const handleParticipantConnected = () => {
+      broadcastLocalProfile();
+    };
+
+    const handleTrackSubscribed = () => {
+      unlockAudioElements();
+    };
+
+    const handleDataReceived = (payloadBytes: Uint8Array, participant?: RemoteParticipant) => {
+      try {
+        const text = new TextDecoder().decode(payloadBytes);
+        const parsed = JSON.parse(text) as {
+          kind?: string;
+          identity?: string;
+          displayName?: string;
+          role?: string;
+          isGuestSpeaker?: boolean;
+          isGuest?: boolean;
+        };
+        if (parsed.kind === 'bp-room-ended') {
+          onRoomEndedSignalRef.current();
+          return;
+        }
+        if (parsed.kind === 'bp-profile') {
+          const id = parsed.identity || participant?.identity;
+          if (id) {
+            onProfileReceivedRef.current(id, {
+              displayName: parsed.displayName,
+              role: parsed.role,
+              isGuestSpeaker: parsed.isGuestSpeaker,
+              isGuest: parsed.isGuest,
+            });
+          }
+        }
+      } catch {
+        /* ignore non-JSON data packets */
+      }
+    };
+
+    room.on(RoomEvent.Connected, handleConnected);
+    room.on(RoomEvent.ParticipantConnected, handleParticipantConnected);
+    room.on(RoomEvent.TrackSubscribed, handleTrackSubscribed);
+    room.on(RoomEvent.DataReceived, handleDataReceived);
+
+    if (room.state === ConnectionState.Connected) {
+      handleConnected();
+    }
+
+    return () => {
+      disposed = true;
+      room.off(RoomEvent.Connected, handleConnected);
+      room.off(RoomEvent.ParticipantConnected, handleParticipantConnected);
+      room.off(RoomEvent.TrackSubscribed, handleTrackSubscribed);
+      room.off(RoomEvent.DataReceived, handleDataReceived);
+    };
+  }, [
+    room,
+    initialAudioEnabled,
+    initialVideoEnabled,
+    preCapturedAudioTrackRef,
+    preCapturedVideoTrackRef,
+    preCaptureAudioPromiseRef,
+    preCaptureVideoPromiseRef,
+  ]);
 
   return null;
 };
@@ -785,9 +1164,7 @@ const RemoteVideoTile: React.FC<{
 
   return (
     <div
-      className={`relative w-full h-full min-h-[160px] sm:min-h-[220px] rounded-2xl overflow-hidden bg-slate-900 border shadow-lg flex items-center justify-center transition ${
-        participant.isSpeaking ? 'border-emerald-500/80 ring-2 ring-emerald-500/30' : 'border-slate-800'
-      }`}
+      className="relative w-full h-full min-h-[160px] sm:min-h-[220px] rounded-2xl overflow-hidden bg-slate-900 border border-slate-800 shadow-lg flex items-center justify-center transition"
     >
       {hasVideoTrack ? (
         <video
@@ -810,9 +1187,6 @@ const RemoteVideoTile: React.FC<{
       {/* Name and Mic Status Overlay */}
       <div className="absolute bottom-2.5 left-2.5 bg-slate-950/80 backdrop-blur-md border border-slate-700/60 px-2.5 py-1 rounded-xl flex items-center space-x-1.5 text-white text-xs shadow-lg">
         <span className="font-bold truncate max-w-[120px] sm:max-w-[160px]">{participant.displayName}</span>
-        {participant.isSpeaking && (
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" title="Speaking" />
-        )}
         {participant.isMuted ? (
           <MicOff className="w-3.5 h-3.5 text-red-400 shrink-0" />
         ) : (
@@ -829,6 +1203,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   userRole = 'student',
   isHost = false,
   courseId,
+  courseTitle,
   eventId,
   eventTitle,
   onClose,
@@ -839,9 +1214,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 }) => {
   const wsUrlFromEnv = import.meta.env.VITE_LIVEKIT_URL || null;
   const [token, setToken] = useState<string | null>(null);
-  const [isConnecting, setIsConnecting] = useState<boolean>(Boolean(wsUrlFromEnv));
-  const [resolvedWsUrl, setResolvedWsUrl] = useState<string | null>(wsUrlFromEnv);
-  const [useLiveKitRoom, setUseLiveKitRoom] = useState<boolean>(Boolean(wsUrlFromEnv));
+  const [isConnecting, setIsConnecting] = useState<boolean>(true);
+  const [resolvedWsUrl, setResolvedWsUrl] = useState<string | null>(wsUrlFromEnv || DEFAULT_LIVEKIT_CLOUD_URL);
+  const [useLiveKitRoom, setUseLiveKitRoom] = useState<boolean>(true);
   const [sessionAccessError, setSessionAccessError] = useState<string | null>(null);
   const [callEndedByHostNotice, setCallEndedByHostNotice] = useState<boolean>(false);
   const [mediaDeviceWarning, setMediaDeviceWarning] = useState<string | null>(null);
@@ -849,14 +1224,23 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState<boolean>(false);
   const [sessionInstanceId] = useState<string>(() => Math.random().toString(36).substring(2, 7));
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [liveKitProfiles, setLiveKitProfiles] = useState<Record<string, LiveKitSyncedProfile>>({});
   const containerRef = useRef<HTMLDivElement>(null);
   const isEndingSessionRef = useRef<boolean>(false);
+  const useLiveKitRoomRef = useRef<boolean>(true);
+  useEffect(() => {
+    useLiveKitRoomRef.current = useLiveKitRoom;
+  }, [useLiveKitRoom]);
+  const preCapturedAudioTrackRef = useRef<LocalAudioTrack | null>(null);
+  const preCapturedVideoTrackRef = useRef<LocalVideoTrack | null>(null);
+  const preCaptureAudioPromiseRef = useRef<Promise<LocalAudioTrack | null> | null>(null);
+  const preCaptureVideoPromiseRef = useRef<Promise<LocalVideoTrack | null> | null>(null);
 
   // Online class attendance & engagement duration tracking
   const { recordLiveOnlineEngagement, endLiveClassSession, scheduleEvents, setScheduleEvents, updateScheduleEvent } = useAppContext();
+  const { endEventLiveSession } = useEventContext();
   const { currentUser } = useAuth();
   const sessionStartTimeRef = useRef<number>(0);
-  const [elapsedEngagementSeconds, setElapsedEngagementSeconds] = useState<number>(0);
 
   // Participants drawer and Invite modal states
   const [isParticipantsDrawerOpen, setIsParticipantsDrawerOpen] = useState<boolean>(false);
@@ -866,10 +1250,6 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
   useEffect(() => {
     sessionStartTimeRef.current = Date.now();
-    const timer = setInterval(() => {
-      setElapsedEngagementSeconds(Math.floor((Date.now() - sessionStartTimeRef.current) / 1000));
-    }, 1000);
-    return () => clearInterval(timer);
   }, []);
 
   const toggleFullscreen = () => {
@@ -899,26 +1279,37 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const [activeSidebarTab, setActiveSidebarTab] = useState<'chat' | 'participants' | 'settings' | null>(null);
 
   // Participant Name (reactive so auth or pre-join name changes propagate immediately)
-  const displayName = participantName || currentUser?.name || currentUser?.email || 'Guest Learner';
+  const displayName = participantName || currentUser?.name || currentUser?.email || 'Guest Participant';
+  const displayNameRef = useRef<string>(displayName);
+  useEffect(() => {
+    displayNameRef.current = displayName;
+  }, [displayName]);
 
-  // Classroom Features
+  // Classroom / Event Features
   const [captionsLanguage, setCaptionsLanguage] = useState<string>('en-US');
   const [showSubtitles, setShowSubtitles] = useState<boolean>(false);
   const [showScreenShareNotice, setShowScreenShareNotice] = useState<boolean>(false);
-  const [copiedJoinUrl, setCopiedJoinUrl] = useState<boolean>(false);
 
   const cleanRoomName = useMemo(() => {
     return normalizeLiveRoomName(roomName, eventId ? undefined : courseId);
   }, [roomName, courseId, eventId]);
 
+  const isSuperAdmin = isSuperAdminUser(currentUser);
+  const isEventCall = Boolean(
+    eventId || eventTitle || cleanRoomName.startsWith('evt-')
+  );
+  const sessionDisplayTitle =
+    eventTitle || courseTitle || (isEventCall ? 'Live Event' : 'Live Class');
+
   const isSpeaker = Boolean(
-    isGuestSpeaker ||
-    userRole === 'guest_speaker' ||
-    userRole === 'speaker'
+    currentUser?.role !== 'student' &&
+    !isSuperAdmin &&
+    (isGuestSpeaker || userRole === 'guest_speaker' || userRole === 'speaker')
   );
 
   const lowerRole = (userRole || '').toLowerCase();
-  const canEndCallForEveryone = Boolean(isHost) && !isSpeaker;
+  const canEndCallForEveryone = Boolean(isHost || isSuperAdmin) && !isSpeaker;
+  const canInvite = canEndCallForEveryone;
   const effectiveRole = isSpeaker
     ? 'guest_speaker'
     : canEndCallForEveryone
@@ -933,9 +1324,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     ? 'Host / Admin'
     : effectiveRole === 'guest'
     ? 'Guest'
+    : isEventCall
+    ? 'Attendee'
     : 'Learner';
 
-  // Register short links in Firestore on mount so `/g/<code>` and `/j/<code>` expand to the exact room URL on any device
+  // Register short links locally/in-memory on mount so `/g/<code>` and `/j/<code>` resolve without touching Firestore
   useEffect(() => {
     registerShortLiveLink(cleanRoomName, courseId, eventId).catch(() => {});
   }, [cleanRoomName, courseId, eventId]);
@@ -970,22 +1363,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     }
   };
 
-  const handleCopyDirectJoinUrl = async () => {
-    try {
-      const urlToCopy = effectiveRole === 'instructor' || isSpeaker ? speakerJoinUrl : attendeeJoinUrl;
-      await navigator.clipboard.writeText(urlToCopy);
-      setCopiedJoinUrl(true);
-      setTimeout(() => setCopiedJoinUrl(false), 2500);
-    } catch {
-      // Fallback
-    }
-  };
-
   // In-Room Chat State
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>(() => [
     { 
-      sender: 'Live Classroom', 
-      text: `Connected to "${eventTitle || cleanRoomName}". Live session active.`, 
+      sender: isEventCall ? 'Live Event' : 'Live Classroom', 
+      text: `Connected to "${sessionDisplayTitle}". Live ${isEventCall ? 'event' : 'session'} active.`, 
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       isSystem: true
     }
@@ -1041,25 +1423,177 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       .slice(0, 24)}_${sessionInstanceId}`;
   }, [currentUser?.id, displayName, sessionInstanceId]);
 
-  // Request LiveKit Token from server-side SDK endpoint (backed by Render URL service)
-  const uniqueParticipantIdentity = `${(currentUser?.id || displayName || 'guest')
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, '_')
-    .slice(0, 32)}_${sessionInstanceId}`;
+  // Human-readable LiveKit identity stabilized at mount so auth refreshes never trigger mid-call reconnects
+  const [uniqueParticipantIdentity] = useState<string>(() => {
+    const cleanBase =
+      (participantName || currentUser?.name || currentUser?.email || 'Participant')
+        .replace(/[^\w\s.-]/g, '')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .slice(0, 26) || 'Participant';
+    const speakerPrefix = isGuestSpeaker || userRole === 'guest_speaker' || userRole === 'speaker' ? '[Speaker] ' : '';
+    return `${speakerPrefix}${cleanBase} - ${sessionInstanceId}`;
+  });
+
+  // Dedicated LiveKit Room instance pre-configured for <1s audio/video connection
+  const lkRoom = useMemo(() => {
+    return new Room({
+      adaptiveStream: true,
+      dynacast: false,
+      singlePeerConnection: true,
+      stopLocalTrackOnUnpublish: true,
+      audioCaptureDefaults: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+      videoCaptureDefaults: {
+        resolution: VideoPresets.h540.resolution,
+      },
+      publishDefaults: {
+        simulcast: true,
+        backupCodec: false,
+        dtx: false,
+        red: true,
+        stopMicTrackOnMute: false,
+      },
+    });
+  }, []);
+
+  const lkRoomRef = useRef<Room>(lkRoom);
+  useEffect(() => {
+    lkRoomRef.current = lkRoom;
+  }, [lkRoom]);
+
+  const isMountedActiveRef = useRef<boolean>(false);
+  useEffect(() => {
+    isMountedActiveRef.current = true;
+    return () => {
+      isMountedActiveRef.current = false;
+      setTimeout(() => {
+        if (!isMountedActiveRef.current) {
+          preCaptureAudioPromiseRef.current = null;
+          preCaptureVideoPromiseRef.current = null;
+          if (preCapturedAudioTrackRef.current) {
+            preCapturedAudioTrackRef.current.stop();
+            preCapturedAudioTrackRef.current = null;
+          }
+          if (preCapturedVideoTrackRef.current) {
+            preCapturedVideoTrackRef.current.stop();
+            preCapturedVideoTrackRef.current = null;
+          }
+        }
+      }, 0);
+    };
+  }, []);
+
+  // StrictMode-safe connect gate: prevents synthetic mount-1 connect() + immediate unmount disconnect() while WS is opening
+  const [canConnectLiveKit, setCanConnectLiveKit] = useState<boolean>(false);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setCanConnectLiveKit(Boolean(useLiveKitRoom && token && resolvedWsUrl));
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [useLiveKitRoom, token, resolvedWsUrl]);
+
+  // StrictMode-safe parallel pre-warm: DNS/TLS warmup + single-attempt mic/camera hardware capture
+  useEffect(() => {
+    if (!useLiveKitRoom) {
+      preCaptureAudioPromiseRef.current = null;
+      preCaptureVideoPromiseRef.current = null;
+      if (preCapturedAudioTrackRef.current) {
+        preCapturedAudioTrackRef.current.stop();
+        preCapturedAudioTrackRef.current = null;
+      }
+      if (preCapturedVideoTrackRef.current) {
+        preCapturedVideoTrackRef.current.stop();
+        preCapturedVideoTrackRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const warmupTimer = setTimeout(() => {
+      if (cancelled || !useLiveKitRoomRef.current || !isMountedActiveRef.current) return;
+
+      const warmupWsUrl = wsUrlFromEnv || DEFAULT_LIVEKIT_CLOUD_URL;
+      lkRoom.prepareConnection(warmupWsUrl).catch(() => {});
+
+      if (initialAudioEnabled !== false && !preCapturedAudioTrackRef.current && !preCaptureAudioPromiseRef.current) {
+        const audioPromise = createLocalAudioTrack({
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        })
+          .then((track) => {
+            if (
+              cancelled ||
+              !useLiveKitRoomRef.current ||
+              !isMountedActiveRef.current ||
+              lkRoomRef.current.localParticipant.isMicrophoneEnabled ||
+              lkRoomRef.current.localParticipant.getTrackPublication(Track.Source.Microphone)
+            ) {
+              track.stop();
+              return null;
+            }
+            track.source = Track.Source.Microphone;
+            preCapturedAudioTrackRef.current = track;
+            return track;
+          })
+          .catch(() => null);
+        preCaptureAudioPromiseRef.current = audioPromise;
+      }
+
+      if (initialVideoEnabled !== false && !preCapturedVideoTrackRef.current && !preCaptureVideoPromiseRef.current) {
+        const videoPromise = createLocalVideoTrack({
+          resolution: VideoPresets.h540.resolution,
+        })
+          .then((track) => {
+            if (
+              cancelled ||
+              !useLiveKitRoomRef.current ||
+              !isMountedActiveRef.current ||
+              lkRoomRef.current.localParticipant.isCameraEnabled ||
+              lkRoomRef.current.localParticipant.getTrackPublication(Track.Source.Camera)
+            ) {
+              track.stop();
+              return null;
+            }
+            track.source = Track.Source.Camera;
+            preCapturedVideoTrackRef.current = track;
+            return track;
+          })
+          .catch(() => null);
+        preCaptureVideoPromiseRef.current = videoPromise;
+      }
+    }, 0);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(warmupTimer);
+    };
+  }, [useLiveKitRoom, lkRoom, wsUrlFromEnv, initialAudioEnabled, initialVideoEnabled]);
+
+  const tokenRef = useRef<string | null>(null);
+  useEffect(() => {
+    tokenRef.current = token;
+  }, [token]);
+  const loadedTokenKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
+    const tokenKey = `${cleanRoomName}::${uniqueParticipantIdentity}`;
+    if (tokenRef.current && loadedTokenKeyRef.current === tokenKey) {
+      return;
+    }
     let isMounted = true;
 
     async function loadToken() {
-      // If LiveKit URL is not configured in environment, immediately activate native WebRTC classroom engine
-      if (!wsUrlFromEnv) {
-        setUseLiveKitRoom(false);
-        setIsConnecting(false);
-        return;
-      }
-
       setSessionAccessError(null);
+      setIsConnecting(true);
       try {
+        const currentName = displayNameRef.current;
         const res = await centralApiClient('/api/livekit/token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1067,10 +1601,10 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             room: cleanRoomName,
             identity: uniqueParticipantIdentity,
             roomName: cleanRoomName,
-            participantName: displayName,
+            participantName: currentName,
             role: effectiveRole,
             isGuestSpeaker: isSpeaker,
-            isGuest: effectiveRole === 'guest' || !currentUser,
+            isGuest: effectiveRole === 'guest',
             courseId,
           }),
         });
@@ -1080,30 +1614,36 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
         if (!res.ok || !data.token) {
           if (data.status === 'INACTIVE_STUDENT_REJECTED' || data.error?.includes('Students cannot start')) {
-            setSessionAccessError('Students are not permitted to start live classes. Please wait until your instructor activates the session.');
+            setSessionAccessError(
+              isEventCall
+                ? 'This live event has not been started or restarted by the host yet. Please wait until the host activates the session.'
+                : 'Students cannot start live classes. Please wait until your instructor starts or restarts the session.'
+            );
           } else if (data.status === 'ENDED' || data.error?.includes('ended')) {
-            setSessionAccessError('This live class session has been ended by the instructor.');
-          } else {
-            setSessionAccessError(data.error || 'Unable to connect to live class session.');
+            setSessionAccessError(
+              isEventCall
+                ? 'This live event session has been ended by the host.'
+                : 'This live class session has been ended by the instructor.'
+            );
           }
           setUseLiveKitRoom(false);
           return;
         }
 
-        if (data.token) {
+        const targetWs = data.livekitUrl || data.wsUrl || wsUrlFromEnv || DEFAULT_LIVEKIT_CLOUD_URL;
+        if (targetWs) {
+          loadedTokenKeyRef.current = tokenKey;
+          lkRoomRef.current.prepareConnection(targetWs, data.token).catch(() => {});
           setToken(data.token);
-          const targetWs = data.livekitUrl || data.wsUrl || wsUrlFromEnv;
-          if (targetWs) {
-            setResolvedWsUrl(targetWs);
-            setUseLiveKitRoom(true);
-          } else {
-            setUseLiveKitRoom(false);
-          }
+          setResolvedWsUrl(targetWs);
+          setUseLiveKitRoom(true);
+        } else {
+          setUseLiveKitRoom(false);
         }
       } catch (err: unknown) {
         if (!isMounted) return;
         const message = err instanceof Error ? err.message : 'Failed to fetch token';
-        console.warn('LiveKit token status:', message);
+        console.warn('LiveKit token fallback to SSE WebRTC:', message);
         setUseLiveKitRoom(false);
       } finally {
         if (isMounted) {
@@ -1117,10 +1657,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [cleanRoomName, displayName, uniqueParticipantIdentity, effectiveRole, wsUrlFromEnv, courseId, isSpeaker, currentUser]);
+  }, [cleanRoomName, uniqueParticipantIdentity, effectiveRole, wsUrlFromEnv, courseId, isSpeaker, isEventCall]);
 
   const handleRegenerateToken = async () => {
     setIsConnecting(true);
+    setSessionAccessError(null);
     try {
       const res = await centralApiClient('/api/livekit/token', {
         method: 'POST',
@@ -1129,22 +1670,39 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           room: cleanRoomName,
           identity: uniqueParticipantIdentity,
           roomName: cleanRoomName,
-          participantName: displayName,
+          participantName: displayNameRef.current,
           role: effectiveRole,
+          isGuestSpeaker: isSpeaker,
+          isGuest: effectiveRole === 'guest',
           courseId,
         }),
       });
       const data = await res.json();
-      if (data.token) {
-        setToken(data.token);
-        const targetWs = data.livekitUrl || data.wsUrl || wsUrlFromEnv;
-        if (targetWs) {
-          setResolvedWsUrl(targetWs);
-          setUseLiveKitRoom(true);
+      if (!res.ok || !data.token) {
+        if (data.status === 'INACTIVE_STUDENT_REJECTED' || data.error?.includes('Students cannot start')) {
+          setSessionAccessError(
+            isEventCall
+              ? 'This live event has not been started or restarted by the host yet. Please wait until the host activates the session.'
+              : 'Students cannot start live classes. Please wait until your instructor starts or restarts the session.'
+          );
+        } else if (data.status === 'ENDED' || data.error?.includes('ended')) {
+          setSessionAccessError(
+            isEventCall
+              ? 'This live event session has been ended by the host.'
+              : 'This live class session has been ended by the instructor.'
+          );
         }
+        setUseLiveKitRoom(false);
+        return;
       }
+      const targetWs = data.livekitUrl || data.wsUrl || wsUrlFromEnv || DEFAULT_LIVEKIT_CLOUD_URL;
+      loadedTokenKeyRef.current = `${cleanRoomName}::${uniqueParticipantIdentity}`;
+      lkRoomRef.current.prepareConnection(targetWs, data.token).catch(() => {});
+      setToken(data.token);
+      setResolvedWsUrl(targetWs);
+      setUseLiveKitRoom(true);
     } catch {
-      // Ignore
+      setUseLiveKitRoom(false);
     } finally {
       setIsConnecting(false);
     }
@@ -2531,46 +3089,85 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       const elapsedMs = Date.now() - sessionStartTimeRef.current;
       const durationMins = Math.max(1, Math.round(elapsedMs / 60000));
       const targetCourseId = courseId || eventId || cleanRoomName;
-      const targetUserId = currentUser?.id || `guest_${(displayName || 'Guest').replace(/\s+/g, '_')}`;
+      const guestIdentity = !currentUser ? getStoredGuestIdentity() : null;
+      const targetUserId =
+        currentUser?.id ||
+        guestIdentity?.id ||
+        `guest_${(displayName || 'Guest').replace(/\s+/g, '_')}`;
       const targetUserName = currentUser?.name || displayName || 'Learner';
+      const targetUserEmail = currentUser?.email || guestIdentity?.email || undefined;
       const targetRole: "student" | "instructor" = effectiveRole === "instructor" ? "instructor" : "student";
+      const targetRoleLabel =
+        isHost || effectiveRole === "instructor"
+          ? "Host / Instructor"
+          : isSpeaker
+          ? "Guest Speaker"
+          : effectiveRole === "guest" || !currentUser
+          ? "Guest"
+          : "Attendee";
       const checkInIso = new Date(sessionStartTimeRef.current).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       const checkOutIso = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-      recordLiveOnlineEngagement({
+      return recordLiveOnlineEngagement({
         courseId: targetCourseId,
-        sessionTitle: eventTitle ? `Live Event: ${eventTitle}` : `Live Online Class: ${cleanRoomName}`,
+        eventId,
+        roomName: cleanRoomName,
+        courseTitle: eventTitle || courseTitle || undefined,
+        sessionTitle: isEventCall
+          ? `Live Event: ${sessionDisplayTitle}`
+          : `Live Online Class: ${sessionDisplayTitle}`,
         userId: targetUserId,
         userName: targetUserName,
-        userEmail: currentUser?.email,
+        userEmail: targetUserEmail,
         role: targetRole,
+        participantRoleLabel: targetRoleLabel,
         durationMinutes: durationMins,
         checkInTime: checkInIso,
         checkOutTime: checkOutIso,
-        location: `Online Room: ${cleanRoomName}`,
+        location: isEventCall ? 'Live Event' : 'Live Online Classroom',
         isLeaving: opts?.isLeaving,
         endClass: opts?.endClass,
       }).catch(() => {});
     },
-    [courseId, eventId, eventTitle, cleanRoomName, currentUser, displayName, effectiveRole, recordLiveOnlineEngagement],
+    [courseId, courseTitle, eventId, eventTitle, isEventCall, sessionDisplayTitle, cleanRoomName, currentUser, displayName, effectiveRole, isHost, isSpeaker, recordLiveOnlineEngagement],
   );
 
-  // Periodic engagement sync every 180s (skipping when Firestore quota cooldown is active) and check-out on unmount
+  // Record check-in ONCE when entering and check-out ONCE when leaving/ending (never loops on context re-renders)
+  const syncAttendanceEngagementRef = useRef(syncAttendanceEngagement);
   useEffect(() => {
-    syncAttendanceEngagement();
-    const syncInterval = setInterval(() => {
-      if (!isFirestoreQuotaCooldownActive()) {
-        syncAttendanceEngagement();
-      }
-    }, 180000);
-    return () => {
-      clearInterval(syncInterval);
-      syncAttendanceEngagement({ isLeaving: true });
-    };
+    syncAttendanceEngagementRef.current = syncAttendanceEngagement;
   }, [syncAttendanceEngagement]);
+  const hasCheckedInRef = useRef(false);
+  const hasCheckedOutRef = useRef(false);
 
-  // Clean up local streams, WebRTC connections, and storage
+  const recordCheckOutOnce = useCallback((opts?: { endClass?: boolean }) => {
+    if (hasCheckedOutRef.current) return Promise.resolve();
+    hasCheckedOutRef.current = true;
+    return syncAttendanceEngagementRef.current({ isLeaving: true, endClass: opts?.endClass });
+  }, []);
+
+  useEffect(() => {
+    if (!hasCheckedInRef.current) {
+      hasCheckedInRef.current = true;
+      void syncAttendanceEngagementRef.current();
+    }
+    return () => {
+      void recordCheckOutOnce();
+    };
+  }, [recordCheckOutOnce]);
+
+  // Clean up local streams, pre-captured tracks, WebRTC connections, and storage
   const cleanupLocalMediaAndConnections = useCallback(() => {
+    preCaptureAudioPromiseRef.current = null;
+    preCaptureVideoPromiseRef.current = null;
+    if (preCapturedAudioTrackRef.current) {
+      preCapturedAudioTrackRef.current.stop();
+      preCapturedAudioTrackRef.current = null;
+    }
+    if (preCapturedVideoTrackRef.current) {
+      preCapturedVideoTrackRef.current.stop();
+      preCapturedVideoTrackRef.current = null;
+    }
     if (webrtcCleanupRef.current) {
       webrtcCleanupRef.current();
       webrtcCleanupRef.current = null;
@@ -2603,9 +3200,12 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     }
   }, [cleanRoomName, courseId]);
 
-  // Terminates the course's active live session in global state & backend
+  // Terminates the course's or event's active live session in global state & backend
   const terminateCourseLiveSession = async () => {
     await endLiveClassSessionApi(cleanRoomName, eventId ? undefined : courseId).catch(console.error);
+    if (eventId) {
+      await endEventLiveSession(eventId).catch(console.error);
+    }
     if (courseId && !eventId) {
       const now = Date.now();
       if (typeof window !== 'undefined') {
@@ -2645,7 +3245,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     isEndingSessionRef.current = true;
     liveKitDisconnectRef.current?.();
     cleanupLocalMediaAndConnections();
-    syncAttendanceEngagement({ isLeaving: true });
+    recordCheckOutOnce();
 
     if (courseId && !eventId) {
       const now = Date.now();
@@ -2674,29 +3274,43 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     }
 
     setCallEndedByHostNotice(true);
-  }, [cleanupLocalMediaAndConnections, courseId, eventId, onClose, setScheduleEvents, syncAttendanceEngagement]);
+  }, [cleanupLocalMediaAndConnections, courseId, eventId, onClose, setScheduleEvents, recordCheckOutOnce]);
 
   useEffect(() => {
     handleRemoteHostEndedCallRef.current = handleRemoteHostEndedCall;
   }, [handleRemoteHostEndedCall]);
 
   // Leave Only (Any participant leaving the call while keeping it open for others unless the room is now empty)
-  const handleLeave = () => {
+  const handleLeave = async () => {
     if (isEndingSessionRef.current) return;
-    cleanupLocalMediaAndConnections();
-    syncAttendanceEngagement({ isLeaving: true });
+    isEndingSessionRef.current = true;
 
-    // Check if we were the last person in the room; if so, drop the live session completely
-    leaveWebRtcRoomAndCheckEmpty(cleanRoomName, myUserId)
-      .then(({ isRoomNowEmpty }) => {
-        if (isRoomNowEmpty) {
-          terminateCourseLiveSession().catch(() => {});
-        }
-      })
-      .catch(() => {});
+    const wasUsingLiveKit = useLiveKitRoomRef.current;
+    const isLiveKitNowEmpty = wasUsingLiveKit
+      ? lkRoomRef.current.remoteParticipants.size === 0
+      : false;
+
+    liveKitDisconnectRef.current?.();
+    cleanupLocalMediaAndConnections();
+    const checkoutPromise = recordCheckOutOnce();
+
+    if (wasUsingLiveKit) {
+      if (isLiveKitNowEmpty) {
+        terminateCourseLiveSession().catch(() => {});
+      }
+    } else {
+      leaveWebRtcRoomAndCheckEmpty(cleanRoomName, myUserId)
+        .then(({ isRoomNowEmpty }) => {
+          if (isRoomNowEmpty) {
+            terminateCourseLiveSession().catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
 
     // Guest teachers / guest speakers redirect to the home page on leave
     if (isSpeaker && typeof window !== 'undefined' && window.location.pathname.startsWith('/live')) {
+      await Promise.race([checkoutPromise, new Promise((resolve) => setTimeout(resolve, 800))]);
       window.location.href = '/';
       return;
     }
@@ -2709,14 +3323,30 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   };
 
   // End Call for Everyone (Strictly restricted to the event/classroom admin):
-  // Broadcasts room-ended to disconnect everyone immediately and persists room/session closure
+  // Broadcasts room-ended immediately over LiveKit DataChannel + SSE and persists room/session closure
   const handleEndClassForEveryone = async () => {
     if (!canEndCallForEveryone) {
-      handleLeave();
+      void handleLeave();
       return;
     }
     if (isEndingSessionRef.current) return;
     isEndingSessionRef.current = true;
+
+    // Instant DataChannel broadcast to all LiveKit participants before disconnecting
+    try {
+      if (lkRoomRef.current && lkRoomRef.current.state === 'connected') {
+        const endSignal = JSON.stringify({
+          kind: 'bp-room-ended',
+          senderIdentity: lkRoomRef.current.localParticipant.identity,
+        });
+        await lkRoomRef.current.localParticipant.publishData(
+          new TextEncoder().encode(endSignal),
+          { reliable: true }
+        );
+      }
+    } catch {
+      /* ignore */
+    }
 
     // Immediately stop camera/mic hardware lights
     if (localStreamRef.current) {
@@ -2726,13 +3356,17 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       screenStreamRef.current.getTracks().forEach((t) => t.stop());
     }
 
-    await Promise.allSettled([
-      endWebRtcClassroom(cleanRoomName, myUserId),
-      terminateCourseLiveSession(),
-    ]);
     liveKitDisconnectRef.current?.();
     cleanupLocalMediaAndConnections();
-    syncAttendanceEngagement({ endClass: true });
+
+    await Promise.race([
+      Promise.allSettled([
+        endWebRtcClassroom(cleanRoomName, myUserId),
+        terminateCourseLiveSession(),
+        recordCheckOutOnce({ endClass: true }),
+      ]),
+      new Promise((resolve) => setTimeout(resolve, 1200)),
+    ]);
 
     if (onClose) {
       onClose();
@@ -2740,6 +3374,114 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       onLeaveOnly();
     }
   };
+
+  const handleProfileReceived = useCallback((identity: string, profile: LiveKitSyncedProfile) => {
+    setLiveKitProfiles((prev) => ({
+      ...prev,
+      [identity]: profile,
+    }));
+  }, []);
+
+  const localProfilePayload = useMemo<LiveKitSyncedProfile>(
+    () => ({
+      displayName,
+      role: effectiveRole,
+      isGuestSpeaker: isSpeaker,
+      isGuest: effectiveRole === 'guest',
+    }),
+    [displayName, effectiveRole, isSpeaker]
+  );
+
+  const handleLeaveRef = useRef<() => void>(() => {});
+  const handleEndClassForEveryoneRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    handleLeaveRef.current = () => {
+      void handleLeave();
+    };
+    handleEndClassForEveryoneRef.current = () => {
+      void handleEndClassForEveryone();
+    };
+  });
+
+  const stableHandleLeave = useCallback(() => {
+    handleLeaveRef.current();
+  }, []);
+
+  const stableHandleEndForAll = useCallback(() => {
+    handleEndClassForEveryoneRef.current();
+  }, []);
+
+  const liveKitConnectOptions = useMemo(
+    () => ({
+      autoSubscribe: true,
+      maxRetries: 3,
+      websocketTimeout: 15000,
+      peerConnectionTimeout: 15000,
+    }),
+    []
+  );
+
+  const handleLiveKitDisconnected = useCallback((reason?: DisconnectReason) => {
+    if (isEndingSessionRef.current) return;
+    if (reason === DisconnectReason.ROOM_DELETED) {
+      handleRemoteHostEndedCallRef.current();
+      return;
+    }
+    handleLeaveRef.current();
+  }, []);
+
+  const handleLiveKitMediaDeviceFailure = useCallback((failure?: unknown) => {
+    console.warn('LiveKit media device issue:', failure);
+    setMediaDeviceWarning(
+      'Camera was not detected or was blocked. Your microphone and audio remain active.'
+    );
+  }, []);
+
+  const handleLiveKitError = useCallback((err: Error) => {
+    console.warn('LiveKit connection warning:', err);
+    const msg = err?.message?.toLowerCase() || '';
+    const isMediaErr =
+      msg.includes('permission') ||
+      msg.includes('device') ||
+      msg.includes('notfound') ||
+      msg.includes('notreadable') ||
+      msg.includes('notallowed') ||
+      msg.includes('overconstrained') ||
+      msg.includes('could not start') ||
+      msg.includes('camera') ||
+      msg.includes('microphone') ||
+      msg.includes('abort');
+    if (isMediaErr) {
+      setMediaDeviceWarning(
+        'Camera or microphone could not be started automatically. Use the controls below to enable it.'
+      );
+      return;
+    }
+    if (lkRoomRef.current.state === ConnectionState.Disconnected && !isEndingSessionRef.current) {
+      setUseLiveKitRoom(false);
+      setToken(null);
+    }
+  }, []);
+
+  const handleLiveKitRoomEndedSignal = useCallback(() => {
+    handleRemoteHostEndedCallRef.current();
+  }, []);
+
+  const handleLiveKitMediaWarning = useCallback((msg: string) => {
+    setMediaDeviceWarning(msg);
+  }, []);
+
+  const handleDismissMediaWarning = useCallback(() => {
+    setMediaDeviceWarning(null);
+  }, []);
+
+  const handleToggleParticipantsDrawer = useCallback(() => {
+    setIsParticipantsDrawerOpen((prev) => !prev);
+  }, []);
+
+  const handleCloseParticipantsDrawer = useCallback(() => {
+    setIsParticipantsDrawerOpen(false);
+  }, []);
 
   // 0a. Call Ended by Host Notice View
   if (callEndedByHostNotice) {
@@ -2778,7 +3520,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           <AlertTriangle className="w-8 h-8" />
         </div>
         <div className="space-y-2">
-          <h3 className="text-lg font-bold text-white">Class Session Status</h3>
+          <h3 className="text-lg font-bold text-white">
+            {isEventCall ? 'Event Session Status' : 'Class Session Status'}
+          </h3>
           <p className="text-xs text-slate-300 leading-relaxed">
             {sessionAccessError}
           </p>
@@ -2805,8 +3549,39 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     );
   }
 
+  // 0c. Fast Connecting State (prevents booting Native WebRTC & avoids StrictMode mount-1 disconnect churn)
+  if (useLiveKitRoom && (isConnecting || !token || !canConnectLiveKit)) {
+    return (
+      <div
+        ref={containerRef}
+        className={`bg-slate-950 overflow-hidden shadow-2xl border border-slate-800 relative w-full flex flex-col items-center justify-center p-6 text-center ${
+          isFullscreen ? 'fixed inset-0 z-[9999] w-screen h-[100dvh] rounded-none border-none' : 'rounded-2xl min-h-[460px]'
+        }`}
+        style={{ height: isFullscreen ? '100dvh' : '78dvh' }}
+      >
+        <div className="w-12 h-12 rounded-full border-4 border-indigo-500/20 border-t-indigo-500 animate-spin mb-4" />
+        <h3 className="text-white font-bold text-sm sm:text-base">
+          Connecting to {sessionDisplayTitle}...
+        </h3>
+        <p className="text-slate-400 text-xs mt-1">
+          Preparing instant audio &amp; video stream
+        </p>
+        {(onLeaveOnly || onClose) && (
+          <button
+            type="button"
+            onClick={handleLeave}
+            className="mt-5 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl border border-slate-700 transition flex items-center space-x-1.5 cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Cancel</span>
+          </button>
+        )}
+      </div>
+    );
+  }
+
   // 1. Official LiveKit Cloud Room View
-  if (useLiveKitRoom && resolvedWsUrl && token) {
+  if (useLiveKitRoom && resolvedWsUrl && token && canConnectLiveKit) {
     return (
       <div
         ref={containerRef}
@@ -2819,32 +3594,32 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         <div className="bg-slate-900/95 border-b border-slate-800 px-3 sm:px-4 h-13 flex items-center justify-between z-20 shrink-0 gap-2">
           <div className="flex items-center space-x-2.5 min-w-0">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-            <h3 className="font-bold text-white text-xs sm:text-sm truncate max-w-[140px] sm:max-w-xs" title={eventTitle || cleanRoomName}>
-              {eventTitle || cleanRoomName}
+            <h3 className="font-bold text-white text-xs sm:text-sm truncate max-w-[140px] sm:max-w-xs" title={sessionDisplayTitle}>
+              {sessionDisplayTitle}
             </h3>
-            <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-              {Math.floor(elapsedEngagementSeconds / 60)}m {elapsedEngagementSeconds % 60}s
-            </span>
+            <LiveElapsedTimer />
           </div>
 
           <div className="flex items-center space-x-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setIsInviteModalOpen(true)}
-              className="px-2.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 transition shrink-0 cursor-pointer"
-              title="Invite People / External Guest Speaker"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Invite</span>
-            </button>
+            {canInvite && (
+              <button
+                type="button"
+                onClick={() => setIsInviteModalOpen(true)}
+                className="px-2.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 transition shrink-0 cursor-pointer"
+                title="Invite People / External Guest Speaker"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Invite</span>
+              </button>
+            )}
 
-            <div className="hidden sm:block">
-              <LiveClassRecorder
-                roomName={cleanRoomName}
-                courseId={courseId}
-                isInstructor={effectiveRole === 'instructor'}
-              />
-            </div>
+            <LiveClassRecorder
+              roomName={cleanRoomName}
+              courseId={courseId}
+              isInstructor={effectiveRole === 'instructor'}
+              isEvent={isEventCall}
+              sessionTitle={sessionDisplayTitle}
+            />
 
             <button
               onClick={toggleFullscreen}
@@ -2853,109 +3628,83 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             >
               {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
             </button>
-
-            {(onLeaveOnly || onClose) && (
-              <div className="flex items-center space-x-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleLeave}
-                  className="px-2.5 sm:px-3 py-2 bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold rounded-lg transition flex items-center shrink-0 border border-slate-600 cursor-pointer"
-                  title="Leave call (call stays open for others)"
-                >
-                  <LogOut className="w-3.5 h-3.5 sm:mr-1.5" />
-                  <span className="hidden sm:inline">Leave</span>
-                </button>
-
-                {canEndCallForEveryone && (
-                  <button
-                    type="button"
-                    onClick={handleEndClassForEveryone}
-                    className="px-2.5 sm:px-3 py-2 bg-red-600 hover:bg-red-500 text-white text-xs font-bold rounded-lg transition shadow-sm flex items-center shrink-0 border border-red-500 cursor-pointer"
-                    title="End call for everyone permanently"
-                  >
-                    <PhoneOff className="w-3.5 h-3.5 sm:mr-1.5" />
-                    <span className="hidden sm:inline">End for All</span>
-                  </button>
-                )}
-              </div>
-            )}
           </div>
         </div>
 
         {/* LiveKit Official Room and Video Conference */}
         <div className="flex-1 min-h-0 relative overflow-hidden bg-slate-950">
           <LiveKitRoom
-            video={initialVideoEnabled !== false}
-            audio={initialAudioEnabled !== false}
+            room={lkRoom}
+            connect={true}
+            video={false}
+            audio={false}
             token={token}
             serverUrl={resolvedWsUrl}
-            connectOptions={{ autoSubscribe: true }}
-            options={{
-              adaptiveStream: true,
-              dynacast: true,
-              audioCaptureDefaults: {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
-              },
-            }}
+            connectOptions={liveKitConnectOptions}
             data-lk-theme="default"
-            style={{ height: '100%', width: '100%' }}
-            onDisconnected={handleLeave}
-            onMediaDeviceFailure={(failure) => {
-              console.warn('LiveKit media device issue:', failure);
-              setMediaDeviceWarning(
-                'Camera was not detected or was blocked. Your microphone and audio remain active.'
-              );
-            }}
-            onError={(err) => {
-              console.warn('LiveKit connection error:', err);
-              const msg = err?.message?.toLowerCase() || '';
-              if (!msg.includes('permission') && !msg.includes('device') && !msg.includes('notfound')) {
-                setSessionAccessError(
-                  'Unable to reach the live classroom audio/video server. Please tap Check Status to reconnect.'
-                );
-              }
-            }}
+            style={LIVEKIT_ROOM_STYLE}
+            onDisconnected={handleLiveKitDisconnected}
+            onMediaDeviceFailure={handleLiveKitMediaDeviceFailure}
+            onError={handleLiveKitError}
           >
-            {/* Top Right Live Controls & Visualizers Overlay */}
+            {/* Top Right Participants Drawer Trigger */}
             <div className="absolute top-2.5 right-3 z-30 flex items-center space-x-2">
-              <LocalMicSpeakingVisualizer />
               <LiveKitParticipantsTrigger
-                onToggleDrawer={() => setIsParticipantsDrawerOpen((prev) => !prev)}
-                onOpenInvite={() => setIsInviteModalOpen(true)}
+                onToggleDrawer={handleToggleParticipantsDrawer}
+                isEventCall={isEventCall}
               />
             </div>
             <LiveKitRoomController
               initialAudioEnabled={initialAudioEnabled !== false}
+              initialVideoEnabled={initialVideoEnabled !== false}
+              preCapturedAudioTrackRef={preCapturedAudioTrackRef}
+              preCapturedVideoTrackRef={preCapturedVideoTrackRef}
+              preCaptureAudioPromiseRef={preCaptureAudioPromiseRef}
+              preCaptureVideoPromiseRef={preCaptureVideoPromiseRef}
               disconnectRef={liveKitDisconnectRef}
+              localProfile={localProfilePayload}
+              onProfileReceived={handleProfileReceived}
+              onRoomEndedSignal={handleLiveKitRoomEndedSignal}
+              onMediaWarning={handleLiveKitMediaWarning}
             />
             <MobileAudioPlaybackGuard
               mediaWarning={mediaDeviceWarning}
-              onDismissMediaWarning={() => setMediaDeviceWarning(null)}
+              onDismissMediaWarning={handleDismissMediaWarning}
+              isEventCall={isEventCall}
             />
             <VideoConference />
+            <LiveKitDomPortalController
+              containerRef={containerRef}
+              onLeave={stableHandleLeave}
+              onEndForAll={stableHandleEndForAll}
+              canEndCallForEveryone={canEndCallForEveryone}
+            />
             <LiveKitParticipantsPanel
               isOpen={isParticipantsDrawerOpen}
-              onClose={() => setIsParticipantsDrawerOpen(false)}
-              onOpenInvite={() => setIsInviteModalOpen(true)}
+              onClose={handleCloseParticipantsDrawer}
               effectiveRole={effectiveRole}
+              syncedProfiles={liveKitProfiles}
+              localDisplayName={displayName}
+              isEventCall={isEventCall}
             />
           </LiveKitRoom>
         </div>
 
-        {/* Global Invite Modal */}
-        <InvitePeopleModal
-          isOpen={isInviteModalOpen}
-          onClose={() => setIsInviteModalOpen(false)}
-          attendeeJoinUrl={attendeeJoinUrl}
-          speakerJoinUrl={speakerJoinUrl}
-          copiedAttendeeUrl={copiedAttendeeUrl}
-          copiedSpeakerUrl={copiedSpeakerUrl}
-          onCopyAttendee={handleCopyAttendeeLink}
-          onCopySpeaker={handleCopySpeakerLink}
-          roomName={cleanRoomName}
-        />
+        {/* Host-Only Invite Modal */}
+        {canInvite && (
+          <InvitePeopleModal
+            isOpen={isInviteModalOpen}
+            onClose={() => setIsInviteModalOpen(false)}
+            attendeeJoinUrl={attendeeJoinUrl}
+            speakerJoinUrl={speakerJoinUrl}
+            copiedAttendeeUrl={copiedAttendeeUrl}
+            copiedSpeakerUrl={copiedSpeakerUrl}
+            onCopyAttendee={handleCopyAttendeeLink}
+            onCopySpeaker={handleCopySpeakerLink}
+            sessionTitle={sessionDisplayTitle}
+            isEventCall={isEventCall}
+          />
+        )}
       </div>
     );
   }
@@ -2974,12 +3723,10 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         {/* Left: Live indicator + truncated title + tabular timer */}
         <div className="flex items-center space-x-2 min-w-0">
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-          <h3 className="font-bold text-white text-xs sm:text-sm truncate max-w-[130px] sm:max-w-xs" title={eventTitle || cleanRoomName}>
-            {eventTitle || cleanRoomName}
+          <h3 className="font-bold text-white text-xs sm:text-sm truncate max-w-[130px] sm:max-w-xs" title={sessionDisplayTitle}>
+            {sessionDisplayTitle}
           </h3>
-          <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-            {Math.floor(elapsedEngagementSeconds / 60)}m {elapsedEngagementSeconds % 60}s
-          </span>
+          <LiveElapsedTimer />
         </div>
 
         {/* Right: Primary utility buttons + Desktop actions + Mobile More menu */}
@@ -3015,34 +3762,29 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             <MessageSquare className="w-4 h-4" />
           </button>
 
-          {/* Desktop-only Secondary Controls */}
-          <div className="hidden md:flex items-center space-x-1.5">
+          {/* Single Host-Only Invite Button right beside Recorder */}
+          {canInvite && (
             <button
               type="button"
               onClick={() => setIsInviteModalOpen(true)}
-              className="px-2.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 transition cursor-pointer"
+              className="px-2.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 transition cursor-pointer shrink-0"
               title="Invite People / External Guest Speaker"
             >
               <UserPlus className="w-3.5 h-3.5" />
-              <span>Invite</span>
+              <span className="hidden sm:inline">Invite</span>
             </button>
+          )}
 
-            <button
-              type="button"
-              onClick={handleCopyDirectJoinUrl}
-              className="px-2.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold flex items-center space-x-1 transition cursor-pointer"
-              title="Copy Shareable Meeting Link"
-            >
-              {copiedJoinUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedJoinUrl ? "Copied" : "Copy"}</span>
-            </button>
+          <LiveClassRecorder
+            roomName={cleanRoomName}
+            courseId={courseId}
+            isInstructor={effectiveRole === 'instructor'}
+            isEvent={isEventCall}
+            sessionTitle={sessionDisplayTitle}
+          />
 
-            <LiveClassRecorder
-              roomName={cleanRoomName}
-              courseId={courseId}
-              isInstructor={effectiveRole === 'instructor'}
-            />
-
+          {/* Desktop-only Secondary Controls */}
+          <div className="hidden md:flex items-center space-x-1.5">
             <button
               type="button"
               onClick={() => setShowSubtitles(!showSubtitles)}
@@ -3088,35 +3830,6 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
             {isMoreMenuOpen && (
               <div className="absolute right-0 top-12 w-56 rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl p-2 space-y-1 z-50">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsMoreMenuOpen(false);
-                    setIsInviteModalOpen(true);
-                  }}
-                  className="w-full px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-white hover:bg-slate-800 flex items-center space-x-2.5 cursor-pointer"
-                >
-                  <UserPlus className="w-4 h-4 text-indigo-400" />
-                  <span>Invite People / Speaker</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleCopyDirectJoinUrl();
-                    setIsMoreMenuOpen(false);
-                  }}
-                  className="w-full px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-slate-200 hover:bg-slate-800 flex items-center space-x-2.5 cursor-pointer"
-                >
-                  {copiedJoinUrl ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4 text-slate-400" />}
-                  <span>{copiedJoinUrl ? "Link Copied!" : "Copy Join Link"}</span>
-                </button>
-                <div className="px-2 py-1">
-                  <LiveClassRecorder
-                    roomName={cleanRoomName}
-                    courseId={courseId}
-                    isInstructor={effectiveRole === 'instructor'}
-                  />
-                </div>
                 <button
                   type="button"
                   onClick={() => {
@@ -3242,9 +3955,6 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                 {/* Local user identity & mic badge */}
                 <div className="absolute bottom-3 left-3 bg-slate-950/80 backdrop-blur-md border border-slate-700/60 px-3 py-1.5 rounded-xl flex items-center space-x-2 text-white text-xs shadow-lg">
                   <span className="font-bold truncate max-w-[160px]">{displayName} (You)</span>
-                  {localIsSpeaking && !isMuted && (
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" title="Voice active" />
-                  )}
                   {isMuted ? (
                     <MicOff className="w-3.5 h-3.5 text-red-400 shrink-0" />
                   ) : (
@@ -3265,9 +3975,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               >
                 {/* Local User Tile */}
                 <div
-                  className={`relative w-full h-full min-h-[160px] sm:min-h-[220px] rounded-2xl overflow-hidden bg-slate-950 border shadow-lg flex items-center justify-center transition ${
-                    localIsSpeaking && !isMuted ? 'border-emerald-500/80 ring-2 ring-emerald-500/30' : 'border-slate-800'
-                  }`}
+                  className="relative w-full h-full min-h-[160px] sm:min-h-[220px] rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 shadow-lg flex items-center justify-center transition"
                 >
                   {!isVideoOff ? (
                     <video
@@ -3288,9 +3996,6 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                   )}
                   <div className="absolute bottom-2.5 left-2.5 bg-slate-950/80 backdrop-blur-md border border-slate-700/60 px-2.5 py-1 rounded-xl flex items-center space-x-1.5 text-white text-xs shadow-lg">
                     <span className="font-bold truncate max-w-[120px] sm:max-w-[160px]">{displayName} (You)</span>
-                    {localIsSpeaking && !isMuted && (
-                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" title="Voice active" />
-                    )}
                     {isMuted ? (
                       <MicOff className="w-3.5 h-3.5 text-red-400 shrink-0" />
                     ) : (
@@ -3314,7 +4019,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               <div className="absolute inset-0 bg-slate-950 flex flex-col items-center justify-center space-y-4 p-8 text-center z-10 animate-in fade-in duration-200">
                 <div className="w-12 h-12 rounded-full border-4 border-indigo-500/20 border-t-indigo-500 animate-spin" />
                 <div>
-                  <h4 className="text-white font-bold text-sm">Connecting Live Classroom...</h4>
+                  <h4 className="text-white font-bold text-sm">
+                    {isEventCall ? 'Connecting Live Event...' : 'Connecting Live Classroom...'}
+                  </h4>
                   <p className="text-slate-400 text-xs mt-1">Starting audio &amp; video</p>
                 </div>
               </div>
@@ -3355,10 +4062,12 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveSidebarTab(null)}
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
-                title="Close panel"
+                className="min-h-[34px] px-2.5 flex items-center justify-center space-x-1 text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-semibold cursor-pointer"
+                title={`Close ${activeSidebarTab}`}
+                aria-label={`Close ${activeSidebarTab}`}
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
+                <span>Close</span>
               </button>
             </div>
 
@@ -3408,15 +4117,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               {activeSidebarTab === 'participants' && (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                    <span>In Call ({1 + remoteParticipants.length})</span>
-                    <button
-                      type="button"
-                      onClick={() => setIsInviteModalOpen(true)}
-                      className="text-indigo-400 hover:text-indigo-300 font-bold flex items-center space-x-1 cursor-pointer capitalize"
-                    >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      <span>Invite</span>
-                    </button>
+                    <span>
+                      {isEventCall
+                        ? `In Event (${1 + remoteParticipants.length})`
+                        : `In Classroom (${1 + remoteParticipants.length})`}
+                    </span>
                   </div>
 
                   {/* Local User Tile */}
@@ -3463,9 +4168,6 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                           </div>
                         </div>
                         <div className="flex items-center space-x-1.5 text-slate-400 shrink-0">
-                          {p.isSpeaking && (
-                            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" title="Speaking" />
-                          )}
                           {p.isMuted ? (
                             <MicOff className="w-3.5 h-3.5 text-red-400" />
                           ) : (
@@ -3480,15 +4182,6 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                       </div>
                     );
                   })}
-
-                  <button
-                    type="button"
-                    onClick={() => setIsInviteModalOpen(true)}
-                    className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 shadow-sm cursor-pointer mt-2"
-                  >
-                    <UserPlus className="w-3.5 h-3.5" />
-                    <span>Invite People / Guest Speaker</span>
-                  </button>
                 </div>
               )}
 
@@ -3526,53 +4219,61 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       </div>
 
       {/* Bottom Thumb-Friendly Call Control Bar */}
-      <div className="bg-slate-900 border-t border-slate-800 px-2 sm:px-6 py-2.5 sm:py-3 flex flex-wrap items-center justify-center sm:justify-between gap-2 z-20 shrink-0">
-        <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-3">
+      <div className="bg-slate-900 border-t border-slate-800 px-2 sm:px-5 py-2 sm:py-2.5 flex items-center justify-center sm:justify-between gap-1.5 sm:gap-2 z-20 shrink-0">
+        <div className="flex flex-nowrap sm:flex-wrap items-center justify-center gap-1.5 sm:gap-2.5 overflow-x-auto no-scrollbar max-w-full">
           <button
             type="button"
             onClick={toggleMute}
-            className={`min-h-[42px] min-w-[42px] sm:min-h-[44px] sm:min-w-[44px] flex items-center justify-center rounded-full sm:rounded-xl border transition-all cursor-pointer ${isMuted ? 'bg-red-500/20 border-red-500 text-red-400' : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'}`}
+            className={`h-9 px-2.5 sm:h-10 sm:px-3 flex items-center justify-center gap-1.5 rounded-lg sm:rounded-xl border transition-all cursor-pointer shrink-0 ${isMuted ? 'bg-red-500/20 border-red-500 text-red-400' : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'}`}
             title={isMuted ? 'Unmute Mic' : 'Mute Mic'}
           >
-            {isMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+            {isMuted ? <MicOff className="w-4 h-4 sm:w-[18px] sm:h-[18px]" /> : <Mic className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />}
+            {!isMuted && (
+              <span className="flex items-end space-x-0.5 h-3.5" aria-hidden="true">
+                <span className={`w-0.5 rounded-full transition-all duration-150 ${localIsSpeaking ? 'h-3 bg-emerald-400' : 'h-1 bg-slate-500'}`} />
+                <span className={`w-0.5 rounded-full transition-all duration-150 ${localIsSpeaking ? 'h-3.5 bg-emerald-400' : 'h-1.5 bg-slate-500'}`} />
+                <span className={`w-0.5 rounded-full transition-all duration-150 ${localIsSpeaking ? 'h-2 bg-emerald-400' : 'h-1 bg-slate-500'}`} />
+              </span>
+            )}
           </button>
 
           <button
             type="button"
             onClick={toggleVideo}
-            className={`min-h-[42px] min-w-[42px] sm:min-h-[44px] sm:min-w-[44px] flex items-center justify-center rounded-full sm:rounded-xl border transition-all cursor-pointer ${isVideoOff ? 'bg-red-500/20 border-red-500 text-red-400' : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'}`}
+            className={`h-9 w-9 sm:h-10 sm:w-10 flex items-center justify-center rounded-lg sm:rounded-xl border transition-all cursor-pointer shrink-0 ${isVideoOff ? 'bg-red-500/20 border-red-500 text-red-400' : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'}`}
             title={isVideoOff ? 'Turn Video On' : 'Turn Video Off'}
           >
-            {isVideoOff ? <VideoOff className="w-5 h-5" /> : <Video className="w-5 h-5" />}
+            {isVideoOff ? <VideoOff className="w-4 h-4 sm:w-[18px] sm:h-[18px]" /> : <Video className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />}
           </button>
 
           <button
             type="button"
             onClick={toggleScreenShare}
-            className={`min-h-[42px] min-w-[42px] sm:min-h-[44px] sm:min-w-[44px] flex items-center justify-center rounded-full sm:rounded-xl border transition-all cursor-pointer ${isScreenSharing ? 'bg-indigo-600 border-indigo-500 text-white' : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'}`}
+            className={`h-9 w-9 sm:h-10 sm:w-10 flex items-center justify-center rounded-lg sm:rounded-xl border transition-all cursor-pointer shrink-0 ${isScreenSharing ? 'bg-indigo-600 border-indigo-500 text-white' : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'}`}
             title="Share Screen"
           >
-            <Monitor className="w-5 h-5" />
+            <Monitor className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
           </button>
 
           <button
             type="button"
             onClick={toggleRaiseHand}
-            className={`min-h-[42px] min-w-[42px] sm:min-h-[44px] sm:min-w-[44px] flex items-center justify-center rounded-full sm:rounded-xl border transition-all cursor-pointer ${handRaised ? 'bg-amber-500/20 border-amber-500 text-amber-400' : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'}`}
+            className={`h-9 w-9 sm:h-10 sm:w-10 flex items-center justify-center rounded-lg sm:rounded-xl border transition-all cursor-pointer shrink-0 ${handRaised ? 'bg-amber-500/20 border-amber-500 text-amber-400' : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'}`}
             title="Raise Hand"
           >
-            <Hand className="w-5 h-5" />
+            <Hand className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
           </button>
 
           {/* Leave Call Button (Exit Door Icon) — available to all participants */}
           <button
             type="button"
             onClick={handleLeave}
-            className="min-h-[42px] sm:min-h-[44px] px-3 sm:px-4 bg-slate-700 hover:bg-slate-600 text-white rounded-full sm:rounded-xl transition shadow-sm border border-slate-600 flex items-center space-x-1.5 font-bold text-xs cursor-pointer"
+            className="h-9 w-9 sm:w-auto sm:h-10 sm:px-3.5 bg-slate-700 hover:bg-slate-600 text-white rounded-lg sm:rounded-xl transition shadow-sm border border-slate-600 flex items-center justify-center sm:space-x-1.5 font-bold text-xs cursor-pointer shrink-0"
             title="Leave call (only you leave)"
+            aria-label="Leave call"
           >
             <LogOut className="w-4 h-4 shrink-0" />
-            <span>Leave</span>
+            <span className="hidden sm:inline">Leave</span>
           </button>
 
           {/* End Call for Everyone Button (Cancel Call Icon) — strictly restricted to event/classroom admin */}
@@ -3580,11 +4281,12 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             <button
               type="button"
               onClick={handleEndClassForEveryone}
-              className="min-h-[42px] sm:min-h-[44px] px-3 sm:px-4 bg-red-600 hover:bg-red-500 text-white rounded-full sm:rounded-xl transition shadow-md border border-red-500 flex items-center space-x-1.5 font-bold text-xs cursor-pointer"
+              className="h-9 w-9 sm:w-auto sm:h-10 sm:px-3.5 bg-red-600 hover:bg-red-500 text-white rounded-lg sm:rounded-xl transition shadow-md border border-red-500 flex items-center justify-center sm:space-x-1.5 font-bold text-xs cursor-pointer shrink-0"
               title="End call for everyone"
+              aria-label="End call for everyone"
             >
               <PhoneOff className="w-4 h-4 shrink-0" />
-              <span>End for All</span>
+              <span className="hidden sm:inline">End for All</span>
             </button>
           )}
         </div>
@@ -3637,18 +4339,21 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         </div>
       )}
 
-      {/* Global Invite Modal for Native WebRTC fallback */}
-      <InvitePeopleModal
-        isOpen={isInviteModalOpen}
-        onClose={() => setIsInviteModalOpen(false)}
-        attendeeJoinUrl={attendeeJoinUrl}
-        speakerJoinUrl={speakerJoinUrl}
-        copiedAttendeeUrl={copiedAttendeeUrl}
-        copiedSpeakerUrl={copiedSpeakerUrl}
-        onCopyAttendee={handleCopyAttendeeLink}
-        onCopySpeaker={handleCopySpeakerLink}
-        roomName={cleanRoomName}
-      />
+      {/* Host-Only Invite Modal for Native WebRTC fallback */}
+      {canInvite && (
+        <InvitePeopleModal
+          isOpen={isInviteModalOpen}
+          onClose={() => setIsInviteModalOpen(false)}
+          attendeeJoinUrl={attendeeJoinUrl}
+          speakerJoinUrl={speakerJoinUrl}
+          copiedAttendeeUrl={copiedAttendeeUrl}
+          copiedSpeakerUrl={copiedSpeakerUrl}
+          onCopyAttendee={handleCopyAttendeeLink}
+          onCopySpeaker={handleCopySpeakerLink}
+          sessionTitle={sessionDisplayTitle}
+          isEventCall={isEventCall}
+        />
+      )}
     </div>
   );
 };

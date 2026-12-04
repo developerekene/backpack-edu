@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { LiveKitCall } from "./LiveKitCall";
 import { normalizeLiveRoomName } from "../../lib/liveClass";
+import { markWebRtcRoomActive } from "../../lib/webrtcSignaling";
 import {
   X,
   CalendarDays,
@@ -24,6 +25,10 @@ import {
   Check,
   XCircle,
   ExternalLink,
+  Download,
+  ChevronDown,
+  ChevronUp,
+  Trash2,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../store/AuthContext";
@@ -132,6 +137,8 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     enrollmentRequests,
     orgJoinRequests,
     courses,
+    attendanceRecords,
+    deleteAttendanceRecord,
   } = useAppContext();
   const { myCourseIds, myCourseTypes, myCourses } = useMyCourses();
   const {
@@ -147,6 +154,7 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     rejectWaitingRoomUser,
     getWaitingRoomStatus,
     getWaitingParticipants,
+    startEventLiveSession,
     approveEvent,
     rejectEvent,
     deleteEvent,
@@ -161,6 +169,7 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   const isAuthenticated = Boolean(currentUser);
   const isSuperAdmin = isSuperAdminUser(currentUser);
   const isOrganizer = isEventOrganizer(event, currentUser, organizations);
+  const isHostUser = isOrganizer || isSuperAdmin;
   const eventApproved = isEventApproved(event);
   const approvalStatus = getEventApprovalStatus(event);
 
@@ -192,6 +201,145 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   const waitingParticipants = getWaitingParticipants(event.id);
   const roomSlug = normalizeLiveRoomName(event.roomName || `evt-${event.id}`);
   const [isLiveStageOpen, setIsLiveStageOpen] = useState(false);
+  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
+  const [serverRoomActive, setServerRoomActive] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!roomSlug) return;
+    let active = true;
+
+    fetch(`/api/webrtc/room-status?room=${encodeURIComponent(roomSlug)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setServerRoomActive(data.status === "active");
+      })
+      .catch(() => {});
+
+    let es: EventSource | null = null;
+    if (typeof EventSource !== "undefined") {
+      const qs = new URLSearchParams({
+        room: roomSlug,
+        userId: `evt_modal_${Math.random().toString(36).slice(2, 8)}`,
+        watcherOnly: "1",
+      });
+      es = new EventSource(`/api/webrtc/events?${qs.toString()}`);
+      es.onmessage = (msgEvt) => {
+        if (!active) return;
+        try {
+          const msg = JSON.parse(msgEvt.data);
+          if (msg.type === "init") {
+            setServerRoomActive(msg.roomStatus === "active");
+          } else if (msg.type === "room-status") {
+            setServerRoomActive(msg.status === "active");
+          } else if (msg.type === "room-ended") {
+            setServerRoomActive(false);
+          }
+        } catch {
+          /* ignore */
+        }
+      };
+    }
+
+    return () => {
+      active = false;
+      es?.close();
+    };
+  }, [roomSlug]);
+
+  const isLiveSessionActive = Boolean(event.liveSessionActive) || serverRoomActive;
+
+  const eventAttendanceSessions = React.useMemo(() => {
+    return attendanceRecords
+      .filter(
+        (r) =>
+          r.eventId === event.id ||
+          r.courseId === event.id ||
+          (roomSlug && r.roomName === roomSlug) ||
+          (roomSlug && r.location?.includes(roomSlug)),
+      )
+      .sort((a, b) => (b.startMs || 0) - (a.startMs || 0));
+  }, [attendanceRecords, event.id, roomSlug]);
+
+  const uniqueLiveAttendeesCount = React.useMemo(() => {
+    const ids = new Set<string>();
+    eventAttendanceSessions.forEach((sess) => {
+      (sess.entries || []).forEach((e) => {
+        if (e.userId) ids.add(e.userId);
+      });
+    });
+    return ids.size;
+  }, [eventAttendanceSessions]);
+
+  const handleExportEventAttendanceCsv = () => {
+    const escapeCsv = (val: unknown) => {
+      const s = String(val ?? "");
+      return `"${s.replace(/"/g, '""')}"`;
+    };
+    const headers = [
+      "Event Title",
+      "Session Date",
+      "Session Title",
+      "Session Status",
+      "Participant Name",
+      "Email",
+      "Role",
+      "Status",
+      "Check-In Time",
+      "Check-Out Time",
+      "Duration (mins)",
+    ];
+    const rows: string[] = [headers.map(escapeCsv).join(",")];
+    eventAttendanceSessions.forEach((sess) => {
+      const entries = sess.entries || [];
+      if (entries.length === 0) {
+        rows.push(
+          [
+            event.title,
+            sess.date,
+            sess.sessionTitle || event.title,
+            sess.sessionStatus || "ended",
+            "—",
+            "—",
+            "—",
+            "—",
+            sess.startTime || "—",
+            sess.endTime || "—",
+            0,
+          ]
+            .map(escapeCsv)
+            .join(","),
+        );
+      } else {
+        entries.forEach((entry) => {
+          rows.push(
+            [
+              event.title,
+              sess.date,
+              sess.sessionTitle || event.title,
+              sess.sessionStatus || "ended",
+              entry.userName,
+              entry.userEmail || "—",
+              entry.participantRoleLabel || entry.role,
+              entry.status,
+              entry.checkInTime || "—",
+              entry.checkOutTime || (entry.activeInClass ? "In Call" : "—"),
+              entry.durationMinutes || 0,
+            ]
+              .map(escapeCsv)
+              .join(","),
+          );
+        });
+      }
+    });
+    const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${roomSlug || event.id}_attendance.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   const audienceLabel = eventAudienceLabel(event);
   const enrolledCourse = resolveEnrolledCourse(event, myCourses);
@@ -200,7 +348,14 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     currentUser?.name || guestIdentity?.name || guestName.trim() || "Participant";
 
   /* ---- Actions ---- */
-  const handleEnterLiveRoom = () => {
+  const handleEnterLiveRoom = async () => {
+    if (!isHostUser && !isLiveSessionActive) {
+      return;
+    }
+    if (isHostUser) {
+      void startEventLiveSession(event.id);
+      await markWebRtcRoomActive(roomSlug).catch(() => {});
+    }
     onClose();
     const params = new URLSearchParams();
     params.set("eventId", event.id);
@@ -213,6 +368,9 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
 
   const handleJoinPrivateEvent = () => {
     if (!currentUser || !userCanJoin) return;
+    if (!isHostUser && !event.link && (mode === "online" || mode === "allevent") && !isLiveSessionActive) {
+      return;
+    }
 
     if (!isAttending(event.id, currentUser.id)) {
       markAttendance(event.id, {
@@ -226,12 +384,13 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     }
 
     if (!event.link && (mode === "online" || mode === "allevent")) {
-      handleEnterLiveRoom();
+      void handleEnterLiveRoom();
     }
   };
 
   const handleJoinWaitingRoom = async () => {
     if (eventType !== "go_live") return;
+    if (!isHostUser && !isLiveSessionActive) return;
 
     if (currentUser) {
       setIsBusy(true);
@@ -424,7 +583,11 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
             <DetailRow
               icon={Users}
               label="Attendance"
-              value={`${attendanceCount} admitted / attending`}
+              value={
+                isOrganizer && eventAttendanceSessions.length > 0
+                  ? `${attendanceCount} admitted · ${uniqueLiveAttendeesCount} attended live (${eventAttendanceSessions.length} session${eventAttendanceSessions.length === 1 ? "" : "s"})`
+                  : `${attendanceCount} admitted / attending`
+              }
             />
             <DetailRow
               icon={Building2}
@@ -443,8 +606,8 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
             <DetailRow
               icon={Link2}
               label="Session Link"
-              value={event.link || `Built-in Live Room (${roomSlug})`}
-              mono
+              value={event.link || "Built-in Live Event Room"}
+              mono={Boolean(event.link)}
             />
           </div>
 
@@ -460,7 +623,7 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
           </div>
 
           {/* ---------------- ORGANIZER WAITING ROOM MODERATION ---------------- */}
-          {isOrganizer && eventType === "go_live" && (
+          {isHostUser && (eventType === "go_live" || waitingParticipants.length > 0) && (
             <div className="rounded-2xl border border-[#0078d4]/25 bg-[#f0f7fd] dark:bg-[#132838] p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -506,7 +669,11 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                           {wp.name}
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {wp.role === "guest" ? "Guest Visitor" : wp.role || "Member"}
+                          {wp.isGuestSpeaker || (wp.role as string) === "guest_speaker"
+                            ? "Guest Speaker 🎙️"
+                            : wp.role === "guest"
+                            ? "Guest Visitor"
+                            : wp.role || "Member"}
                           {wp.email ? ` · ${wp.email}` : ""}
                         </p>
                       </div>
@@ -540,6 +707,180 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ---------------- HOST VIEW: LIVE SESSION ATTENDANCE ---------------- */}
+          {(isOrganizer || isSuperAdmin) && (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-800/60 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Users className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                    Host Live Session Attendance ({eventAttendanceSessions.length})
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Automatic check-in, check-out, and duration logs captured for every live session of this event.
+                  </p>
+                </div>
+
+                {eventAttendanceSessions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleExportEventAttendanceCsv}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#0078d4] dark:text-[#04a4ec]" />
+                    Export CSV
+                  </button>
+                )}
+              </div>
+
+              {eventAttendanceSessions.length === 0 ? (
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/60 p-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No live sessions recorded yet. When you or participants enter the Live Event Room, attendance is logged here automatically.
+                </div>
+              ) : (
+                <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                  {eventAttendanceSessions.map((sess, idx) => {
+                    const sessKey = sess.id || `${sess.date}_${sess.startMs || idx}`;
+                    const entries = sess.entries || [];
+                    const isExpanded =
+                      expandedSessionId !== null
+                        ? expandedSessionId === sessKey
+                        : idx === 0;
+                    const isLive = sess.sessionStatus === "live";
+
+                    return (
+                      <div
+                        key={sessKey}
+                        className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-900/60 overflow-hidden"
+                      >
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() =>
+                            setExpandedSessionId(isExpanded ? "" : sessKey)
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              setExpandedSessionId(isExpanded ? "" : sessKey);
+                            }
+                          }}
+                          className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-100/70 dark:hover:bg-slate-800/50 transition cursor-pointer"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-bold font-mono tabular-nums text-slate-800 dark:text-slate-100">
+                                {sess.date}
+                              </span>
+                              <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                {sess.startTime || "—"}
+                                {sess.endTime ? ` – ${sess.endTime}` : ""}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                                  isLive
+                                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25"
+                                    : "bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                                }`}
+                              >
+                                {isLive ? "Live Now" : "Ended"}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {entries.length} participant{entries.length === 1 ? "" : "s"} · Avg {sess.avgEngagementMinutes || 1}m
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {sess.id && (
+                              <button
+                                type="button"
+                                title="Delete session attendance log"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void deleteAttendanceRecord(sess.id!);
+                                }}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 transition cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {isExpanded ? (
+                              <ChevronUp className="w-4 h-4 text-slate-400" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4 text-slate-400" />
+                            )}
+                          </div>
+                        </div>
+
+                        {isExpanded && (
+                          <div className="border-t border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-900/90 overflow-x-auto">
+                            {entries.length === 0 ? (
+                              <p className="p-3 text-[11px] text-slate-500 dark:text-slate-400 text-center">
+                                No attendee entries recorded for this session.
+                              </p>
+                            ) : (
+                              <table className="w-full text-left text-[11px]">
+                                <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-500 dark:text-slate-400 uppercase tracking-wider text-[10px] border-b border-slate-100 dark:border-slate-800">
+                                  <tr>
+                                    <th className="py-2 px-3 font-bold">Participant</th>
+                                    <th className="py-2 px-3 font-bold">Role</th>
+                                    <th className="py-2 px-3 font-bold">Check-In</th>
+                                    <th className="py-2 px-3 font-bold">Check-Out</th>
+                                    <th className="py-2 px-3 font-bold text-right">Duration</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                  {entries.map((entry, eIdx) => (
+                                    <tr key={entry.id || `${entry.userId}_${eIdx}`}>
+                                      <td className="py-2 px-3">
+                                        <p className="font-semibold text-slate-900 dark:text-white">
+                                          {entry.userName}
+                                        </p>
+                                        {entry.userEmail && (
+                                          <p className="text-[10px] text-slate-400 truncate max-w-[160px]">
+                                            {entry.userEmail}
+                                          </p>
+                                        )}
+                                      </td>
+                                      <td className="py-2 px-3 text-slate-600 dark:text-slate-300">
+                                        {entry.participantRoleLabel ||
+                                          (entry.role === "instructor" ? "Host / Instructor" : "Attendee")}
+                                      </td>
+                                      <td className="py-2 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                                        {entry.checkInTime || "—"}
+                                      </td>
+                                      <td className="py-2 px-3 font-mono tabular-nums">
+                                        {entry.checkOutTime ? (
+                                          <span className="text-slate-600 dark:text-slate-300">
+                                            {entry.checkOutTime}
+                                          </span>
+                                        ) : entry.activeInClass ? (
+                                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                                            In Call
+                                          </span>
+                                        ) : (
+                                          <span className="text-slate-400">—</span>
+                                        )}
+                                      </td>
+                                      <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200">
+                                        {entry.durationMinutes || 1}m
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -682,7 +1023,7 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                   ? "Event Declined by Super Admin"
                   : "Waiting for Super Admin Approval"}
               </button>
-            ) : isOrganizer ? (
+            ) : isHostUser ? (
               <>
                 {event.link ? (
                   <a
@@ -701,14 +1042,23 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                     className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-sm font-semibold transition shadow-sm cursor-pointer"
                   >
                     <Video className="w-4 h-4" />
-                    Host Live Event Room
+                    {isLiveSessionActive ? "Enter Live Event Room" : "Start Live Event Room"}
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 )}
               </>
             ) : eventType === "go_live" ? (
-              /* ---- GO LIVE PARTICIPANT FLOW (No org restriction; Waiting Room) ---- */
-              waitingStatus === "admitted" || attending ? (
+              /* ---- GO LIVE PARTICIPANT FLOW (Host-started session + Waiting Room) ---- */
+              !event.link && !isLiveSessionActive ? (
+                <button
+                  type="button"
+                  disabled
+                  className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-sm font-semibold cursor-not-allowed"
+                >
+                  <Hourglass className="w-4 h-4" />
+                  Waiting for Host to Start Event
+                </button>
+              ) : waitingStatus === "admitted" || attending ? (
                 <>
                   {event.link ? (
                     <a
@@ -792,6 +1142,15 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                 <Lock className="w-4 h-4" />
                 Accepted Organization Members Only
               </button>
+            ) : !event.link && (mode === "online" || mode === "allevent") && !isLiveSessionActive ? (
+              <button
+                type="button"
+                disabled
+                className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-sm font-semibold cursor-not-allowed"
+              >
+                <Hourglass className="w-4 h-4" />
+                Waiting for Host to Start Event
+              </button>
             ) : attending ? (
               <>
                 {event.link ? (
@@ -850,8 +1209,8 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
           <LiveKitCall
             roomName={roomSlug}
             participantName={displayName}
-            userRole={isOrganizer ? "instructor" : currentUser?.role || "student"}
-            isHost={isOrganizer}
+            userRole={isHostUser ? "instructor" : currentUser?.role || "student"}
+            isHost={isHostUser}
             courseId={event.courseId}
             eventId={event.id}
             eventTitle={event.title}

@@ -56,7 +56,8 @@ export interface EventAttendeeInput {
   id: string;
   name: string;
   email?: string;
-  role?: Role | "guest";
+  role?: Role | "guest" | "guest_speaker";
+  isGuestSpeaker?: boolean;
   status?: "going" | "maybe" | "not_going";
   /** Course the attendee is enrolled in (the one that grants access). */
   courseId?: string;
@@ -104,7 +105,9 @@ interface EventContextType {
   getAttendees: (eventId: string) => EventAttendee[];
   getAttendanceCount: (eventId: string) => number;
 
-  /** Go Live Waiting Room controls. */
+  /** Go Live & Per-Session Waiting Room controls. */
+  startEventLiveSession: (eventId: string) => Promise<string>;
+  endEventLiveSession: (eventId: string) => Promise<void>;
   requestJoinEvent: (
     eventId: string,
     participant: EventAttendeeInput,
@@ -119,6 +122,16 @@ interface EventContextType {
   ) => "waiting" | "admitted" | "rejected" | null;
   getWaitingParticipants: (eventId: string) => EventWaitingParticipant[];
 }
+
+const isGuestSpeakerParticipant = (entry?: {
+  role?: string;
+  isGuestSpeaker?: boolean;
+}): boolean =>
+  Boolean(
+    entry?.isGuestSpeaker ||
+      entry?.role === "guest_speaker" ||
+      entry?.role === "speaker",
+  );
 
 const STORAGE_KEY = "bp_cache_events";
 
@@ -572,24 +585,96 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
     [mutateEventInBackend],
   );
 
-  /* ---------------- Go Live Waiting Room ---------------- */
+  /* ---------------- Go Live Session & Waiting Room ---------------- */
+
+  const startEventLiveSession = useCallback(
+    async (eventId: string): Promise<string> => {
+      const now = new Date().toISOString();
+      const generatedSessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      let resolvedSessionId = generatedSessionId;
+
+      await mutateEventInBackend(eventId, (evt) => {
+        if (evt.liveSessionActive && evt.liveSessionId) {
+          resolvedSessionId = evt.liveSessionId;
+          return {
+            ...evt,
+            liveSessionActive: true,
+            liveEndedAt: undefined,
+            updatedAt: now,
+          };
+        }
+
+        // Starting or restarting a live session resets temporary guest speaker admissions so they enter the waiting room again
+        resolvedSessionId = generatedSessionId;
+        const filteredWaiting = (evt.waitingRoom ?? []).filter(
+          (w) => !isGuestSpeakerParticipant(w),
+        );
+        const filteredAttendees = (evt.attendees ?? []).filter(
+          (a) => !isGuestSpeakerParticipant(a),
+        );
+
+        return {
+          ...evt,
+          liveSessionActive: true,
+          liveSessionId: resolvedSessionId,
+          liveStartedAt: now,
+          liveEndedAt: undefined,
+          waitingRoom: filteredWaiting,
+          attendees: filteredAttendees,
+          updatedAt: now,
+        };
+      });
+
+      return resolvedSessionId;
+    },
+    [mutateEventInBackend],
+  );
+
+  const endEventLiveSession = useCallback(
+    async (eventId: string): Promise<void> => {
+      const now = new Date().toISOString();
+      await mutateEventInBackend(eventId, (evt) => ({
+        ...evt,
+        liveSessionActive: false,
+        liveEndedAt: now,
+        waitingRoom: (evt.waitingRoom ?? []).filter(
+          (w) => !isGuestSpeakerParticipant(w),
+        ),
+        attendees: (evt.attendees ?? []).filter(
+          (a) => !isGuestSpeakerParticipant(a),
+        ),
+        updatedAt: now,
+      }));
+    },
+    [mutateEventInBackend],
+  );
 
   const requestJoinEvent = useCallback(
     async (eventId: string, participant: EventAttendeeInput) => {
+      const isSpeaker = isGuestSpeakerParticipant(participant);
       await mutateEventInBackend(eventId, (evt) => {
         const existingQueue = [...(evt.waitingRoom ?? [])];
         const idx = existingQueue.findIndex(
           (w) => w.userId === participant.id,
         );
-        // Preserve already-admitted status if they already got accepted
+        // Preserve already-admitted status, except guest speakers require re-admission on every live session
         if (idx >= 0 && existingQueue[idx].status === "admitted") {
-          return evt;
+          const prevEntry = existingQueue[idx];
+          const speakerStillValid =
+            evt.liveSessionActive &&
+            Boolean(evt.liveSessionId) &&
+            prevEntry.sessionId === evt.liveSessionId;
+          if (!isSpeaker || speakerStillValid) {
+            return evt;
+          }
         }
         const entry: EventWaitingParticipant = {
           userId: participant.id,
           name: participant.name,
           email: participant.email,
-          role: participant.role,
+          role: isSpeaker ? "guest_speaker" : participant.role,
+          isGuestSpeaker: isSpeaker,
+          sessionId: evt.liveSessionId,
           requestedAt: new Date().toISOString(),
           status: "waiting",
         };
@@ -629,24 +714,34 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         const target = (evt.waitingRoom ?? []).find(
           (w) => w.userId === userId,
         );
+        const sessionId = evt.liveSessionId || target?.sessionId;
+        const targetIsSpeaker = isGuestSpeakerParticipant(target);
         const updatedQueue: EventWaitingParticipant[] = (
           evt.waitingRoom ?? []
         ).map((w) =>
           w.userId === userId
-            ? { ...w, status: "admitted", admittedAt: now }
+            ? { ...w, status: "admitted", admittedAt: now, sessionId }
             : w,
         );
 
         const attendees = [...(evt.attendees ?? [])];
-        if (target && !attendees.some((a) => a.userId === userId)) {
-          attendees.push({
+        if (target) {
+          const existingIdx = attendees.findIndex((a) => a.userId === userId);
+          const attendeeRecord: EventAttendee = {
             userId: target.userId,
             name: target.name,
             email: target.email,
-            role: target.role,
+            role: targetIsSpeaker ? "guest_speaker" : target.role,
+            isGuestSpeaker: targetIsSpeaker,
+            sessionId,
             status: "going",
             joinedAt: now,
-          });
+          };
+          if (existingIdx >= 0) {
+            attendees[existingIdx] = attendeeRecord;
+          } else {
+            attendees.push(attendeeRecord);
+          }
         }
 
         return {
@@ -664,6 +759,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
     async (eventId: string) => {
       const now = new Date().toISOString();
       await mutateEventInBackend(eventId, (evt) => {
+        const sessionId = evt.liveSessionId;
         const waitingUsers = (evt.waitingRoom ?? []).filter(
           (w) => w.status === "waiting",
         );
@@ -671,18 +767,22 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
           evt.waitingRoom ?? []
         ).map((w) =>
           w.status === "waiting"
-            ? { ...w, status: "admitted", admittedAt: now }
+            ? { ...w, status: "admitted", admittedAt: now, sessionId }
             : w,
         );
 
         const attendees = [...(evt.attendees ?? [])];
         waitingUsers.forEach((wu) => {
+          const targetIsSpeaker = isGuestSpeakerParticipant(wu);
           const existingIdx = attendees.findIndex(
             (a) => a.userId === wu.userId,
           );
           if (existingIdx >= 0) {
             attendees[existingIdx] = {
               ...attendees[existingIdx],
+              role: targetIsSpeaker ? "guest_speaker" : wu.role,
+              isGuestSpeaker: targetIsSpeaker,
+              sessionId,
               status: "going",
             };
           } else {
@@ -690,7 +790,9 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
               userId: wu.userId,
               name: wu.name,
               email: wu.email,
-              role: wu.role,
+              role: targetIsSpeaker ? "guest_speaker" : wu.role,
+              isGuestSpeaker: targetIsSpeaker,
+              sessionId,
               status: "going",
               joinedAt: now,
             });
@@ -727,7 +829,12 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       if (!userId) return null;
       const evt = events.find((e) => e.id === eventId);
       const entry = (evt?.waitingRoom ?? []).find((w) => w.userId === userId);
-      return entry?.status ?? null;
+      if (!entry) return null;
+      if (isGuestSpeakerParticipant(entry)) {
+        if (!evt?.liveSessionActive) return null;
+        if (evt.liveSessionId && entry.sessionId !== evt.liveSessionId) return null;
+      }
+      return entry.status ?? null;
     },
     [events],
   );
@@ -747,10 +854,20 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
   );
 
   const isAttending = useCallback(
-    (eventId: string, userId: string) =>
-      (events.find((evt) => evt.id === eventId)?.attendees ?? []).some(
-        (a) => a.userId === userId && a.status === "going",
-      ),
+    (eventId: string, userId: string) => {
+      const evt = events.find((e) => e.id === eventId);
+      if (!evt) return false;
+      return (evt.attendees ?? []).some((a) => {
+        if (a.userId !== userId || a.status !== "going") return false;
+        if (isGuestSpeakerParticipant(a)) {
+          return (
+            Boolean(evt.liveSessionActive) &&
+            (!evt.liveSessionId || a.sessionId === evt.liveSessionId)
+          );
+        }
+        return true;
+      });
+    },
     [events],
   );
 
@@ -779,6 +896,8 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       isAttending,
       getAttendees,
       getAttendanceCount,
+      startEventLiveSession,
+      endEventLiveSession,
       requestJoinEvent,
       leaveWaitingRoom,
       acceptWaitingRoomUser,
@@ -803,6 +922,8 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       isAttending,
       getAttendees,
       getAttendanceCount,
+      startEventLiveSession,
+      endEventLiveSession,
       requestJoinEvent,
       leaveWaitingRoom,
       acceptWaitingRoomUser,
