@@ -18,6 +18,7 @@ import { AppProvider } from "../../store/AppContext";
 import { AuthProvider, useAuth } from "../../store/AuthContext";
 import { ThemeProvider } from "../../store/ThemeContext";
 import { EventProvider } from "../../store/EventContext";
+import { BlogProvider } from "../../store/BlogContext";
 import { AccessibilityProvider } from "../../store/AccessibilityContext";
 import { ColorFilterOverlay } from "./accessibility/ColorFilterOverlay";
 import { ReadingFocusRuler } from "./accessibility/ReadingFocusRuler";
@@ -25,6 +26,8 @@ import { TTSFloatingController } from "./accessibility/TTSFloatingController";
 import { UniversalAccessibilityModal } from "./accessibility/UniversalAccessibilityModal";
 import AboutUs from "../pages/AboutUs";
 import Policy from "../pages/Policy";
+import Blog from "../pages/Blog";
+import BlogEditorPage from "../pages/BlogEditorPage";
 import { LiveRoomPage } from "../pages/LiveRoomPage";
 import { ShortLiveRedirectPage } from "../pages/ShortLiveRedirectPage";
 import { IncomingLiveClassCallModal } from "./IncomingLiveClassCallModal";
@@ -187,6 +190,24 @@ const AppShell: React.FC = () => {
             }
           />
           <Route path="/events" element={<PageWrapper><Events /></PageWrapper>} />
+          <Route path="/blog" element={<PageWrapper><Blog /></PageWrapper>} />
+          <Route
+            path="/blog/create"
+            element={
+              <ProtectedRoute>
+                <PageWrapper><BlogEditorPage /></PageWrapper>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/blog/edit/:postId"
+            element={
+              <ProtectedRoute>
+                <PageWrapper><BlogEditorPage /></PageWrapper>
+              </ProtectedRoute>
+            }
+          />
+          <Route path="/blog/:postId" element={<PageWrapper><Blog /></PageWrapper>} />
         </Routes>
       </main>
     </div>
@@ -199,16 +220,18 @@ const Index: React.FC = () => {
       <AuthProvider>
         <AppProvider>
           <EventProvider>
-            <AccessibilityProvider>
-              <BrowserRouter>
-                <ScrollToTop />
-                <GlobalLoader />
-                <ColorFilterOverlay />
-                <ReadingFocusRuler />
-                <TTSFloatingController />
-                <AppShell />
-              </BrowserRouter>
-            </AccessibilityProvider>
+            <BlogProvider>
+              <AccessibilityProvider>
+                <BrowserRouter>
+                  <ScrollToTop />
+                  <GlobalLoader />
+                  <ColorFilterOverlay />
+                  <ReadingFocusRuler />
+                  <TTSFloatingController />
+                  <AppShell />
+                </BrowserRouter>
+              </AccessibilityProvider>
+            </BlogProvider>
           </EventProvider>
         </AppProvider>
       </AuthProvider>

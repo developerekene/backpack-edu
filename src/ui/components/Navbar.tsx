@@ -271,6 +271,10 @@ export const Navbar = () => {
               Events
             </Link>
 
+            <Link to="/blog" className={getLinkStyle("/blog")}>
+              Blog
+            </Link>
+
             {/* User-Specific: Add Course button */}
             {currentUser &&
               (currentUser.role === "organization" ||
@@ -622,6 +626,10 @@ export const Navbar = () => {
         <div className="md:hidden mt-3 pt-3 border-t border-[#d6e9f8] dark:border-[#1e3a52] space-y-1.5 animate-in slide-in-from-top-2 max-h-[82vh] overflow-y-auto pb-6 px-1">
           <Link to="/" onClick={closeMenu} className={getMobileLinkStyle("/")}>
             Home
+          </Link>
+
+          <Link to="/blog" onClick={closeMenu} className={getMobileLinkStyle("/blog")}>
+            Blog
           </Link>
 
           {currentUser && (
