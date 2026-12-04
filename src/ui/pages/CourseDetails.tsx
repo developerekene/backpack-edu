@@ -432,21 +432,25 @@ const CourseDetails = () => {
   );
 
   // Watch the live room status when a live call is active on this course (zero Firestore):
-  // The moment the host ends the call or the last person leaves, drop the call session.
+  // Drops the call indicator only when the host explicitly ends the session.
   useEffect(() => {
     if (!liveCallRoomToWatch || !courseId || isStartingCall) return;
     return watchWebRtcRoomEnd(
       liveCallRoomToWatch,
       () => {
         handleEndCallRef.current().catch(() => {});
-      },
-      { notifyOnEmpty: true }
+      }
     );
   }, [liveCallRoomToWatch, courseId, isStartingCall]);
 
   const handleStartCall = async (targetEventId?: string) => {
     const validEventId = typeof targetEventId === "string" ? targetEventId : undefined;
     if (!courseId || !course || isStartingCall) return;
+    if (isCallActiveInApp) {
+      const el = document.getElementById("live-class-viewport");
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
     setIsStartingCall(true);
 
     // Clear ended flag for this course when starting a new call
@@ -501,7 +505,7 @@ const CourseDetails = () => {
       }
 
       const cleanRoom = normalizeLiveRoomName(roomName, courseId);
-      markWebRtcRoomActive(cleanRoom).catch(() => {});
+      markWebRtcRoomActive(cleanRoom, { courseId }).catch(() => {});
 
       // Synchronously lock the active call room name and open in-app call viewport on first click!
       setActiveCallRoomName(roomName);
@@ -1129,8 +1133,15 @@ const CourseDetails = () => {
             course={course}
             request={myEnrollment}
             onClose={() => setShowPaymentModal(false)}
-            onPaymentSuccess={async () => {
-              await updateEnrollmentRequest(myEnrollment.id, undefined, "paid");
+            onPaymentSuccess={async (paymentDetails) => {
+              await updateEnrollmentRequest(myEnrollment.id, undefined, "paid", undefined, {
+                feeWaived: false,
+                paidViaBackpack: true,
+                paidAmount: paymentDetails?.paidAmount,
+                paymentMethod: paymentDetails?.paymentMethod || myEnrollment.paymentMethod,
+                paymentReference: paymentDetails?.paymentReference,
+                paidAt: new Date().toISOString(),
+              });
               setShowPaymentModal(false);
             }}
           />
@@ -2258,8 +2269,15 @@ const CourseDetails = () => {
           course={course}
           request={myEnrollment}
           onClose={() => setShowPaymentModal(false)}
-          onPaymentSuccess={async () => {
-            await updateEnrollmentRequest(myEnrollment.id, undefined, "paid");
+          onPaymentSuccess={async (paymentDetails) => {
+            await updateEnrollmentRequest(myEnrollment.id, undefined, "paid", undefined, {
+              feeWaived: false,
+              paidViaBackpack: true,
+              paidAmount: paymentDetails?.paidAmount,
+              paymentMethod: paymentDetails?.paymentMethod || myEnrollment.paymentMethod,
+              paymentReference: paymentDetails?.paymentReference,
+              paidAt: new Date().toISOString(),
+            });
             setShowPaymentModal(false);
           }}
         />

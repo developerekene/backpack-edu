@@ -62,6 +62,7 @@ export const SuperAdmin: React.FC = () => {
     markNotificationRead,
     suspendUser,
     reactivateUser,
+    verifyOrganizationKyc,
     deleteUserAccount,
     replyToSuspensionQuery,
     sendDirectNotification,
@@ -1235,6 +1236,45 @@ export const SuperAdmin: React.FC = () => {
 
                             {!isSuper && !isSelf && (
                               <>
+                                {(u.role === "organization" ||
+                                  Boolean(u.registrationId) ||
+                                  Boolean(u.kycDocumentUrl)) && (
+                                  <button
+                                    onClick={async () => {
+                                      const nextVerified = !u.kycVerified;
+                                      setBusyActionId(u.id);
+                                      try {
+                                        await verifyOrganizationKyc(u.id, nextVerified);
+                                        showFeedback(
+                                          nextVerified
+                                            ? `${u.name} has been verified by Super Admin.`
+                                            : `${u.name} verification has been revoked.`,
+                                        );
+                                      } catch (err: any) {
+                                        showError(
+                                          err?.message ||
+                                            "Failed to update verification status.",
+                                        );
+                                      } finally {
+                                        setBusyActionId(null);
+                                      }
+                                    }}
+                                    disabled={busyActionId === u.id}
+                                    title={
+                                      u.kycVerified
+                                        ? "Revoke Organization Verification"
+                                        : "Verify Organization KYC"
+                                    }
+                                    className={`p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-50 ${
+                                      u.kycVerified
+                                        ? "text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                                        : "text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-950/40"
+                                    }`}
+                                  >
+                                    <ShieldCheck className="w-4 h-4" />
+                                  </button>
+                                )}
+
                                 {u.isSuspended ? (
                                   <button
                                     onClick={() => handleConfirmReactivate(u)}
@@ -2026,21 +2066,59 @@ export const SuperAdmin: React.FC = () => {
                         : "N/A"}
                     </span>
                   </div>
-                  <div className="bg-slate-50 dark:bg-slate-900/40 p-3 rounded-xl border border-slate-200/80 dark:border-slate-700/80">
-                    <span className="text-slate-400 block mb-0.5">
-                      KYC Status
-                    </span>
-                    <span
-                      className={`font-semibold ${
-                        selectedUser.kycVerified
-                          ? "text-emerald-600"
-                          : "text-amber-600"
-                      }`}
-                    >
-                      {selectedUser.kycVerified
-                        ? "Verified"
-                        : "Unverified / Pending"}
-                    </span>
+                  <div className="bg-slate-50 dark:bg-slate-900/40 p-3 rounded-xl border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2">
+                    <div>
+                      <span className="text-slate-400 block mb-0.5">
+                        KYC Status
+                      </span>
+                      <span
+                        className={`font-semibold ${
+                          selectedUser.kycVerified
+                            ? "text-emerald-600"
+                            : "text-amber-600"
+                        }`}
+                      >
+                        {selectedUser.kycVerified
+                          ? "Verified"
+                          : "Unverified / Pending"}
+                      </span>
+                    </div>
+                    {(selectedUser.role === "organization" ||
+                      Boolean(selectedUser.registrationId) ||
+                      Boolean(selectedUser.kycDocumentUrl)) && (
+                      <button
+                        type="button"
+                        disabled={busyActionId === selectedUser.id}
+                        onClick={async () => {
+                          const nextVerified = !selectedUser.kycVerified;
+                          setBusyActionId(selectedUser.id);
+                          try {
+                            await verifyOrganizationKyc(selectedUser.id, nextVerified);
+                            setSelectedUser((prev) =>
+                              prev ? { ...prev, kycVerified: nextVerified } : null,
+                            );
+                            showFeedback(
+                              nextVerified
+                                ? `${selectedUser.name} verified by Super Admin.`
+                                : `${selectedUser.name} verification revoked.`,
+                            );
+                          } catch (err: any) {
+                            showError(
+                              err?.message || "Failed to update KYC verification.",
+                            );
+                          } finally {
+                            setBusyActionId(null);
+                          }
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50 shrink-0 ${
+                          selectedUser.kycVerified
+                            ? "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100"
+                            : "bg-emerald-600 hover:bg-emerald-500 text-white"
+                        }`}
+                      >
+                        {selectedUser.kycVerified ? "Revoke" : "Verify Org"}
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

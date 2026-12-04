@@ -27,9 +27,32 @@ export interface WebRtcSignal {
     | 'video-state'
     | 'hand-state'
     | 'chat'
+    | 'caption'
+    | 'host-media-control'
     | 'room-ended';
   data?: unknown;
   createdAt: number;
+}
+
+export interface PersistedRoomChatMessage {
+  id: string;
+  sender: string;
+  senderId?: string;
+  role?: string;
+  text: string;
+  time: string;
+  createdAt: number;
+  isSystem?: boolean;
+}
+
+export interface PersistedRoomTranscriptEntry {
+  id: string;
+  speaker: string;
+  role: string;
+  text: string;
+  timestamp: string;
+  createdAt?: number;
+  isFinal: boolean;
 }
 
 /**
@@ -75,9 +98,82 @@ const openRoomBroadcastChannel = (cleanRoom: string): BroadcastChannel | null =>
 /**
  * Marks a live room active on the signaling server without touching Firestore.
  */
-export async function markWebRtcRoomActive(roomName: string): Promise<void> {
+export async function markWebRtcRoomActive(
+  roomName: string,
+  options?: { courseId?: string; eventId?: string }
+): Promise<void> {
   const cleanRoom = normalizeLiveRoomName(roomName);
-  await postJson('/api/webrtc/start-room', { room: cleanRoom });
+  await postJson('/api/webrtc/start-room', {
+    room: cleanRoom,
+    courseId: options?.courseId,
+    eventId: options?.eventId,
+  });
+}
+
+export async function fetchPersistentRoomChat(roomName: string): Promise<PersistedRoomChatMessage[]> {
+  const cleanRoom = normalizeLiveRoomName(roomName);
+  try {
+    const res = await fetch(`/api/webrtc/chat?room=${encodeURIComponent(cleanRoom)}`);
+    if (res.ok) {
+      const json = await res.json();
+      if (Array.isArray(json?.messages)) {
+        return json.messages as PersistedRoomChatMessage[];
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return [];
+}
+
+export async function postPersistentRoomChat(
+  roomName: string,
+  message: PersistedRoomChatMessage
+): Promise<void> {
+  const cleanRoom = normalizeLiveRoomName(roomName);
+  await postJson('/api/webrtc/chat', {
+    room: cleanRoom,
+    id: message.id,
+    sender: message.sender,
+    senderId: message.senderId,
+    role: message.role,
+    text: message.text,
+    time: message.time,
+    createdAt: message.createdAt,
+  });
+}
+
+export async function fetchPersistentRoomTranscript(roomName: string): Promise<PersistedRoomTranscriptEntry[]> {
+  const cleanRoom = normalizeLiveRoomName(roomName);
+  try {
+    const res = await fetch(`/api/webrtc/transcript?room=${encodeURIComponent(cleanRoom)}`);
+    if (res.ok) {
+      const json = await res.json();
+      if (Array.isArray(json?.entries)) {
+        return json.entries as PersistedRoomTranscriptEntry[];
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return [];
+}
+
+export async function postPersistentRoomTranscript(
+  roomName: string,
+  entry: PersistedRoomTranscriptEntry
+): Promise<void> {
+  const cleanRoom = normalizeLiveRoomName(roomName);
+  await postJson('/api/webrtc/transcript', {
+    room: cleanRoom,
+    id: entry.id,
+    speaker: entry.speaker,
+    role: entry.role,
+    text: entry.text,
+    timestamp: entry.timestamp,
+    createdAt: entry.createdAt ?? Date.now(),
+    isFinal: entry.isFinal !== false,
+  });
 }
 
 /**
@@ -178,7 +274,7 @@ export function watchWebRtcRoomEnd(
 export function joinWebRtcRoom(
   roomName: string,
   participant: WebRtcParticipant,
-  onPeersUpdate: (peers: WebRtcParticipant[]) => void,
+  onPeersUpdate: (peers: WebRtcParticipant[], totalPeerCount?: number) => void,
   onSignal: (signal: WebRtcSignal) => void,
   onRoomEnded?: () => void,
   options?: { isHost?: boolean }
@@ -238,10 +334,20 @@ export function joinWebRtcRoom(
             return;
           }
           if (Array.isArray(msg.peers)) {
-            onPeersUpdate(msg.peers);
+            const others = (msg.peers as WebRtcParticipant[]).filter((p) => p.id !== participant.id);
+            const remoteTotal =
+              typeof msg.totalPeerCount === 'number'
+                ? Math.max(others.length, msg.totalPeerCount - 1)
+                : others.length;
+            onPeersUpdate(others, remoteTotal);
           }
         } else if (msg.type === 'peers' && Array.isArray(msg.peers)) {
-          onPeersUpdate(msg.peers);
+          const others = (msg.peers as WebRtcParticipant[]).filter((p) => p.id !== participant.id);
+          const remoteTotal =
+            typeof msg.totalPeerCount === 'number'
+              ? Math.max(others.length, msg.totalPeerCount - 1)
+              : others.length;
+          onPeersUpdate(others, remoteTotal);
         } else if (msg.type === 'room-status') {
           if (msg.status === 'active') {
             hasObservedActive = true;

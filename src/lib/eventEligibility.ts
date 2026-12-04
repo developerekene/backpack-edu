@@ -169,16 +169,42 @@ export const isAcceptedOrgMemberForEvent = (
   );
   if (hasApprovedJoinReq) return true;
 
-  // Approved student course enrollment for a course in this organization
+  // Approved student course enrollment for a course in this organization or taught by this host instructor
   const hasApprovedCourseEnrollment = enrollmentRequests.some((req) => {
     if (req.userId !== currentUser.id || req.status !== "approved") return false;
     if (matchesOrgIdentifier(req.orgId, hostOrgId, organizations)) return true;
     const course = courses.find((c) => c.id === req.courseId);
     return Boolean(
-      course && matchesOrgIdentifier(course.orgId, hostOrgId, organizations),
+      course &&
+        (matchesOrgIdentifier(course.orgId, hostOrgId, organizations) ||
+          course.instructorId === hostOrgId ||
+          course.createdBy === hostOrgId ||
+          (Array.isArray(course.instructors) &&
+            course.instructors.includes(hostOrgId))),
     );
   });
   if (hasApprovedCourseEnrollment) return true;
+
+  // Organization member or student with progress on any course taught by this instructor
+  const hasEnrolledProgress = courses.some((course) => {
+    const belongsToHost =
+      matchesOrgIdentifier(course.orgId, hostOrgId, organizations) ||
+      course.instructorId === hostOrgId ||
+      course.createdBy === hostOrgId ||
+      (Array.isArray(course.instructors) &&
+        course.instructors.includes(hostOrgId));
+    if (!belongsToHost) return false;
+    if (event.courseId && course.id === event.courseId) {
+      return enrollmentRequests.some(
+        (r) =>
+          r.userId === currentUser.id &&
+          r.courseId === course.id &&
+          r.status === "approved",
+      );
+    }
+    return false;
+  });
+  if (hasEnrolledProgress) return true;
 
   // Instructor assigned to any course belonging to this organization
   const teachesOrgCourse = courses.some((course) => {

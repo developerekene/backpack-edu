@@ -215,9 +215,12 @@ export const CourseSchedule = ({
                                                                             /* ignore */
                                                                         }
                                                                     }
-                                                                    markWebRtcRoomActive(room).catch(() => {});
-                                                                    setActiveLiveKitRoom(room);
-                                                                    if (onStartLiveCall) onStartLiveCall(room);
+                                                                    markWebRtcRoomActive(room, { courseId }).catch(() => {});
+                                                                    if (onStartLiveCall) {
+                                                                        onStartLiveCall(room);
+                                                                    } else {
+                                                                        setActiveLiveKitRoom(room);
+                                                                    }
                                                                     const meetingUrl = evt.meetingUrl || getLiveKitDirectUrl(room);
                                                                     updateScheduleEvent(evt.id, { isActive: true, endedAt: undefined, updatedAt: Date.now(), meetingUrl }).catch(() => {});
                                                                     createLiveKitMeetingUrl({
@@ -241,8 +244,11 @@ export const CourseSchedule = ({
                                                             <button 
                                                                 onClick={() => {
                                                                     const room = getEventRoomName(evt);
-                                                                    setActiveLiveKitRoom(room);
-                                                                    if (onJoinLiveCall) onJoinLiveCall(room);
+                                                                    if (onJoinLiveCall) {
+                                                                        onJoinLiveCall(room);
+                                                                    } else {
+                                                                        setActiveLiveKitRoom(room);
+                                                                    }
                                                                 }} 
                                                                 className={`inline-flex items-center px-4 py-2 rounded-lg text-sm font-bold transition shadow-sm ${
                                                                     activeLiveKitRoom === getEventRoomName(evt)
@@ -286,7 +292,7 @@ export const CourseSchedule = ({
                                                     )}
                                                 </div>
                                                 
-                                                {activeLiveKitRoom === getEventRoomName(evt) && (
+                                                {!onStartLiveCall && !onJoinLiveCall && activeLiveKitRoom === getEventRoomName(evt) && (
                                                     <div className="mt-4">
                                                         <LiveKitCall 
                                                             roomName={getEventRoomName(evt)}

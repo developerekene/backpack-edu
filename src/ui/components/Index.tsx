@@ -31,6 +31,7 @@ import BlogEditorPage from "../pages/BlogEditorPage";
 import { LiveRoomPage } from "../pages/LiveRoomPage";
 import { ShortLiveRedirectPage } from "../pages/ShortLiveRedirectPage";
 import { IncomingLiveClassCallModal } from "./IncomingLiveClassCallModal";
+import { EventReminderWatcher } from "./EventReminderWatcher";
 import { GlobalLoader } from "./GlobalLoader";
 import SuperAdmin from "../pages/SuperAdmin";
 import ScrollToTop from "./ScrollToTop";
@@ -78,6 +79,7 @@ const AppShell: React.FC = () => {
     <div className="min-h-screen bg-[#f8fafd] dark:bg-[#0a1824] text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200">
       <Navbar />
       <IncomingLiveClassCallModal />
+      <EventReminderWatcher />
       <UniversalAccessibilityModal />
       <main className="flex-1 w-full flex flex-col">
         <Routes>

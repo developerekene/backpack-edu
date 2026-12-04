@@ -16,10 +16,8 @@ export const KnowledgeCityModal: React.FC<KnowledgeCityModalProps> = ({
 
   if (!isOpen) return null;
 
-  const KNOWLEDGE_CITY_PLAYSTORE_URL = "https://play.google.com/store/apps/details?id=com.devekene.KnowledgeCity";
-
   const handleRedirect = () => {
-    window.open(KNOWLEDGE_CITY_PLAYSTORE_URL, '_blank', 'noopener,noreferrer');
+    // External Knowledge City redirect buttons are disabled.
   };
 
   return (
@@ -120,8 +118,11 @@ export const KnowledgeCityModal: React.FC<KnowledgeCityModalProps> = ({
 
               <div className="pt-2 flex flex-col sm:flex-row gap-3">
                 <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
                   onClick={handleRedirect}
-                  className="flex-1 py-3 px-6 bg-gradient-to-r from-indigo-600 via-blue-600 to-indigo-700 hover:from-indigo-500 hover:to-blue-500 text-white rounded-xl text-sm font-bold transition flex items-center justify-center space-x-2 shadow-lg shadow-indigo-600/25"
+                  className="flex-1 py-3 px-6 bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-xl text-sm font-bold flex items-center justify-center space-x-2 opacity-65 cursor-not-allowed"
                 >
                   <span>Get Knowledge City on Google Play</span>
                   <ExternalLink className="w-4 h-4" />
@@ -175,8 +176,11 @@ export const KnowledgeCityModal: React.FC<KnowledgeCityModalProps> = ({
 
               <div className="pt-2 flex flex-col sm:flex-row gap-3">
                 <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
                   onClick={handleRedirect}
-                  className="flex-1 py-3 px-6 bg-gradient-to-r from-indigo-600 via-blue-600 to-indigo-700 hover:from-indigo-500 hover:to-blue-500 text-white rounded-xl text-sm font-bold transition flex items-center justify-center space-x-2 shadow-lg shadow-indigo-600/25"
+                  className="flex-1 py-3 px-6 bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-xl text-sm font-bold flex items-center justify-center space-x-2 opacity-65 cursor-not-allowed"
                 >
                   <span>Open Knowledge City on Google Play</span>
                   <ExternalLink className="w-4 h-4" />

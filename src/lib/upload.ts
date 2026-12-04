@@ -2,9 +2,6 @@
 // import { storage } from "./firebase";
 
 export const uploadFile = async (file: File): Promise<string> => {
-  console.log("Mock upload to local storage for testing:", file.name);
-
- 
   if (file.type.startsWith('video/')) {
     const cloudName = "dt2gk3gcn";
     const uploadPreset = "synod_preset";
@@ -42,3 +39,47 @@ export const uploadFile = async (file: File): Promise<string> => {
     reader.readAsDataURL(file);
   });
 };
+
+/**
+ * Resizes and compresses an uploaded banner image into a compact Data URL
+ * so it persists reliably inside Firestore event documents without exceeding size limits.
+ */
+export const compressBannerImage = (
+  file: File,
+  maxWidth = 1200,
+  maxHeight = 630,
+  quality = 0.82,
+): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read banner image."));
+    reader.onload = () => {
+      const src = reader.result as string;
+      const img = new Image();
+      img.onerror = () => resolve(src);
+      img.onload = () => {
+        try {
+          let { width, height } = img;
+          const ratio = Math.min(maxWidth / width, maxHeight / height, 1);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
+
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(src);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const out = canvas.toDataURL("image/jpeg", quality);
+          resolve(out.length < src.length ? out : src);
+        } catch {
+          resolve(src);
+        }
+      };
+      img.src = src;
+    };
+    reader.readAsDataURL(file);
+  });

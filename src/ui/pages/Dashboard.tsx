@@ -24,7 +24,6 @@ import {
   Building2,
   Accessibility,
   Lock,
-  Sparkles,
   Timer,
   Video,
   Briefcase,
@@ -695,11 +694,22 @@ const Dashboard = () => {
               course={courses.find((c) => c.id === paymentModalReq.courseId)!}
               request={paymentModalReq}
               onClose={() => setPaymentModalReq(null)}
-              onPaymentSuccess={async () => {
+              onPaymentSuccess={async (paymentDetails) => {
                 await updateEnrollmentRequest(
                   paymentModalReq.id,
                   undefined,
                   "paid",
+                  undefined,
+                  {
+                    feeWaived: false,
+                    paidViaBackpack: true,
+                    paidAmount: paymentDetails?.paidAmount,
+                    paymentMethod:
+                      paymentDetails?.paymentMethod ||
+                      paymentModalReq.paymentMethod,
+                    paymentReference: paymentDetails?.paymentReference,
+                    paidAt: new Date().toISOString(),
+                  },
                 );
                 setPaymentModalReq(null);
               }}
@@ -1229,7 +1239,7 @@ const Dashboard = () => {
                 onClick={() => setShowOrgUpgradeModal(true)}
                 className="px-3.5 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center space-x-1.5 cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
+                <TrendingUp className="w-3.5 h-3.5" />
                 <span>Upgrade Plan</span>
               </button>
             )}

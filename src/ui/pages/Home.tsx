@@ -42,7 +42,6 @@ import {
   CalendarDays,
   Mic,
   Wifi,
-  Shield,
   Hourglass,
 } from "lucide-react";
 import { useAppContext } from "../../store/AppContext";
@@ -57,6 +56,13 @@ import {
   normaliseEventFormat,
   normaliseEventType,
 } from "../../lib/eventMeta";
+import {
+  evaluateEventAvailability,
+  formatEventCalendarBadge,
+  formatEventScheduleSummary,
+  formatEventTimeRangeLabel,
+  getEventSortScore,
+} from "../../lib/eventSchedule";
 import { isEventOrganizer } from "../../lib/eventEligibility";
 import {
   isCourseApproved,
@@ -212,7 +218,10 @@ const Home: React.FC = () => {
     [courses],
   );
   const approvedEvents = useMemo(
-    () => events.filter(isEventApproved),
+    () =>
+      events.filter(
+        (e) => isEventApproved(e) && normaliseEventType(e) === "go_live",
+      ),
     [events],
   );
 
@@ -248,8 +257,8 @@ const Home: React.FC = () => {
 
   const sortedHomeEvents = useMemo(
     () =>
-      [...approvedEvents].sort((a, b) =>
-        `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`),
+      [...approvedEvents].sort(
+        (a, b) => getEventSortScore(a) - getEventSortScore(b),
       ),
     [approvedEvents],
   );
@@ -269,7 +278,12 @@ const Home: React.FC = () => {
   );
 
   const goLiveEventsList = useMemo(
-    () => sortedHomeEvents.filter((e) => normaliseEventType(e) === "go_live"),
+    () =>
+      sortedHomeEvents.filter(
+        (e) =>
+          normaliseEventType(e) === "go_live" &&
+          !evaluateEventAvailability(e).isExpired,
+      ),
     [sortedHomeEvents],
   );
 
@@ -298,8 +312,8 @@ const Home: React.FC = () => {
       step: "03",
       title: "Attend Live Virtual Classes",
       description:
-        "Join interactive video lecture rooms powered by LiveKit HD. Collaborate in real-time, ask questions, share screens, and review 24/7 cloud recordings.",
-      feature: "LiveKit HD Classrooms",
+        "Join interactive HD video lecture rooms. Collaborate in real-time, ask questions, share screens, and review session recordings.",
+      feature: "Interactive Live Classrooms",
       icon: Video,
       to: "/explore",
       actionText: "Virtual rooms",
@@ -321,7 +335,7 @@ const Home: React.FC = () => {
       step: "01",
       title: "Register Your Academy",
       description:
-        "Establish an institutional workspace or verified instructor profile. Upload accreditation, faculty bios, institutional branding, and custom domains.",
+        "Establish an institutional workspace or verified instructor profile. Upload accreditation, faculty bios, and institutional branding.",
       feature: "Verified Academy Portal",
       icon: Building2,
       to: "/onboard",
@@ -331,7 +345,7 @@ const Home: React.FC = () => {
       step: "02",
       title: "Publish Structured Curriculums",
       description:
-        "Build rich multi-week syllabuses with modular lessons, downloadable resources, continuous assessments, and flexible tuition pricing models.",
+        "Build multi-week syllabuses with modular lessons, downloadable resources, continuous assessments, and flexible tuition pricing.",
       feature: "Course & Cohort Builder",
       icon: Layers,
       to: "/upload-course",
@@ -341,8 +355,8 @@ const Home: React.FC = () => {
       step: "03",
       title: "Connect Settlement Bank",
       description:
-        "Link your local commercial bank account. Backpack automates split payouts so 100% of your tuition lands directly in your bank account with zero delay.",
-      feature: "Automated Direct Payouts",
+        "Link your local commercial bank account for direct tuition payouts.",
+      feature: "Direct Bank Payouts",
       icon: Banknote,
       to: "/onboard",
       actionText: "Set up account",
@@ -351,8 +365,8 @@ const Home: React.FC = () => {
       step: "04",
       title: "Host Live Classes & Scale",
       description:
-        "Stream interactive lectures to cohorts, review student submissions, track attendance telemetry, and monitor tuition revenue with live telemetry.",
-      feature: "Telemetry & Live Teaching",
+        "Stream interactive lectures to cohorts, review student submissions, track attendance, and monitor tuition revenue.",
+      feature: "Attendance & Live Teaching",
       icon: BarChart3,
       to: "/dashboard",
       actionText: "Instructor console",
@@ -372,75 +386,9 @@ const Home: React.FC = () => {
           <div className="absolute top-[-15%] left-1/2 -translate-x-1/2 w-[800px] h-[400px] bg-gradient-to-b from-[#d6e9f8]/70 via-[#0078d4]/10 to-transparent dark:from-[#0078d4]/20 dark:via-[#0f2231]/30 dark:to-transparent rounded-full blur-3xl opacity-80" />
         </div>
 
-        {/* Framing Container (Brings floating badges closer to content without edge-pinning) */}
+        {/* Framing Container */}
         <div className="relative max-w-6xl mx-auto px-4">
-          {/* FLOATING INSTITUTIONAL PLATFORM BADGES (Left Flank) */}
-          <div className="hidden xl:flex flex-col gap-10 absolute left-0 top-10 z-20 pointer-events-auto">
-            {/* Publish Curriculums */}
-            <Link
-              to="/onboard"
-              className="w-52 flex items-center gap-3 p-3 rounded-2xl bg-white/95 dark:bg-[#0f2231]/95 backdrop-blur-md border border-[#d6e9f8] dark:border-[#1e3a52] shadow-xl hover:scale-105 hover:border-[#0078d4]/40 transition-all duration-300 animate-float-1 group cursor-pointer"
-              title="Publish Institutional Courses"
-            >
-              <div className="w-10 h-10 rounded-xl bg-[#d6e9f8]/70 dark:bg-[#1a384f]/80 border border-[#0078d4]/20 flex items-center justify-center text-[#0078d4] dark:text-[#04a4ec] group-hover:rotate-6 transition-transform shrink-0">
-                <Layers className="w-5 h-5" />
-              </div>
-              <div className="text-left">
-                <div className="text-xs font-bold text-slate-800 dark:text-slate-100 font-heading">Publish Courses</div>
-                <div className="text-[10px] text-slate-500 dark:text-slate-400 font-body">Institutional Catalog</div>
-              </div>
-            </Link>
-
-            {/* Tuition Payouts */}
-            <Link
-              to="/onboard"
-              className="w-52 flex items-center gap-3 p-3 rounded-2xl bg-white/95 dark:bg-[#0f2231]/95 backdrop-blur-md border border-emerald-200/80 dark:border-emerald-900/60 shadow-xl hover:scale-105 hover:border-emerald-400/40 transition-all duration-300 animate-float-3 group cursor-pointer"
-              title="Direct Bank Tuition Settlement"
-            >
-              <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-[#0d2618] border border-emerald-200/60 dark:border-emerald-800/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 group-hover:rotate-6 transition-transform shrink-0">
-                <Banknote className="w-5 h-5" />
-              </div>
-              <div className="text-left">
-                <div className="text-xs font-bold text-slate-800 dark:text-slate-100 font-heading">Tuition Settlement</div>
-                <div className="text-[10px] text-slate-500 dark:text-slate-400 font-body">Direct Bank Settlement</div>
-              </div>
-            </Link>
-          </div>
-
-          {/* FLOATING INSTITUTIONAL PLATFORM BADGES (Right Flank) */}
-          <div className="hidden xl:flex flex-col gap-10 absolute right-0 top-10 z-20 pointer-events-auto">
-            {/* Live Classrooms */}
-            <Link
-              to="/explore"
-              className="w-52 flex items-center gap-3 p-3 rounded-2xl bg-white/95 dark:bg-[#0f2231]/95 backdrop-blur-md border border-cyan-200/80 dark:border-cyan-900/60 shadow-xl hover:scale-105 hover:border-cyan-400/40 transition-all duration-300 animate-float-2 group cursor-pointer"
-              title="Interactive Live HD Classrooms"
-            >
-              <div className="w-10 h-10 rounded-xl bg-cyan-50 dark:bg-[#0b242e] border border-cyan-200/60 dark:border-cyan-800/60 flex items-center justify-center text-cyan-600 dark:text-cyan-400 group-hover:rotate-6 transition-transform shrink-0">
-                <Video className="w-5 h-5" />
-              </div>
-              <div className="text-left">
-                <div className="text-xs font-bold text-slate-800 dark:text-slate-100 font-heading">Live Classrooms</div>
-                <div className="text-[10px] text-slate-500 dark:text-slate-400 font-body">Interactive Video HD</div>
-              </div>
-            </Link>
-
-            {/* Verifiable Credentials */}
-            <Link
-              to="/explore"
-              className="w-52 flex items-center gap-3 p-3 rounded-2xl bg-white/95 dark:bg-[#0f2231]/95 backdrop-blur-md border border-amber-200/80 dark:border-amber-900/60 shadow-xl hover:scale-105 hover:border-amber-400/40 transition-all duration-300 animate-float-4 group cursor-pointer"
-              title="Accredited Verifiable Certificates"
-            >
-              <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-[#261e0e] border border-amber-200/60 dark:border-amber-800/60 flex items-center justify-center text-amber-600 dark:text-amber-400 group-hover:rotate-6 transition-transform shrink-0">
-                <Award className="w-5 h-5" />
-              </div>
-              <div className="text-left">
-                <div className="text-xs font-bold text-slate-800 dark:text-slate-100 font-heading">Accredited Certs</div>
-                <div className="text-[10px] text-slate-500 dark:text-slate-400 font-body">Digital Credentials</div>
-              </div>
-            </Link>
-          </div>
-
-          {/* Hero Content Container (Completely unobstructed, spacious, clean) */}
+          {/* Hero Content Container */}
           <div className="max-w-2xl sm:max-w-3xl mx-auto text-center space-y-6 sm:space-y-8 px-4 relative z-10">
             {/* Main Title */}
             <div className="space-y-4 sm:space-y-5">
@@ -453,7 +401,7 @@ const Home: React.FC = () => {
 
               <p className="text-sm sm:text-lg md:text-xl text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl mx-auto font-normal font-body px-2">
                 Backpack connects students, secondary schools, universities, and vocational academies. 
-                Attend live HD video classes, manage comprehensive student telemetry, and settle tuition in regional African currencies.
+                Attend live HD video classes, manage school attendance and grading, and settle tuition in regional African currencies.
               </p>
             </div>
 
@@ -1718,15 +1666,11 @@ const Home: React.FC = () => {
       <section className="space-y-6 py-6 border-t border-slate-200 dark:border-slate-800">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-700 pb-4">
           <div>
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-[#0078d4]/10 dark:bg-[#0078d4]/20 border border-[#0078d4]/20 text-[#0078d4] dark:text-[#04a4ec] text-xs font-bold font-heading uppercase tracking-wider mb-2">
-              <CalendarDays className="w-3.5 h-3.5" />
-              <span>Webinars, Summits &amp; Workshops ({approvedEvents.length})</span>
-            </div>
             <h2 className="text-2xl sm:text-3xl font-bold font-heading text-slate-900 dark:text-white tracking-tight">
               All Events &amp; Live Sessions
             </h2>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 font-body">
-              Join open Go Live events via the organizer Waiting Room, or attend Private sessions for your organization. Showing up to 10 events per page.
+              Join open Go Live webinars, meetings, summits, and workshops via the organizer Waiting Room.
             </p>
           </div>
 
@@ -1744,124 +1688,140 @@ const Home: React.FC = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {paginatedHomeEvents.map((evt) => {
                 const isOnline = evt.mode === "online" || !evt.mode;
-                const eventType = normaliseEventType(evt);
                 const formatLabel =
                   EVENT_FORMAT_LABELS[normaliseEventFormat(evt.category)];
                 const organizer = isEventOrganizer(evt, currentUser, organizations);
                 const waitingCount = getWaitingParticipants(evt.id).length;
-
-                const dateObj = new Date(evt.date);
-                const formattedMonth = !Number.isNaN(dateObj.getTime())
-                  ? dateObj.toLocaleDateString(undefined, { month: "short" }).toUpperCase()
-                  : "DATE";
-                const formattedDay = !Number.isNaN(dateObj.getTime())
-                  ? dateObj.toLocaleDateString(undefined, { day: "2-digit" })
-                  : "--";
+                const dateBadge = formatEventCalendarBadge(evt);
+                const availability = evaluateEventAvailability(evt);
 
                 return (
                   <div
                     key={evt.id}
-                    className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-[#0078d4] dark:hover:border-[#04a4ec] p-5 shadow-xs hover:shadow-md transition-all flex flex-col justify-between space-y-4 group"
+                    className={`bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-[#0078d4] dark:hover:border-[#04a4ec] overflow-hidden shadow-xs hover:shadow-md transition-all flex flex-col justify-between group ${
+                      availability.isExpired ? "opacity-80" : ""
+                    }`}
                   >
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {eventType === "go_live" ? (
+                    {evt.bannerUrl && (
+                      <div
+                        onClick={() => setSelectedHomeEvent(evt)}
+                        className="h-36 w-full overflow-hidden bg-slate-900 border-b border-slate-200 dark:border-slate-700 cursor-pointer"
+                      >
+                        <img
+                          src={evt.bannerUrl}
+                          alt={evt.title}
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            (e.currentTarget.parentElement as HTMLElement).style.display = "none";
+                          }}
+                          className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                        />
+                      </div>
+                    )}
+
+                    <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-blue-50 dark:bg-blue-950/70 border border-blue-200 dark:border-blue-900 text-[#0078d4] dark:text-[#04a4ec]">
                               <Radio className="w-3 h-3" />
                               Go Live
                             </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-400">
-                              <Shield className="w-3 h-3" />
-                              Private
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-slate-100 dark:bg-slate-700/60 text-slate-600 dark:text-slate-300">
+                              {formatLabel}
+                            </span>
+                            {availability.isExpired && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300">
+                                Ended
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[11px] font-medium text-slate-500 truncate max-w-[140px]">
+                            {evt.orgName || evt.createdBy?.name || "Verified Organization"}
+                          </span>
+                        </div>
+
+                        <div className="flex items-start gap-3.5">
+                          <div className="w-12 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden text-center shrink-0">
+                            <div className="bg-[#0078d4] text-white text-[9px] font-bold py-0.5 uppercase">
+                              {dateBadge.top}
+                            </div>
+                            <div className="bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-extrabold text-base py-0.5 tabular-nums">
+                              {dateBadge.main}
+                            </div>
+                          </div>
+
+                          <div className="min-w-0">
+                            <h4
+                              onClick={() => setSelectedHomeEvent(evt)}
+                              className="font-bold text-base font-heading text-slate-900 dark:text-white group-hover:text-[#0078d4] transition line-clamp-1 cursor-pointer"
+                            >
+                              {evt.title}
+                            </h4>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
+                              {evt.subject}
+                            </p>
+                          </div>
+                        </div>
+
+                        {evt.facilitatorName && (
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80 text-[11px] text-slate-700 dark:text-slate-300 w-full truncate">
+                            <UserCheck className="w-3.5 h-3.5 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
+                            <span className="truncate">
+                              Facilitator:{" "}
+                              <strong className="font-semibold text-slate-900 dark:text-white">
+                                {evt.facilitatorName}
+                              </strong>{" "}
+                              (Instructor)
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="flex items-center gap-3 text-xs text-slate-500 pt-1" title={formatEventScheduleSummary(evt)}>
+                          <span className="inline-flex items-center gap-1 truncate">
+                            <Clock className="w-3.5 h-3.5 text-[#0078d4] shrink-0" />
+                            <span className="truncate">{formatEventTimeRangeLabel(evt)}</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1 truncate">
+                            {isOnline ? (
+                              <Video className="w-3.5 h-3.5 text-[#0078d4] shrink-0" />
+                            ) : (
+                              <MapPin className="w-3.5 h-3.5 text-[#0078d4] shrink-0" />
+                            )}
+                            <span className="truncate">{evt.location}</span>
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-100 dark:border-slate-700 flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-500 flex items-center gap-1.5">
+                          <span>{evt.attendees?.length || 0} Attending</span>
+                          {organizer && waitingCount > 0 && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                              <Hourglass className="w-3 h-3" />
+                              {waitingCount} waiting
                             </span>
                           )}
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-slate-100 dark:bg-slate-700/60 text-slate-600 dark:text-slate-300">
-                            {formatLabel}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedHomeEvent(evt)}
+                          className={`inline-flex items-center gap-1 text-xs font-bold cursor-pointer ${
+                            availability.isExpired
+                              ? "text-slate-400 hover:underline"
+                              : "text-[#0078d4] hover:underline"
+                          }`}
+                        >
+                          <span>
+                            {availability.isExpired
+                              ? "Ended · Details"
+                              : organizer
+                                ? "Manage / Host"
+                                : "Join Waiting Room"}
                           </span>
-                        </div>
-                        <span className="text-[11px] font-medium text-slate-500 truncate max-w-[140px]">
-                          {evt.orgName || evt.createdBy?.name || "Verified Organization"}
-                        </span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
                       </div>
-
-                      <div className="flex items-start gap-3.5">
-                        <div className="w-12 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden text-center shrink-0">
-                          <div className="bg-[#0078d4] text-white text-[9px] font-bold py-0.5">
-                            {formattedMonth}
-                          </div>
-                          <div className="bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-extrabold text-lg py-0.5">
-                            {formattedDay}
-                          </div>
-                        </div>
-
-                        <div className="min-w-0">
-                          <h4
-                            onClick={() => setSelectedHomeEvent(evt)}
-                            className="font-bold text-base font-heading text-slate-900 dark:text-white group-hover:text-[#0078d4] transition line-clamp-1 cursor-pointer"
-                          >
-                            {evt.title}
-                          </h4>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
-                            {evt.subject}
-                          </p>
-                        </div>
-                      </div>
-
-                      {evt.facilitatorName && (
-                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80 text-[11px] text-slate-700 dark:text-slate-300 w-full truncate">
-                          <UserCheck className="w-3.5 h-3.5 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
-                          <span className="truncate">
-                            Facilitator:{" "}
-                            <strong className="font-semibold text-slate-900 dark:text-white">
-                              {evt.facilitatorName}
-                            </strong>{" "}
-                            (Instructor)
-                          </span>
-                        </div>
-                      )}
-
-                      <div className="flex items-center gap-3 text-xs text-slate-500 pt-1">
-                        <span className="inline-flex items-center gap-1">
-                          <Clock className="w-3.5 h-3.5 text-[#0078d4]" />
-                          <span>{evt.time || "Scheduled"}</span>
-                        </span>
-                        <span className="inline-flex items-center gap-1 truncate">
-                          {isOnline ? (
-                            <Video className="w-3.5 h-3.5 text-[#0078d4] shrink-0" />
-                          ) : (
-                            <MapPin className="w-3.5 h-3.5 text-[#0078d4] shrink-0" />
-                          )}
-                          <span className="truncate">{evt.location}</span>
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="pt-3 border-t border-slate-100 dark:border-slate-700 flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-500 flex items-center gap-1.5">
-                        <span>{evt.attendees?.length || 0} Attending</span>
-                        {organizer && eventType === "go_live" && waitingCount > 0 && (
-                          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
-                            <Hourglass className="w-3 h-3" />
-                            {waitingCount} waiting
-                          </span>
-                        )}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedHomeEvent(evt)}
-                        className="inline-flex items-center gap-1 text-xs font-bold text-[#0078d4] hover:underline cursor-pointer"
-                      >
-                        <span>
-                          {organizer
-                            ? "Manage / Host"
-                            : eventType === "go_live"
-                              ? "Join Waiting Room"
-                              : "Join & Details"}
-                        </span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
                     </div>
                   </div>
                 );
@@ -1882,10 +1842,10 @@ const Home: React.FC = () => {
               <CalendarDays className="w-6 h-6" />
             </div>
             <h4 className="text-base font-bold font-heading text-slate-900 dark:text-white">
-              No Events Scheduled Right Now
+              No Public Go Live Events Scheduled Right Now
             </h4>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-              Organizations can create both Go Live and Private events, while instructors can launch open Go Live sessions. Check back soon for upcoming webinars, summits, and workshops.
+              Check back soon for upcoming public Go Live webinars, meetings, summits, and workshops, or visit the Events Hub for private organization sessions.
             </p>
             <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
               <Link
@@ -1925,17 +1885,6 @@ const Home: React.FC = () => {
           <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
             {/* Left Content Column */}
             <div className="lg:col-span-7 space-y-5">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-[#0078d4]/10 dark:bg-[#0078d4]/20 border border-[#0078d4]/20 text-[#0078d4] dark:text-[#04a4ec] text-xs font-bold font-heading uppercase tracking-wider">
-                  <Radio className="w-3.5 h-3.5" />
-                  Live on Backpack
-                </span>
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#0078d4]/10 dark:bg-[#0078d4]/20 border border-[#0078d4]/20 text-[#0078d4] dark:text-[#04a4ec] text-xs font-bold font-heading">
-                  <Radio className="w-3.5 h-3.5" />
-                  Interactive Classrooms
-                </span>
-              </div>
-
               <h2 className="text-2xl sm:text-4xl font-extrabold font-heading text-slate-900 dark:text-white tracking-tight leading-tight">
                 Go Live on Backpack.
                 <span className="block text-[#0078d4] dark:text-[#04a4ec] mt-1">
@@ -2083,10 +2032,7 @@ const Home: React.FC = () => {
 
                 <div className="flex items-center justify-between gap-2 pt-1">
                   <span className="text-[11px] text-slate-400">
-                    Room ID: <code className="text-sky-300">backpack-live-class</code>
-                  </span>
-                  <span className="px-3 py-1 bg-slate-800 text-slate-300 text-xs font-semibold rounded-lg border border-slate-700">
-                    Sample Preview · Coming Soon
+                    Backpack Live Interactive Stage
                   </span>
                 </div>
               </div>
@@ -2107,11 +2053,6 @@ const Home: React.FC = () => {
           <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
             {/* Left Column: Description & Google Play CTA */}
             <div className="lg:col-span-7 space-y-6">
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-bold font-heading uppercase tracking-wider">
-                <Smartphone className="w-4 h-4 text-emerald-400" />
-                <span>Our Android App Launching Soon · Backpack Mobile</span>
-              </div>
-
               <h2 className="text-3xl sm:text-5xl font-extrabold font-heading tracking-tight leading-[1.15]">
                 Backpack Mobile:
                 <span className="block text-[#04a4ec] mt-1 sm:mt-2">

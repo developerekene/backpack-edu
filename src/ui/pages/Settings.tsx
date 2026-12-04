@@ -73,6 +73,12 @@ export const Settings = () => {
         e.preventDefault();
         setLoading(true);
         try {
+            const trimmedRegId = orgRegId.trim();
+            const prevRegId = (existingOrg?.registrationId || currentUser?.registrationId || '').trim();
+            const prevKycDoc = existingOrg?.kycDocumentUrl || currentUser?.kycDocumentUrl || '';
+            const wasAlreadyVerified = Boolean(existingOrg?.kycVerified ?? currentUser?.kycVerified);
+            const regDetailsUnchanged = trimmedRegId === prevRegId && orgKycDoc === prevKycDoc;
+
             const orgPayload = {
                 name: orgName.trim(),
                 description: orgDesc.trim(),
@@ -80,13 +86,13 @@ export const Settings = () => {
                 location: orgLocation.trim(),
                 orgType: orgType,
                 address: orgAddress.trim(),
-                registrationId: orgRegId.trim(),
+                registrationId: trimmedRegId,
                 kycDocumentUrl: orgKycDoc,
                 isAccredited: isAccredited,
                 accreditingBody: accreditingBody.trim(),
                 accreditationStatus: accreditationStatus as 'accredited' | 'pending' | 'unaccredited',
                 accreditationDocUrl: accreditationDocUrl,
-                kycVerified: true
+                kycVerified: wasAlreadyVerified && regDetailsUnchanged
             };
 
             if (existingOrg) {
@@ -232,10 +238,23 @@ export const Settings = () => {
 
                     {/* Legal & KYC */}
                     <div className="pt-6 border-t border-slate-200 dark:border-slate-700 space-y-6">
-                        <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center">
-                            <ShieldCheck className="w-5 h-5 mr-2 text-indigo-600 dark:text-indigo-400" />
-                            Legal Registration & Educational KYC
-                        </h2>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center">
+                                <ShieldCheck className="w-5 h-5 mr-2 text-indigo-600 dark:text-indigo-400" />
+                                Legal Registration &amp; Educational KYC
+                            </h2>
+                            <span
+                                className={`text-xs font-semibold ${
+                                    existingOrg?.kycVerified || currentUser.kycVerified
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : 'text-amber-600 dark:text-amber-400'
+                                }`}
+                            >
+                                {existingOrg?.kycVerified || currentUser.kycVerified
+                                    ? 'Verified by Super Admin'
+                                    : 'Pending Super Admin Verification'}
+                            </span>
+                        </div>
 
                         <div>
                             <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5 uppercase tracking-wider">
