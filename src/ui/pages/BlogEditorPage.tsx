@@ -1,0 +1,1089 @@
+import React, { useState, useMemo, useEffect } from "react";
+import { useParams, useNavigate, useSearchParams, Link } from "react-router-dom";
+import {
+  ArrowLeft,
+  Image as ImageIcon,
+  Video as VideoIcon,
+  Layers,
+  FileText,
+  Globe,
+  Users,
+  Building2,
+  UserCheck,
+  Lock,
+  Upload,
+  Plus,
+  Trash2,
+  ArrowUp,
+  ArrowDown,
+  Search,
+  EyeOff,
+  Check,
+  Eye,
+  PenLine,
+  Columns2,
+  Paperclip,
+  Bookmark,
+} from "lucide-react";
+import { useAuth } from "../../store/AuthContext";
+import { useAppContext } from "../../store/AppContext";
+import { useBlogContext } from "../../store/BlogContext";
+import {
+  BLOG_CATEGORIES,
+  canUserManagePost,
+  getUserAffiliatedOrgIds,
+  plainTextFromHtml,
+} from "../../lib/blogStore";
+import {
+  BlogAttachmentItem,
+  BlogMediaItem,
+  BlogMediaLayout,
+  BlogPost,
+  BlogVisibility,
+} from "../../types";
+import { RichTextEditor } from "../components/blog/RichTextEditor";
+import { BlogPostCard } from "../components/blog/BlogPostCard";
+
+const VISIBILITY_OPTIONS: Array<{
+  value: BlogVisibility;
+  label: string;
+  description: string;
+  icon: React.ReactNode;
+}> = [
+  {
+    value: "public",
+    label: "Public",
+    description: "Anyone on Backpack or with the shared link can view",
+    icon: <Globe className="w-4 h-4" />,
+  },
+  {
+    value: "members",
+    label: "Platform Members",
+    description: "All signed-in students, instructors & organizations",
+    icon: <Users className="w-4 h-4" />,
+  },
+  {
+    value: "organization",
+    label: "Organization Only",
+    description: "Only members & enrolled students of your organization",
+    icon: <Building2 className="w-4 h-4" />,
+  },
+  {
+    value: "custom",
+    label: "Selected People",
+    description: "Choose specific people who can see this post",
+    icon: <UserCheck className="w-4 h-4" />,
+  },
+  {
+    value: "private",
+    label: "Only Me",
+    description: "Private draft visible only to you",
+    icon: <Lock className="w-4 h-4" />,
+  },
+];
+
+export const BlogEditorPage: React.FC = () => {
+  const { postId } = useParams<{ postId?: string }>();
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const { currentUser } = useAuth();
+  const {
+    organizations,
+    courses,
+    orgMembers,
+    enrollmentRequests,
+    allUsers,
+  } = useAppContext();
+  const { posts, createPost, updatePost } = useBlogContext();
+
+  const { manageableOrgIds, manageableOrgs } = useMemo(
+    () =>
+      getUserAffiliatedOrgIds(
+        currentUser,
+        organizations,
+        courses,
+        orgMembers,
+        enrollmentRequests,
+      ),
+    [currentUser, organizations, courses, orgMembers, enrollmentRequests],
+  );
+
+  const editingPost = useMemo(
+    () => (postId ? posts.find((p) => p.id === postId) || null : null),
+    [postId, posts],
+  );
+
+  const initialMediaParam = searchParams.get("media") as BlogMediaLayout | null;
+  const canPostAsOrg =
+    currentUser?.role === "organization" || manageableOrgs.length > 0;
+  const defaultOrg = manageableOrgs[0];
+
+  const [viewMode, setViewMode] = useState<"write" | "split" | "preview">("split");
+  const [postKind, setPostKind] = useState<"personal" | "organization">(
+    editingPost?.postKind ||
+      (currentUser?.role === "organization" ? "organization" : "personal"),
+  );
+  const [selectedOrgId, setSelectedOrgId] = useState<string>(
+    editingPost?.orgId || defaultOrg?.id || currentUser?.orgId || currentUser?.id || "",
+  );
+  const [title, setTitle] = useState(editingPost?.title || "");
+  const [subtitle, setSubtitle] = useState(editingPost?.subtitle || "");
+  const [coverImage, setCoverImage] = useState(editingPost?.coverImage || "");
+  const [isFeatured, setIsFeatured] = useState(Boolean(editingPost?.isFeatured));
+  const [content, setContent] = useState(editingPost?.content || "");
+  const [category, setCategory] = useState(editingPost?.category || "General");
+  const [tagsInput, setTagsInput] = useState((editingPost?.tags || []).join(", "));
+  const [mediaLayout, setMediaLayout] = useState<BlogMediaLayout>(
+    editingPost?.mediaLayout || initialMediaParam || "none",
+  );
+  const [media, setMedia] = useState<BlogMediaItem[]>(editingPost?.media || []);
+  const [mediaUrlInput, setMediaUrlInput] = useState("");
+  const [mediaCaptionInput, setMediaCaptionInput] = useState("");
+  const [attachments, setAttachments] = useState<BlogAttachmentItem[]>(
+    editingPost?.attachments || [],
+  );
+
+  const [visibility, setVisibility] = useState<BlogVisibility>(
+    editingPost?.visibility || "public",
+  );
+  const [allowedUserIds, setAllowedUserIds] = useState<string[]>(
+    editingPost?.allowedUserIds || [],
+  );
+  const [excludedUserIds, setExcludedUserIds] = useState<string[]>(
+    editingPost?.excludedUserIds || [],
+  );
+  const [showAudiencePicker, setShowAudiencePicker] = useState(false);
+  const [userSearch, setUserSearch] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (editingPost) {
+      setPostKind(editingPost.postKind);
+      if (editingPost.orgId) setSelectedOrgId(editingPost.orgId);
+      setTitle(editingPost.title || "");
+      setSubtitle(editingPost.subtitle || "");
+      setCoverImage(editingPost.coverImage || "");
+      setIsFeatured(Boolean(editingPost.isFeatured));
+      setContent(editingPost.content || "");
+      setCategory(editingPost.category || "General");
+      setTagsInput((editingPost.tags || []).join(", "));
+      setMediaLayout(editingPost.mediaLayout || "none");
+      setMedia(editingPost.media || []);
+      setAttachments(editingPost.attachments || []);
+      setVisibility(editingPost.visibility || "public");
+      setAllowedUserIds(editingPost.allowedUserIds || []);
+      setExcludedUserIds(editingPost.excludedUserIds || []);
+    }
+  }, [editingPost]);
+
+  const otherUsers = useMemo(() => {
+    if (!currentUser) return [];
+    const q = userSearch.trim().toLowerCase();
+    return allUsers
+      .filter((u) => u.id !== currentUser.id && !u.isDeleted)
+      .filter(
+        (u) =>
+          !q ||
+          u.name.toLowerCase().includes(q) ||
+          u.email.toLowerCase().includes(q) ||
+          u.role.toLowerCase().includes(q),
+      )
+      .slice(0, 30);
+  }, [allUsers, currentUser, userSearch]);
+
+  if (!currentUser) {
+    return (
+      <div className="max-w-xl mx-auto py-16 text-center space-y-4">
+        <h2 className="text-xl font-bold text-slate-900 dark:text-white font-heading">
+          Sign in required
+        </h2>
+        <p className="text-sm text-slate-500 dark:text-slate-400">
+          Please sign in to create or edit a blog post.
+        </p>
+        <Link
+          to="/login"
+          className="inline-flex items-center px-5 py-2.5 rounded-xl bg-[#0078d4] text-white text-xs font-bold hover:bg-[#006cbd] transition"
+        >
+          Sign In
+        </Link>
+      </div>
+    );
+  }
+
+  if (postId && editingPost && !canUserManagePost(editingPost, currentUser, manageableOrgIds)) {
+    return (
+      <div className="max-w-xl mx-auto py-16 text-center space-y-4">
+        <h2 className="text-xl font-bold text-slate-900 dark:text-white font-heading">
+          Permission Denied
+        </h2>
+        <p className="text-sm text-slate-500 dark:text-slate-400">
+          You can only edit your own posts or organization posts you manage.
+        </p>
+        <Link
+          to="/blog"
+          className="inline-flex items-center px-5 py-2.5 rounded-xl bg-[#0078d4] text-white text-xs font-bold hover:bg-[#006cbd] transition"
+        >
+          Back to Journal
+        </Link>
+      </div>
+    );
+  }
+
+  const activeOrg =
+    manageableOrgs.find((o) => o.id === selectedOrgId) || defaultOrg;
+
+  const parsedTags = tagsInput
+    .split(",")
+    .map((t) => t.trim().replace(/^#/, ""))
+    .filter(Boolean);
+
+  const resolvedLayout: BlogMediaLayout =
+    media.length === 0
+      ? "none"
+      : mediaLayout === "none"
+      ? media[0].type === "video"
+        ? "video"
+        : media.length > 1
+        ? "slideshow"
+        : "image"
+      : mediaLayout;
+
+  const previewPost: BlogPost = {
+    id: editingPost?.id || "preview_draft",
+    postKind,
+    title: title.trim() || undefined,
+    subtitle: subtitle.trim() || undefined,
+    coverImage: coverImage.trim() || undefined,
+    isFeatured,
+    content: content || "<p>Your post preview will appear here as you write...</p>",
+    category,
+    tags: parsedTags,
+    authorId: currentUser.id,
+    authorName:
+      postKind === "organization" && activeOrg
+        ? activeOrg.name
+        : currentUser.name || currentUser.email || "Backpack Member",
+    authorRole: currentUser.role,
+    orgId:
+      postKind === "organization" || visibility === "organization"
+        ? activeOrg?.id || currentUser.orgId || currentUser.id
+        : undefined,
+    orgName:
+      postKind === "organization" || visibility === "organization"
+        ? activeOrg?.name
+        : undefined,
+    mediaLayout: resolvedLayout,
+    media,
+    attachments,
+    visibility,
+    allowedUserIds: visibility === "custom" ? allowedUserIds : [],
+    excludedUserIds,
+    likes: editingPost?.likes || [],
+    comments: editingPost?.comments || [],
+    sharesCount: editingPost?.sharesCount || 0,
+    createdAt: editingPost?.createdAt || new Date().toISOString(),
+  };
+
+  const handleCoverUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      setErrorMsg("Cover image must be under 10MB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => setCoverImage(String(reader.result || ""));
+    reader.readAsDataURL(file);
+    e.target.value = "";
+  };
+
+  const handleMediaFileUpload = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    targetType: "image" | "video",
+  ) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    setErrorMsg(null);
+
+    files.forEach((file) => {
+      if (file.size > 12 * 1024 * 1024) {
+        setErrorMsg(
+          `"${file.name}" exceeds 12MB. For larger videos, paste a YouTube, Vimeo, or MP4 URL.`,
+        );
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || "");
+        if (!result) return;
+        const item: BlogMediaItem = {
+          id: `med_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          type: targetType,
+          url: result,
+          name: file.name,
+          caption: "",
+        };
+        setMedia((prev) =>
+          mediaLayout === "slideshow" ? [...prev, item] : [item],
+        );
+      };
+      reader.readAsDataURL(file);
+    });
+    e.target.value = "";
+  };
+
+  const handleAttachmentUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    setErrorMsg(null);
+
+    files.forEach((file) => {
+      if (file.size > 10 * 1024 * 1024) {
+        setErrorMsg(`"${file.name}" exceeds the 10MB attachment limit.`);
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || "");
+        if (!result) return;
+        setAttachments((prev) => [
+          ...prev,
+          {
+            id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: file.name,
+            url: result,
+            size: file.size,
+            mimeType: file.type,
+          },
+        ]);
+      };
+      reader.readAsDataURL(file);
+    });
+    e.target.value = "";
+  };
+
+  const handleAddMediaUrl = () => {
+    const cleanUrl = mediaUrlInput.trim();
+    if (!cleanUrl) return;
+    const itemType: "image" | "video" =
+      mediaLayout === "video" ? "video" : "image";
+    const item: BlogMediaItem = {
+      id: `med_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      type: itemType,
+      url: cleanUrl,
+      caption: mediaCaptionInput.trim(),
+    };
+    setMedia((prev) =>
+      mediaLayout === "slideshow" ? [...prev, item] : [item],
+    );
+    setMediaUrlInput("");
+    setMediaCaptionInput("");
+  };
+
+  const moveSlide = (idx: number, dir: -1 | 1) => {
+    const target = idx + dir;
+    if (target < 0 || target >= media.length) return;
+    setMedia((prev) => {
+      const copy = [...prev];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(target, 0, moved);
+      return copy;
+    });
+  };
+
+  const toggleAllowedUser = (uid: string) => {
+    setExcludedUserIds((prev) => prev.filter((id) => id !== uid));
+    setAllowedUserIds((prev) =>
+      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid],
+    );
+  };
+
+  const toggleExcludedUser = (uid: string) => {
+    setAllowedUserIds((prev) => prev.filter((id) => id !== uid));
+    setExcludedUserIds((prev) =>
+      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid],
+    );
+  };
+
+  const handlePublish = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const hasText = plainTextFromHtml(content).length > 0;
+    if (!hasText && media.length === 0 && attachments.length === 0) {
+      setErrorMsg("Please write your post content or attach media/documents.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const payload = {
+        postKind,
+        title: title.trim() || undefined,
+        subtitle: subtitle.trim() || undefined,
+        coverImage: coverImage.trim() || undefined,
+        isFeatured,
+        content,
+        category,
+        tags: parsedTags,
+        authorId: currentUser.id,
+        authorName: previewPost.authorName,
+        authorRole: currentUser.role,
+        orgId: previewPost.orgId,
+        orgName: previewPost.orgName,
+        mediaLayout: resolvedLayout,
+        media,
+        attachments,
+        visibility,
+        allowedUserIds: visibility === "custom" ? allowedUserIds : [],
+        excludedUserIds,
+      };
+
+      if (editingPost) {
+        await updatePost(editingPost.id, payload);
+        navigate(`/blog/${editingPost.id}`);
+      } else {
+        const created = await createPost(payload);
+        navigate(`/blog/${created.id}`);
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to save post.",
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <form onSubmit={handlePublish} className="space-y-6 pb-14">
+      {/* Top Bar */}
+      <div className="bg-white dark:bg-[#0f2231] rounded-2xl border border-[#d6e9f8] dark:border-[#1e3a52] p-4 sm:px-5 sm:py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs">
+        <div className="flex items-start sm:items-center space-x-3 min-w-0">
+          <Link
+            to="/blog"
+            className="p-2 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-[#0078d4] transition shrink-0"
+            title="Back to Journal"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </Link>
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-xl font-extrabold text-slate-900 dark:text-white font-heading truncate">
+              {editingPost ? "Edit Blog Post" : "Write a New Blog Post"}
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Format your article, attach media or documents, and preview before publishing
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full md:w-auto">
+          {/* Write / Split / Preview Switcher */}
+          <div className="grid grid-cols-2 lg:inline-flex rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 p-1">
+            {[
+              { id: "write", label: "Write", icon: <PenLine className="w-3.5 h-3.5" /> },
+              { id: "split", label: "Split", icon: <Columns2 className="w-3.5 h-3.5" />, desktopOnly: true },
+              { id: "preview", label: "Preview", icon: <Eye className="w-3.5 h-3.5" /> },
+            ].map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setViewMode(m.id as "write" | "split" | "preview")}
+                className={`px-3 py-2 sm:py-1.5 rounded-lg text-xs font-semibold flex items-center justify-center space-x-1.5 transition cursor-pointer ${
+                  m.desktopOnly ? "hidden lg:flex" : "flex"
+                } ${
+                  viewMode === m.id
+                    ? "bg-[#0078d4] text-white shadow-2xs"
+                    : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                }`}
+              >
+                {m.icon}
+                <span>{m.label}</span>
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="submit"
+            disabled={isSubmitting}
+            className="px-5 py-2.5 sm:py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-60 text-white text-xs sm:text-sm font-bold transition shadow-xs cursor-pointer font-heading"
+          >
+            {isSubmitting
+              ? "Saving..."
+              : editingPost
+              ? "Save Changes"
+              : "Publish Post"}
+          </button>
+        </div>
+      </div>
+
+      {errorMsg && (
+        <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 font-medium">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Main Editor + Live Preview Grid */}
+      <div
+        className={`grid grid-cols-1 gap-6 items-start ${
+          viewMode === "split" ? "lg:grid-cols-12" : ""
+        }`}
+      >
+        {/* Editor Column */}
+        {viewMode !== "preview" && (
+          <div
+            className={`space-y-5 min-w-0 ${
+              viewMode === "split" ? "lg:col-span-7" : "max-w-4xl mx-auto w-full"
+            }`}
+          >
+            {/* Author / Organization Kind */}
+            {canPostAsOrg && (
+              <div className="bg-white dark:bg-[#0f2231] rounded-2xl border border-[#d6e9f8] dark:border-[#1e3a52] p-4 space-y-3">
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 font-heading block">
+                  Publishing Identity
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setPostKind("personal")}
+                    className={`px-3.5 py-2.5 rounded-xl text-left border text-xs transition cursor-pointer ${
+                      postKind === "personal"
+                        ? "bg-[#f0f7fd] dark:bg-[#132838] border-[#0078d4] text-slate-900 dark:text-white"
+                        : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    <span className="font-bold block">Personal Blog Post</span>
+                    <span className="text-[11px] opacity-80">
+                      Publish as {currentUser.name}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPostKind("organization")}
+                    className={`px-3.5 py-2.5 rounded-xl text-left border text-xs transition cursor-pointer ${
+                      postKind === "organization"
+                        ? "bg-[#f0f7fd] dark:bg-[#132838] border-[#0078d4] text-slate-900 dark:text-white"
+                        : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    <span className="font-bold block">Organization Blog Post</span>
+                    <span className="text-[11px] opacity-80">
+                      {activeOrg?.name || "Institution Journal"}
+                    </span>
+                  </button>
+                </div>
+
+                {postKind === "organization" && manageableOrgs.length > 1 && (
+                  <select
+                    value={selectedOrgId}
+                    onChange={(e) => setSelectedOrgId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f8fafd] dark:bg-[#0a1824] px-3 py-2 text-xs text-slate-800 dark:text-slate-200 outline-none focus:border-[#0078d4]"
+                  >
+                    {manageableOrgs.map((org) => (
+                      <option key={org.id} value={org.id}>
+                        {org.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <label className="flex items-center space-x-2 pt-1 cursor-pointer text-xs text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={isFeatured}
+                    onChange={(e) => setIsFeatured(e.target.checked)}
+                    className="rounded border-slate-300 text-[#0078d4] focus:ring-[#0078d4]"
+                  />
+                  <Bookmark className="w-3.5 h-3.5 text-[#0078d4]" />
+                  <span>Mark as Featured Article on Backpack Journal</span>
+                </label>
+              </div>
+            )}
+
+            {/* Headline, Subtitle, Cover Image & Rich Text */}
+            <div className="bg-white dark:bg-[#0f2231] rounded-2xl border border-[#d6e9f8] dark:border-[#1e3a52] p-5 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Article Headline
+                  </label>
+                  <input
+                    type="text"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="Write a compelling headline..."
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f8fafd] dark:bg-[#0a1824] px-3.5 py-2.5 text-sm font-semibold text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-[#0078d4]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Topic / Category
+                  </label>
+                  <select
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f8fafd] dark:bg-[#0a1824] px-3 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0078d4]"
+                  >
+                    {BLOG_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Subtitle / Summary (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={subtitle}
+                  onChange={(e) => setSubtitle(e.target.value)}
+                  placeholder="A brief one-line summary for readers..."
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f8fafd] dark:bg-[#0a1824] px-3.5 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-[#0078d4]"
+                />
+              </div>
+
+              {/* Cover Banner Image */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Featured Cover Banner (Optional)
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="px-3 py-2 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 hover:border-[#0078d4] text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center space-x-1.5 cursor-pointer transition">
+                    <Upload className="w-3.5 h-3.5 text-[#0078d4]" />
+                    <span>Upload Cover Image</span>
+                    <input
+                      type="file"
+                      className="hidden"
+                      accept="image/*"
+                      onChange={handleCoverUpload}
+                    />
+                  </label>
+                  <input
+                    type="url"
+                    value={coverImage}
+                    onChange={(e) => setCoverImage(e.target.value)}
+                    placeholder="Or paste cover image URL..."
+                    className="flex-1 min-w-[200px] rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f8fafd] dark:bg-[#0a1824] px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-[#0078d4]"
+                  />
+                  {coverImage && (
+                    <button
+                      type="button"
+                      onClick={() => setCoverImage("")}
+                      className="px-2.5 py-2 rounded-xl text-xs text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Rich Text Editor */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Article Body
+                </label>
+                <RichTextEditor value={content} onChange={setContent} />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Tags (comma-separated)
+                </label>
+                <input
+                  type="text"
+                  value={tagsInput}
+                  onChange={(e) => setTagsInput(e.target.value)}
+                  placeholder="e.g. Research, Computer Science, Study Guide"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f8fafd] dark:bg-[#0a1824] px-3.5 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-[#0078d4]"
+                />
+              </div>
+            </div>
+
+            {/* Media Studio + Document Attachments */}
+            <div className="bg-white dark:bg-[#0f2231] rounded-2xl border border-[#d6e9f8] dark:border-[#1e3a52] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 font-heading">
+                  Media Gallery (Image, Video, or Slideshow)
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { id: "none", label: "None", icon: <FileText className="w-3.5 h-3.5" /> },
+                    { id: "image", label: "Image", icon: <ImageIcon className="w-3.5 h-3.5" /> },
+                    { id: "video", label: "Video", icon: <VideoIcon className="w-3.5 h-3.5" /> },
+                    { id: "slideshow", label: "Slideshow", icon: <Layers className="w-3.5 h-3.5" /> },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        const nextLayout = opt.id as BlogMediaLayout;
+                        setMediaLayout(nextLayout);
+                        if (nextLayout === "none") setMedia([]);
+                        else if (nextLayout === "image")
+                          setMedia((prev) => prev.filter((m) => m.type === "image").slice(0, 1));
+                        else if (nextLayout === "video")
+                          setMedia((prev) => prev.filter((m) => m.type === "video").slice(0, 1));
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center space-x-1.5 border transition cursor-pointer ${
+                        mediaLayout === opt.id
+                          ? "bg-[#0078d4] text-white border-[#0078d4]"
+                          : "bg-[#f8fafd] dark:bg-[#0a1824] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                      }`}
+                    >
+                      {opt.icon}
+                      <span>{opt.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {mediaLayout !== "none" && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="px-3 py-2 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 hover:border-[#0078d4] text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center space-x-1.5 cursor-pointer transition">
+                      <Upload className="w-3.5 h-3.5 text-[#0078d4]" />
+                      <span>
+                        {mediaLayout === "video"
+                          ? "Upload Video"
+                          : mediaLayout === "slideshow"
+                          ? "Upload Slides (Multiple)"
+                          : "Upload Image"}
+                      </span>
+                      <input
+                        type="file"
+                        className="hidden"
+                        accept={mediaLayout === "video" ? "video/*" : "image/*"}
+                        multiple={mediaLayout === "slideshow"}
+                        onChange={(e) =>
+                          handleMediaFileUpload(
+                            e,
+                            mediaLayout === "video" ? "video" : "image",
+                          )
+                        }
+                      />
+                    </label>
+                    <span className="text-[11px] text-slate-400">or paste a URL</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                    <input
+                      type="url"
+                      value={mediaUrlInput}
+                      onChange={(e) => setMediaUrlInput(e.target.value)}
+                      placeholder={
+                        mediaLayout === "video"
+                          ? "YouTube, Vimeo, or MP4 URL..."
+                          : "Paste image URL..."
+                      }
+                      className="sm:col-span-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f8fafd] dark:bg-[#0a1824] px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 outline-none focus:border-[#0078d4]"
+                    />
+                    <input
+                      type="text"
+                      value={mediaCaptionInput}
+                      onChange={(e) => setMediaCaptionInput(e.target.value)}
+                      placeholder="Caption (optional)"
+                      className="sm:col-span-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f8fafd] dark:bg-[#0a1824] px-2.5 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 outline-none focus:border-[#0078d4]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddMediaUrl}
+                      disabled={!mediaUrlInput.trim()}
+                      className="px-3 py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-40 text-white text-xs font-bold flex items-center justify-center space-x-1 cursor-pointer transition"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add</span>
+                    </button>
+                  </div>
+
+                  {media.length > 0 && (
+                    <div className="space-y-2">
+                      {media.map((item, idx) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center gap-3 p-2.5 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700"
+                        >
+                          {item.type === "image" ? (
+                            <img
+                              src={item.url}
+                              alt={item.caption || "Preview"}
+                              className="w-12 h-12 rounded-lg object-cover shrink-0"
+                            />
+                          ) : (
+                            <div className="w-12 h-12 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+                              <VideoIcon className="w-5 h-5" />
+                            </div>
+                          )}
+                          <div className="flex-1 min-w-0">
+                            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
+                              {mediaLayout === "slideshow" ? `Slide ${idx + 1}` : item.type.toUpperCase()}
+                              {item.name ? ` · ${item.name}` : ""}
+                            </span>
+                            <input
+                              type="text"
+                              value={item.caption || ""}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setMedia((prev) =>
+                                  prev.map((m) =>
+                                    m.id === item.id ? { ...m, caption: val } : m,
+                                  ),
+                                );
+                              }}
+                              placeholder="Add caption..."
+                              className="w-full mt-0.5 text-xs bg-transparent border-b border-transparent focus:border-[#0078d4] text-slate-800 dark:text-slate-200 outline-none"
+                            />
+                          </div>
+                          <div className="flex items-center space-x-1 shrink-0">
+                            {mediaLayout === "slideshow" && media.length > 1 && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => moveSlide(idx, -1)}
+                                  disabled={idx === 0}
+                                  className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white disabled:opacity-30 cursor-pointer"
+                                >
+                                  <ArrowUp className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => moveSlide(idx, 1)}
+                                  disabled={idx === media.length - 1}
+                                  className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white disabled:opacity-30 cursor-pointer"
+                                >
+                                  <ArrowDown className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setMedia((prev) => prev.filter((m) => m.id !== item.id))
+                              }
+                              className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Attach Downloadable Documents (PDF, DOCX, TXT, etc.) */}
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200 font-heading">
+                    Document Attachments
+                  </span>
+                  <label className="w-full sm:w-auto px-3 py-2 sm:py-1.5 rounded-lg bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 hover:border-[#0078d4] text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center space-x-1.5 cursor-pointer transition">
+                    <Paperclip className="w-3.5 h-3.5 text-[#0078d4]" />
+                    <span>Attach Document (PDF / DOCX / TXT)</span>
+                    <input
+                      type="file"
+                      className="hidden"
+                      multiple
+                      accept=".pdf,.doc,.docx,.txt,.md,.ppt,.pptx,.csv"
+                      onChange={handleAttachmentUpload}
+                    />
+                  </label>
+                </div>
+
+                {attachments.length > 0 && (
+                  <div className="space-y-1.5">
+                    {attachments.map((att) => (
+                      <div
+                        key={att.id}
+                        className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 text-xs"
+                      >
+                        <span className="truncate font-medium text-slate-700 dark:text-slate-200">
+                          {att.name}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAttachments((prev) => prev.filter((a) => a.id !== att.id))
+                          }
+                          className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Audience & Visibility */}
+            <div className="bg-white dark:bg-[#0f2231] rounded-2xl border border-[#d6e9f8] dark:border-[#1e3a52] p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200 font-heading block">
+                    Who Can See This Post?
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Choose who sees it and who is excluded
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAudiencePicker((prev) => !prev)}
+                  className="text-xs font-semibold text-[#0078d4] dark:text-[#04a4ec] hover:underline cursor-pointer"
+                >
+                  {showAudiencePicker
+                    ? "Hide People Picker"
+                    : `Manage People (${allowedUserIds.length + excludedUserIds.length})`}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+                {VISIBILITY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => {
+                      setVisibility(opt.value);
+                      if (opt.value === "custom") setShowAudiencePicker(true);
+                    }}
+                    title={opt.description}
+                    className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex flex-col space-y-1 ${
+                      visibility === opt.value
+                        ? "bg-[#f0f7fd] dark:bg-[#132838] border-[#0078d4] text-[#0078d4] dark:text-[#04a4ec]"
+                        : "bg-[#f8fafd] dark:bg-[#0a1824] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    {opt.icon}
+                    <span className="text-[11px] font-bold leading-tight">
+                      {opt.label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {VISIBILITY_OPTIONS.find((v) => v.value === visibility)?.description}
+                {excludedUserIds.length > 0 && (
+                  <span className="ml-1 text-rose-600 dark:text-rose-400 font-semibold">
+                    · Hidden from {excludedUserIds.length}{" "}
+                    {excludedUserIds.length === 1 ? "person" : "people"}
+                  </span>
+                )}
+              </p>
+
+              {showAudiencePicker && (
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={userSearch}
+                      onChange={(e) => setUserSearch(e.target.value)}
+                      placeholder="Search users by name, email, or role..."
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f8fafd] dark:bg-[#0a1824] pl-8 pr-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 outline-none focus:border-[#0078d4]"
+                    />
+                  </div>
+
+                  <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                    {otherUsers.length === 0 ? (
+                      <p className="text-xs text-slate-400 py-3 text-center">
+                        No matching users found.
+                      </p>
+                    ) : (
+                      otherUsers.map((u) => {
+                        const isAllowed = allowedUserIds.includes(u.id);
+                        const isExcluded = excludedUserIds.includes(u.id);
+                        return (
+                          <div
+                            key={u.id}
+                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700/80 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-semibold text-slate-800 dark:text-slate-100 block truncate">
+                                {u.name}
+                              </span>
+                              <span className="text-[10px] text-slate-400 capitalize">
+                                {u.role.replace("_", " ")} · {u.email}
+                              </span>
+                            </div>
+                            <div className="flex items-center space-x-1.5 shrink-0">
+                              {visibility === "custom" && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleAllowedUser(u.id)}
+                                  className={`px-2 py-1 rounded-md text-[11px] font-semibold flex items-center space-x-1 border cursor-pointer transition ${
+                                    isAllowed
+                                      ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700"
+                                      : "border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-800 dark:hover:text-white"
+                                  }`}
+                                >
+                                  <Check className="w-3 h-3" />
+                                  <span>{isAllowed ? "Allowed" : "Allow"}</span>
+                                </button>
+                              )}
+                              {visibility !== "private" && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleExcludedUser(u.id)}
+                                  className={`px-2 py-1 rounded-md text-[11px] font-semibold flex items-center space-x-1 border cursor-pointer transition ${
+                                    isExcluded
+                                      ? "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-700"
+                                      : "border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600"
+                                  }`}
+                                >
+                                  <EyeOff className="w-3 h-3" />
+                                  <span>{isExcluded ? "Hidden" : "Hide"}</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Live Preview Column */}
+        {viewMode !== "write" && (
+          <div
+            className={`space-y-3 min-w-0 ${
+              viewMode === "split"
+                ? "lg:col-span-5 lg:sticky lg:top-20"
+                : "max-w-3xl mx-auto w-full"
+            }`}
+          >
+            <div className="flex items-center justify-between px-1">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 font-heading flex items-center space-x-1.5">
+                <Eye className="w-3.5 h-3.5 text-[#0078d4]" />
+                <span>Live Post Preview</span>
+              </span>
+              <span className="text-[11px] text-slate-400">
+                Updates as you write
+              </span>
+            </div>
+
+            <BlogPostCard
+              post={previewPost}
+              currentUser={currentUser}
+              canManage={false}
+              isDetailView={true}
+              isPreview={true}
+            />
+          </div>
+        )}
+      </div>
+    </form>
+  );
+};
+
+export default BlogEditorPage;

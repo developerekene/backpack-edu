@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import crypto from "crypto";
+import fs from "fs";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import { AccessToken, RoomServiceClient } from "livekit-server-sdk";
@@ -2990,6 +2991,245 @@ app.get("/api/health", (req, res) => {
     headers: Boolean(getPaystackHeaders()),
     mode: "live",
   });
+});
+
+// ============================================================================
+// Blog & Community Feed Local Persistence + REST API
+// ============================================================================
+interface ServerBlogComment {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorName: string;
+  authorRole: string;
+  text: string;
+  createdAt: string;
+}
+
+interface ServerBlogPost {
+  id: string;
+  postKind: "personal" | "organization";
+  title?: string;
+  subtitle?: string;
+  coverImage?: string;
+  isFeatured?: boolean;
+  content: string;
+  category?: string;
+  tags?: string[];
+  authorId: string;
+  authorName: string;
+  authorRole: string;
+  orgId?: string;
+  orgName?: string;
+  mediaLayout: "none" | "image" | "video" | "slideshow";
+  media: Array<{
+    id: string;
+    type: "image" | "video";
+    url: string;
+    caption?: string;
+    name?: string;
+  }>;
+  attachments?: Array<{
+    id: string;
+    name: string;
+    url: string;
+    size?: number;
+    mimeType?: string;
+  }>;
+  visibility: "public" | "members" | "organization" | "custom" | "private";
+  allowedUserIds?: string[];
+  excludedUserIds?: string[];
+  likes: string[];
+  comments: ServerBlogComment[];
+  sharesCount: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+const BLOG_DATA_DIR = path.join(process.cwd(), ".data");
+const BLOG_DATA_FILE = path.join(BLOG_DATA_DIR, "blog-posts.json");
+
+const readBlogPostsFromDisk = (): ServerBlogPost[] => {
+  try {
+    if (!fs.existsSync(BLOG_DATA_FILE)) return [];
+    const raw = fs.readFileSync(BLOG_DATA_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeBlogPostsToDisk = (posts: ServerBlogPost[]): void => {
+  try {
+    if (!fs.existsSync(BLOG_DATA_DIR)) {
+      fs.mkdirSync(BLOG_DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(BLOG_DATA_FILE, JSON.stringify(posts, null, 2), "utf8");
+  } catch (err) {
+    console.warn("[Blog API] Failed to persist blog posts to disk:", err);
+  }
+};
+
+let blogPostsCache: ServerBlogPost[] = readBlogPostsFromDisk();
+const blogJsonParser = express.json({ limit: "25mb" });
+
+app.get("/api/blog/posts", (_req, res) => {
+  const sorted = [...blogPostsCache].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
+  res.json({ success: true, posts: sorted });
+});
+
+app.get("/api/blog/posts/:id", (req, res) => {
+  const post = blogPostsCache.find((p) => p.id === req.params.id);
+  if (!post) {
+    return res.status(404).json({ success: false, error: "Post not found" });
+  }
+  return res.json({ success: true, post });
+});
+
+app.post("/api/blog/posts", blogJsonParser, (req, res) => {
+  const body = req.body || {};
+  if (!body.content && (!Array.isArray(body.media) || body.media.length === 0)) {
+    return res.status(400).json({ success: false, error: "Post content or media is required" });
+  }
+
+  const now = new Date().toISOString();
+  const newPost: ServerBlogPost = {
+    id: body.id || `post_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    postKind: body.postKind === "organization" ? "organization" : "personal",
+    title: typeof body.title === "string" ? body.title.trim() : "",
+    subtitle: typeof body.subtitle === "string" ? body.subtitle.trim() : undefined,
+    coverImage: typeof body.coverImage === "string" ? body.coverImage : undefined,
+    isFeatured: Boolean(body.isFeatured),
+    content: typeof body.content === "string" ? body.content : "",
+    category: typeof body.category === "string" ? body.category : "General",
+    tags: Array.isArray(body.tags) ? body.tags : [],
+    authorId: String(body.authorId || "anonymous"),
+    authorName: String(body.authorName || "Backpack Member"),
+    authorRole: String(body.authorRole || "student"),
+    orgId: body.orgId ? String(body.orgId) : undefined,
+    orgName: body.orgName ? String(body.orgName) : undefined,
+    mediaLayout: body.mediaLayout || "none",
+    media: Array.isArray(body.media) ? body.media : [],
+    attachments: Array.isArray(body.attachments) ? body.attachments : [],
+    visibility: body.visibility || "public",
+    allowedUserIds: Array.isArray(body.allowedUserIds) ? body.allowedUserIds : [],
+    excludedUserIds: Array.isArray(body.excludedUserIds) ? body.excludedUserIds : [],
+    likes: Array.isArray(body.likes) ? body.likes : [],
+    comments: Array.isArray(body.comments) ? body.comments : [],
+    sharesCount: Number(body.sharesCount || 0),
+    createdAt: body.createdAt || now,
+    updatedAt: now,
+  };
+
+  blogPostsCache = [newPost, ...blogPostsCache.filter((p) => p.id !== newPost.id)];
+  writeBlogPostsToDisk(blogPostsCache);
+  return res.status(201).json({ success: true, post: newPost });
+});
+
+app.put("/api/blog/posts/:id", blogJsonParser, (req, res) => {
+  const idx = blogPostsCache.findIndex((p) => p.id === req.params.id);
+  if (idx === -1) {
+    return res.status(404).json({ success: false, error: "Post not found" });
+  }
+  const updates = req.body || {};
+  const updated: ServerBlogPost = {
+    ...blogPostsCache[idx],
+    ...updates,
+    id: blogPostsCache[idx].id,
+    updatedAt: new Date().toISOString(),
+  };
+  blogPostsCache[idx] = updated;
+  writeBlogPostsToDisk(blogPostsCache);
+  return res.json({ success: true, post: updated });
+});
+
+app.delete("/api/blog/posts/:id", (req, res) => {
+  const before = blogPostsCache.length;
+  blogPostsCache = blogPostsCache.filter((p) => p.id !== req.params.id);
+  if (blogPostsCache.length === before) {
+    return res.status(404).json({ success: false, error: "Post not found" });
+  }
+  writeBlogPostsToDisk(blogPostsCache);
+  return res.json({ success: true });
+});
+
+app.post("/api/blog/posts/:id/like", blogJsonParser, (req, res) => {
+  const idx = blogPostsCache.findIndex((p) => p.id === req.params.id);
+  if (idx === -1) {
+    return res.status(404).json({ success: false, error: "Post not found" });
+  }
+  const userId = String(req.body?.userId || "");
+  if (!userId) {
+    return res.status(400).json({ success: false, error: "userId is required" });
+  }
+  const post = blogPostsCache[idx];
+  const hasLiked = post.likes.includes(userId);
+  const nextLikes = hasLiked
+    ? post.likes.filter((id) => id !== userId)
+    : [...post.likes, userId];
+
+  blogPostsCache[idx] = { ...post, likes: nextLikes };
+  writeBlogPostsToDisk(blogPostsCache);
+  return res.json({ success: true, post: blogPostsCache[idx] });
+});
+
+app.post("/api/blog/posts/:id/comments", blogJsonParser, (req, res) => {
+  const idx = blogPostsCache.findIndex((p) => p.id === req.params.id);
+  if (idx === -1) {
+    return res.status(404).json({ success: false, error: "Post not found" });
+  }
+  const body = req.body || {};
+  const text = String(body.text || "").trim();
+  if (!text) {
+    return res.status(400).json({ success: false, error: "Comment text is required" });
+  }
+  const comment: ServerBlogComment = {
+    id: body.id || `cmt_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
+    postId: req.params.id,
+    authorId: String(body.authorId || "anonymous"),
+    authorName: String(body.authorName || "Backpack Member"),
+    authorRole: String(body.authorRole || "student"),
+    text,
+    createdAt: body.createdAt || new Date().toISOString(),
+  };
+  const post = blogPostsCache[idx];
+  blogPostsCache[idx] = {
+    ...post,
+    comments: [...post.comments, comment],
+  };
+  writeBlogPostsToDisk(blogPostsCache);
+  return res.status(201).json({ success: true, comment, post: blogPostsCache[idx] });
+});
+
+app.delete("/api/blog/posts/:id/comments/:commentId", (req, res) => {
+  const idx = blogPostsCache.findIndex((p) => p.id === req.params.id);
+  if (idx === -1) {
+    return res.status(404).json({ success: false, error: "Post not found" });
+  }
+  const post = blogPostsCache[idx];
+  blogPostsCache[idx] = {
+    ...post,
+    comments: post.comments.filter((c) => c.id !== req.params.commentId),
+  };
+  writeBlogPostsToDisk(blogPostsCache);
+  return res.json({ success: true, post: blogPostsCache[idx] });
+});
+
+app.post("/api/blog/posts/:id/share", (req, res) => {
+  const idx = blogPostsCache.findIndex((p) => p.id === req.params.id);
+  if (idx === -1) {
+    return res.status(404).json({ success: false, error: "Post not found" });
+  }
+  const post = blogPostsCache[idx];
+  blogPostsCache[idx] = {
+    ...post,
+    sharesCount: (post.sharesCount || 0) + 1,
+  };
+  writeBlogPostsToDisk(blogPostsCache);
+  return res.json({ success: true, post: blogPostsCache[idx] });
 });
 
 // Vite Middleware for development & static serving for production

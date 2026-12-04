@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef } from "react";
 import { useLocation } from "react-router-dom";
 import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
+import { LoadingSpinner } from "./LoadingImage";
 
 export const GlobalLoader: React.FC = () => {
   const location = useLocation();
@@ -66,7 +67,7 @@ export const GlobalLoader: React.FC = () => {
   if (isFirstLaunch) {
     return (
       <div className="fixed inset-0 z-100 flex flex-col items-center justify-center bg-slate-50 dark:bg-slate-900">
-        <div className="w-12 h-12 border-4 border-indigo-600/20 border-t-indigo-600 rounded-full animate-spin mb-4"></div>
+        <LoadingSpinner size="lg" className="mb-4" />
       </div>
     );
   }

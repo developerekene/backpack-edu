@@ -1,0 +1,520 @@
+import React, { useState } from "react";
+import { Link } from "react-router-dom";
+import {
+  Heart,
+  MessageSquare,
+  Share2,
+  MoreHorizontal,
+  Globe,
+  Users,
+  Building2,
+  UserCheck,
+  Lock,
+  Pencil,
+  Trash2,
+  Link2,
+  Check,
+  Send,
+  ExternalLink,
+  Clock,
+  FileText,
+  Download,
+  Bookmark,
+} from "lucide-react";
+import { BlogPost, User } from "../../../types";
+import {
+  estimateReadingTime,
+  formatRelativeTime,
+  sanitizeBlogHtml,
+} from "../../../lib/blogStore";
+import { BlogMediaViewer } from "./BlogMediaViewer";
+import { LoadingImage } from "../LoadingImage";
+
+interface BlogPostCardProps {
+  post: BlogPost;
+  currentUser: User | null;
+  canManage: boolean;
+  isDetailView?: boolean;
+  isPreview?: boolean;
+  onEdit?: (post: BlogPost) => void;
+  onDelete?: (postId: string) => void;
+  onToggleLike?: (postId: string) => void;
+  onAddComment?: (postId: string, text: string) => Promise<void>;
+  onDeleteComment?: (postId: string, commentId: string) => void;
+  onShare?: (postId: string) => void;
+}
+
+const VISIBILITY_META: Record<
+  BlogPost["visibility"],
+  { label: string; icon: React.ReactNode }
+> = {
+  public: { label: "Public", icon: <Globe className="w-3 h-3" /> },
+  members: { label: "Members", icon: <Users className="w-3 h-3" /> },
+  organization: { label: "Org Only", icon: <Building2 className="w-3 h-3" /> },
+  custom: { label: "Selected", icon: <UserCheck className="w-3 h-3" /> },
+  private: { label: "Only Me", icon: <Lock className="w-3 h-3" /> },
+};
+
+export const BlogPostCard: React.FC<BlogPostCardProps> = ({
+  post,
+  currentUser,
+  canManage,
+  isDetailView = false,
+  isPreview = false,
+  onEdit,
+  onDelete,
+  onToggleLike,
+  onAddComment,
+  onDeleteComment,
+  onShare,
+}) => {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [commentsOpen, setCommentsOpen] = useState(isDetailView);
+  const [commentText, setCommentText] = useState("");
+  const [submittingComment, setSubmittingComment] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const isLiked = Boolean(currentUser?.id && post.likes.includes(currentUser.id));
+  const visMeta = VISIBILITY_META[post.visibility] || VISIBILITY_META.public;
+  const readingTime = estimateReadingTime(post.content);
+  const safeHtml = sanitizeBlogHtml(post.content);
+
+  const postShareUrl =
+    typeof window !== "undefined"
+      ? `${window.location.origin}/blog/${post.id}`
+      : `/blog/${post.id}`;
+
+  const handleCopyShareLink = async () => {
+    if (isPreview) return;
+    try {
+      await navigator.clipboard.writeText(postShareUrl);
+      setCopiedLink(true);
+      onShare?.(post.id);
+      setTimeout(() => setCopiedLink(false), 2400);
+    } catch {
+      onShare?.(post.id);
+    }
+  };
+
+  const handleCommentSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isPreview || !commentText.trim() || submittingComment || !onAddComment) return;
+    setSubmittingComment(true);
+    try {
+      await onAddComment(post.id, commentText);
+      setCommentText("");
+      setCommentsOpen(true);
+    } finally {
+      setSubmittingComment(false);
+    }
+  };
+
+  return (
+    <article className="bg-white dark:bg-[#0f2231] rounded-2xl border border-[#d6e9f8] dark:border-[#1e3a52] shadow-xs overflow-hidden transition-colors">
+      {/* Optional Featured Cover Image */}
+      {post.coverImage && (
+        <div className="relative w-full aspect-[16/9] sm:aspect-[21/9] max-h-[300px] bg-slate-100 dark:bg-slate-950 overflow-hidden border-b border-slate-200 dark:border-slate-800">
+          <LoadingImage
+            src={post.coverImage}
+            alt={post.title || "Featured cover"}
+            wrapperClassName="w-full h-full"
+            className="w-full h-full object-cover"
+          />
+          {post.isFeatured && (
+            <span className="absolute top-3 left-3 z-20 px-2.5 py-1 rounded-lg bg-slate-950/80 backdrop-blur-xs text-white text-[10px] font-bold uppercase tracking-wider flex items-center space-x-1">
+              <Bookmark className="w-3 h-3 text-[#04a4ec]" />
+              <span>Featured</span>
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Author & Meta Header */}
+      <div className="px-5 pt-5 pb-3 flex items-start justify-between gap-3">
+        <div className="flex items-start space-x-3 min-w-0">
+          <div
+            className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm shrink-0 ${
+              post.postKind === "organization"
+                ? "bg-[#0078d4] text-white"
+                : post.authorRole === "instructor"
+                ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30"
+                : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
+            }`}
+          >
+            {post.postKind === "organization" ? (
+              <Building2 className="w-4 h-4" />
+            ) : (
+              (post.authorName || "B").charAt(0).toUpperCase()
+            )}
+          </div>
+
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-bold text-sm text-slate-900 dark:text-white font-heading truncate">
+                {post.authorName}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide ${
+                  post.postKind === "organization"
+                    ? "bg-[#e2f0fb] dark:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec]"
+                    : post.authorRole === "instructor"
+                    ? "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300"
+                    : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                }`}
+              >
+                {post.postKind === "organization"
+                  ? "Organization"
+                  : post.authorRole.replace("_", " ")}
+              </span>
+              {post.category && (
+                <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] font-medium">
+                  {post.category}
+                </span>
+              )}
+              {post.isFeatured && !post.coverImage && (
+                <span className="px-2 py-0.5 rounded-md bg-[#f0f7fd] dark:bg-[#132838] text-[#0078d4] dark:text-[#04a4ec] text-[10px] font-semibold">
+                  Featured
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              {isPreview ? (
+                <span>Just now</span>
+              ) : (
+                <Link
+                  to={`/blog/${post.id}`}
+                  className="hover:underline hover:text-[#0078d4] dark:hover:text-[#04a4ec]"
+                >
+                  {formatRelativeTime(post.createdAt)}
+                </Link>
+              )}
+              <span>·</span>
+              <span className="inline-flex items-center space-x-1">
+                <Clock className="w-3 h-3" />
+                <span>{readingTime}</span>
+              </span>
+              <span>·</span>
+              <span className="inline-flex items-center space-x-1" title="Audience visibility">
+                {visMeta.icon}
+                <span>{visMeta.label}</span>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Actions Menu */}
+        {!isPreview && (
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              aria-label="Post options"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+
+            {menuOpen && (
+              <div className="absolute right-0 mt-1 w-44 bg-white dark:bg-[#132838] border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg z-20 py-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    handleCopyShareLink();
+                  }}
+                  className="w-full px-3 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center space-x-2 cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5 text-[#0078d4]" />
+                  <span>Copy post link</span>
+                </button>
+
+                {!isDetailView && (
+                  <Link
+                    to={`/blog/${post.id}`}
+                    onClick={() => setMenuOpen(false)}
+                    className="w-full px-3 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center space-x-2"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Open full article</span>
+                  </Link>
+                )}
+
+                {canManage && onEdit && onDelete && (
+                  <>
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-700/70" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onEdit(post);
+                      }}
+                      className="w-full px-3 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center space-x-2 cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Edit post</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onDelete(post.id);
+                      }}
+                      className="w-full px-3 py-2 text-left text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center space-x-2 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete post</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Body */}
+      <div className="px-5 pb-4">
+        {post.title && (
+          <h3 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white font-heading mb-1 leading-snug">
+            {isDetailView || isPreview ? (
+              post.title
+            ) : (
+              <Link
+                to={`/blog/${post.id}`}
+                className="hover:text-[#0078d4] dark:hover:text-[#04a4ec] transition-colors"
+              >
+                {post.title}
+              </Link>
+            )}
+          </h3>
+        )}
+
+        {post.subtitle && (
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-body mb-3 leading-relaxed">
+            {post.subtitle}
+          </p>
+        )}
+
+        {safeHtml && (
+          <div
+            className="text-sm text-slate-700 dark:text-slate-200 font-body leading-relaxed
+              [&_h2]:text-lg [&_h2]:font-bold [&_h2]:font-heading [&_h2]:text-slate-900 dark:[&_h2]:text-white [&_h2]:mt-4 [&_h2]:mb-2
+              [&_h3]:text-base [&_h3]:font-bold [&_h3]:font-heading [&_h3]:text-slate-900 dark:[&_h3]:text-white [&_h3]:mt-3 [&_h3]:mb-1.5
+              [&_p]:mb-2.5 last:[&_p]:mb-0
+              [&_ul]:list-disc [&_ul]:pl-6 [&_ul]:my-2.5 [&_ul]:space-y-1
+              [&_ol]:list-decimal [&_ol]:pl-6 [&_ol]:my-2.5 [&_ol]:space-y-1
+              [&_blockquote]:border-l-4 [&_blockquote]:border-[#0078d4] [&_blockquote]:pl-4 [&_blockquote]:py-1 [&_blockquote]:my-3 [&_blockquote]:italic [&_blockquote]:text-slate-600 dark:[&_blockquote]:text-slate-300
+              [&_a]:text-[#0078d4] dark:[&_a]:text-[#04a4ec] [&_a]:underline"
+            dangerouslySetInnerHTML={{ __html: safeHtml }}
+          />
+        )}
+
+        {/* Tags */}
+        {post.tags && post.tags.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 mt-3">
+            {post.tags.map((tag) => (
+              <span
+                key={tag}
+                className="text-[11px] font-medium text-[#0078d4] dark:text-[#04a4ec] bg-[#f0f7fd] dark:bg-[#132838] px-2 py-0.5 rounded-md"
+              >
+                #{tag}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Media (Image, Video, or Slideshow) */}
+        <BlogMediaViewer layout={post.mediaLayout} media={post.media} />
+
+        {/* Downloadable Document Attachments */}
+        {post.attachments && post.attachments.length > 0 && (
+          <div className="mt-3 space-y-2">
+            {post.attachments.map((att) => (
+              <a
+                key={att.id}
+                href={att.url}
+                download={att.name}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700/80 hover:border-[#0078d4] transition group"
+              >
+                <div className="flex items-center space-x-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-[#e2f0fb] dark:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec] flex items-center justify-center shrink-0">
+                    <FileText className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 block truncate group-hover:text-[#0078d4] dark:group-hover:text-[#04a4ec]">
+                      {att.name}
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      Attached document
+                      {att.size ? ` · ${Math.max(1, Math.round(att.size / 1024))} KB` : ""}
+                    </span>
+                  </div>
+                </div>
+                <Download className="w-4 h-4 text-slate-400 group-hover:text-[#0078d4] shrink-0" />
+              </a>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Counts Summary */}
+      {!isPreview && (post.likes.length > 0 || post.comments.length > 0 || post.sharesCount > 0) && (
+        <div className="px-5 py-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+          <span>
+            {post.likes.length > 0
+              ? `${post.likes.length} ${post.likes.length === 1 ? "like" : "likes"}`
+              : ""}
+          </span>
+          <div className="flex items-center space-x-3">
+            {post.comments.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setCommentsOpen((prev) => !prev)}
+                className="hover:underline cursor-pointer"
+              >
+                {post.comments.length}{" "}
+                {post.comments.length === 1 ? "comment" : "comments"}
+              </button>
+            )}
+            {post.sharesCount > 0 && (
+              <span>
+                {post.sharesCount}{" "}
+                {post.sharesCount === 1 ? "share" : "shares"}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Action Bar */}
+      <div className="px-3 py-1.5 border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-1">
+        <button
+          type="button"
+          onClick={() => !isPreview && currentUser && onToggleLike?.(post.id)}
+          disabled={isPreview || !currentUser}
+          title={currentUser ? "Like post" : "Sign in to like posts"}
+          className={`py-2 rounded-xl text-xs font-semibold flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60 ${
+            isLiked
+              ? "text-rose-600 dark:text-rose-400 bg-rose-50/70 dark:bg-rose-950/20"
+              : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70"
+          }`}
+        >
+          <Heart className={`w-4 h-4 ${isLiked ? "fill-current" : ""}`} />
+          <span>{isLiked ? "Liked" : "Like"}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => !isPreview && setCommentsOpen((prev) => !prev)}
+          disabled={isPreview}
+          className="py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60"
+        >
+          <MessageSquare className="w-4 h-4" />
+          <span>Comment</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleCopyShareLink}
+          disabled={isPreview}
+          className="py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60"
+        >
+          {copiedLink ? (
+            <>
+              <Check className="w-4 h-4 text-emerald-500" />
+              <span className="text-emerald-600 dark:text-emerald-400">
+                Link Copied
+              </span>
+            </>
+          ) : (
+            <>
+              <Share2 className="w-4 h-4" />
+              <span>Share</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Comments Section */}
+      {!isPreview && commentsOpen && (
+        <div className="px-5 py-4 bg-[#f8fafd] dark:bg-[#0b1926] border-t border-slate-200 dark:border-slate-800 space-y-3">
+          {currentUser ? (
+            <form onSubmit={handleCommentSubmit} className="flex items-center gap-2">
+              <input
+                type="text"
+                value={commentText}
+                onChange={(e) => setCommentText(e.target.value)}
+                placeholder="Write a comment..."
+                className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0f2231] px-3.5 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-[#0078d4]"
+              />
+              <button
+                type="submit"
+                disabled={!commentText.trim() || submittingComment}
+                className="px-3.5 py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-40 text-white text-xs font-bold flex items-center space-x-1 cursor-pointer transition"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Post</span>
+              </button>
+            </form>
+          ) : (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              <Link to="/login" className="text-[#0078d4] dark:text-[#04a4ec] font-semibold hover:underline">
+                Sign in
+              </Link>{" "}
+              to like or comment on this post.
+            </p>
+          )}
+
+          {post.comments.length === 0 ? (
+            <p className="text-xs text-slate-400">
+              No comments yet. Start the conversation.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {post.comments.map((cmt) => {
+                const canDeleteCmt =
+                  canManage || (currentUser?.id && cmt.authorId === currentUser.id);
+                return (
+                  <div
+                    key={cmt.id}
+                    className="flex items-start justify-between gap-2 p-3 rounded-xl bg-white dark:bg-[#0f2231] border border-slate-200/80 dark:border-slate-800"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center space-x-1.5">
+                        <span className="text-xs font-bold text-slate-900 dark:text-white">
+                          {cmt.authorName}
+                        </span>
+                        <span className="text-[10px] text-slate-400 capitalize">
+                          {cmt.authorRole.replace("_", " ")}
+                        </span>
+                        <span className="text-[10px] text-slate-400">
+                          · {formatRelativeTime(cmt.createdAt)}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-700 dark:text-slate-200 mt-1 leading-relaxed">
+                        {cmt.text}
+                      </p>
+                    </div>
+                    {canDeleteCmt && onDeleteComment && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteComment(post.id, cmt.id)}
+                        className="p-1 text-slate-400 hover:text-rose-500 shrink-0 cursor-pointer"
+                        title="Delete comment"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </article>
+  );
+};
