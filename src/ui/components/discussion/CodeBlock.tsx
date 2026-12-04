@@ -1,9 +1,9 @@
-import React, { useState } from "react";
+import React, { Suspense, lazy, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import { Copy, Check } from "lucide-react";
+
+const LazyPrismHighlighter = lazy(() => import("./LazyPrismHighlighter"));
 
 function CodeBlockRenderer({
   language,
@@ -42,13 +42,15 @@ function CodeBlockRenderer({
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
-      <SyntaxHighlighter
-        language={language || "text"}
-        style={oneDark}
-        customStyle={{ margin: 0, fontSize: "0.8rem" }}
+      <Suspense
+        fallback={
+          <pre className="p-3 m-0 text-[0.8rem] font-mono bg-slate-900 text-slate-200 overflow-x-auto">
+            <code>{value}</code>
+          </pre>
+        }
       >
-        {value}
-      </SyntaxHighlighter>
+        <LazyPrismHighlighter language={language || "text"} value={value} />
+      </Suspense>
     </div>
   );
 }

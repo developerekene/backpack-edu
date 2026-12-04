@@ -49,6 +49,7 @@ export const CourseJoinModal: React.FC<CourseJoinModalProps> = ({
     const [documents, setDocuments] = useState<Record<string, string>>({});
     const [loading, setLoading] = useState(false);
     const [paymentSuccess, setPaymentSuccess] = useState(!feeRequired);
+    const [paymentReference, setPaymentReference] = useState('');
     const [isDisclosureAcknowledged, setIsDisclosureAcknowledged] = useState(false);
 
     if (!currentUser) return null;
@@ -72,9 +73,26 @@ export const CourseJoinModal: React.FC<CourseJoinModalProps> = ({
             });
 
             // 2. Check if an existing request exists or create an approved enrollment
+            const isFeeWaivedByOrg = invite.requiresPayment === false && (course.price || 0) > 0;
+            const didPayViaBackpack = feeRequired && paymentSuccess && (course.price || 0) > 0;
+            const actualPaidAmount = didPayViaBackpack ? baseTuitionAmount : 0;
+            const paidAtIso = didPayViaBackpack ? new Date().toISOString() : undefined;
+
             const existingReq = enrollmentRequests.find(r => r.userId === currentUser.id && r.courseId === course.id);
             if (existingReq) {
-                await updateEnrollmentRequest(existingReq.id, 'approved', feeRequired ? 'paid' : 'paid');
+                await updateEnrollmentRequest(
+                    existingReq.id,
+                    'approved',
+                    'paid',
+                    undefined,
+                    {
+                        feeWaived: isFeeWaivedByOrg,
+                        paidViaBackpack: didPayViaBackpack,
+                        paidAmount: actualPaidAmount,
+                        ...(didPayViaBackpack && paymentReference ? { paymentReference } : {}),
+                        ...(paidAtIso ? { paidAt: paidAtIso } : {}),
+                    },
+                );
             } else {
                 await addEnrollmentRequest({
                     id: generateId('req'),
@@ -85,8 +103,13 @@ export const CourseJoinModal: React.FC<CourseJoinModalProps> = ({
                     courseId: course.id,
                     courseTitle: course.title,
                     status: 'approved',
-                    paymentStatus: feeRequired ? 'paid' : 'paid',
+                    paymentStatus: 'paid',
                     paymentMethod,
+                    feeWaived: isFeeWaivedByOrg,
+                    paidViaBackpack: didPayViaBackpack,
+                    paidAmount: actualPaidAmount,
+                    paymentReference: didPayViaBackpack && paymentReference ? paymentReference : undefined,
+                    paidAt: paidAtIso,
                     documents,
                     appliedAt: new Date().toISOString()
                 });
@@ -298,7 +321,10 @@ export const CourseJoinModal: React.FC<CourseJoinModalProps> = ({
                                         courseId={course.id}
                                         courseTitle={course.title}
                                         studentName={currentUser.name}
-                                        onSuccess={() => setPaymentSuccess(true)}
+                                        onSuccess={(ref) => {
+                                            setPaymentReference(ref || '');
+                                            setPaymentSuccess(true);
+                                        }}
                                         onClose={() => {}}
                                         disabled={!isDisclosureAcknowledged}
                                         className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl font-bold text-xs transition flex items-center justify-center space-x-2 shadow-md shadow-emerald-600/20"

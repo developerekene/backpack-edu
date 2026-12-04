@@ -7,15 +7,41 @@ export const AnalyticsOverview = ({ courses, progressData, enrollmentRequests = 
     const orgCourseIds = courses.map(c => c.id);
     const approvedEnrollments = enrollmentRequests.filter(req => req.status === 'approved' && orgCourseIds.includes(req.courseId));
 
-    // Calculate actual revenue
+    // Calculate actual revenue paid strictly through Backpack (never count waived fees or unpaid enrollments)
     const totalRevenue = approvedEnrollments.reduce((acc, req) => {
         const course = courses.find(c => c.id === req.courseId);
-        if (!course) return acc;
+        if (!course || (course.price || 0) <= 0) return acc;
 
-        let price = course.price;
-        if (req.paymentMethod === 'installment') {
-            price = Math.ceil(course.price / 3); // simplistic for first installment
+        // Exclude explicitly waived fees, non-Backpack enrollments, unpaid requests, and donation-sponsored spots
+        if (req.feeWaived === true || req.paidViaBackpack === false) return acc;
+        if (req.paymentStatus !== 'paid') return acc;
+        if ((course.fundingModel === 'donations_sponsorships' || req.isSponsored) && req.paidViaBackpack !== true) {
+            return acc;
         }
+
+        // Cross-check invited org members with waived fees (including legacy enrollments before feeWaived flag)
+        const matchingMember = orgMembers.find((m) => {
+            const matchesUser =
+                (m.userId && m.userId === req.userId) ||
+                (req.userEmail && m.email?.toLowerCase() === req.userEmail.toLowerCase());
+            const matchesOrgOrCourse =
+                m.orgId === req.orgId ||
+                m.orgId === course.orgId ||
+                Boolean(m.courseIds?.includes(req.courseId));
+            return Boolean(matchesUser && matchesOrgOrCourse);
+        });
+        if (matchingMember?.requiresPayment === false && req.paidViaBackpack !== true && !req.paymentReference) {
+            return acc;
+        }
+
+        if (typeof req.paidAmount === 'number') {
+            return acc + Math.max(0, req.paidAmount);
+        }
+
+        const price =
+            req.paymentMethod === 'installment'
+                ? Math.round((course.price / 3) * 100) / 100
+                : course.price;
         return acc + (price || 0);
     }, 0);
 

@@ -509,6 +509,11 @@ export interface EnrollmentRequest {
   isSponsored?: boolean;
   sponsorName?: string;
   sponsorEmail?: string;
+  feeWaived?: boolean;
+  paidViaBackpack?: boolean;
+  paidAmount?: number;
+  paymentReference?: string;
+  paidAt?: string;
   accommodations?: SpecialNeedsAccommodations;
 }
 
@@ -1003,7 +1008,13 @@ export type EventFormatCategory =
   | "workshop"
   | "seminar"
   | "lecture"
+  | "meeting"
   | "other";
+
+export type EventScheduleType =
+  | "fixed"
+  | "continuous_anytime"
+  | "continuous_weekly";
 
 export interface EventCreator {
   id: string;
@@ -1050,8 +1061,13 @@ export interface AppEvent {
   subject: string;
   description?: string;
   date: string;
+  endDate?: string;
   time: string;
   startTime?: string;
+  endTime?: string;
+  scheduleType?: EventScheduleType;
+  recurringDays?: number[];
+  bannerUrl?: string;
   location: string;
   link?: string;
   roomName?: string;
@@ -1081,6 +1097,69 @@ export interface AppEvent {
   approvedBy?: string;
   rejectedAt?: string;
   rejectionReason?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type BlogVisibility =
+  | "public"
+  | "members"
+  | "organization"
+  | "custom"
+  | "private";
+
+export type BlogMediaLayout = "none" | "image" | "video" | "slideshow";
+
+export interface BlogMediaItem {
+  id: string;
+  type: "image" | "video";
+  url: string;
+  caption?: string;
+  name?: string;
+}
+
+export interface BlogComment {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorName: string;
+  authorRole: Role;
+  text: string;
+  createdAt: string;
+}
+
+export interface BlogAttachmentItem {
+  id: string;
+  name: string;
+  url: string;
+  size?: number;
+  mimeType?: string;
+}
+
+export interface BlogPost {
+  id: string;
+  postKind: "personal" | "organization";
+  title?: string;
+  subtitle?: string;
+  coverImage?: string;
+  isFeatured?: boolean;
+  content: string;
+  category?: string;
+  tags?: string[];
+  authorId: string;
+  authorName: string;
+  authorRole: Role;
+  orgId?: string;
+  orgName?: string;
+  mediaLayout: BlogMediaLayout;
+  media: BlogMediaItem[];
+  attachments?: BlogAttachmentItem[];
+  visibility: BlogVisibility;
+  allowedUserIds?: string[];
+  excludedUserIds?: string[];
+  likes: string[];
+  comments: BlogComment[];
+  sharesCount: number;
   createdAt: string;
   updatedAt?: string;
 }

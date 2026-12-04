@@ -111,6 +111,7 @@ interface EventContextType {
   requestJoinEvent: (
     eventId: string,
     participant: EventAttendeeInput,
+    options?: { forceRequest?: boolean },
   ) => Promise<void>;
   leaveWaitingRoom: (eventId: string, userId: string) => Promise<void>;
   acceptWaitingRoomUser: (eventId: string, userId: string) => Promise<void>;
@@ -316,7 +317,13 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         subject: input.subject,
         description: input.description,
         date: input.date,
+        endDate: input.endDate,
         time: input.time,
+        startTime: input.startTime,
+        endTime: input.endTime,
+        scheduleType: input.scheduleType || "fixed",
+        recurringDays: input.recurringDays,
+        bannerUrl: input.bannerUrl,
         location: input.location,
         link: input.link,
         roomName,
@@ -650,15 +657,20 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
   );
 
   const requestJoinEvent = useCallback(
-    async (eventId: string, participant: EventAttendeeInput) => {
+    async (
+      eventId: string,
+      participant: EventAttendeeInput,
+      options?: { forceRequest?: boolean },
+    ) => {
       const isSpeaker = isGuestSpeakerParticipant(participant);
+      const forceRequest = Boolean(options?.forceRequest);
       await mutateEventInBackend(eventId, (evt) => {
         const existingQueue = [...(evt.waitingRoom ?? [])];
         const idx = existingQueue.findIndex(
           (w) => w.userId === participant.id,
         );
-        // Preserve already-admitted status, except guest speakers require re-admission on every live session
-        if (idx >= 0 && existingQueue[idx].status === "admitted") {
+        // Preserve already-admitted status unless user explicitly resubmitted / changed info or guest speaker needs per-session admission
+        if (!forceRequest && idx >= 0 && existingQueue[idx].status === "admitted") {
           const prevEntry = existingQueue[idx];
           const speakerStillValid =
             evt.liveSessionActive &&
@@ -683,9 +695,14 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         } else {
           existingQueue.push(entry);
         }
+        // When forcing a new waiting list request (e.g. link reuse after kick or info edit), require fresh host approval
+        const nextAttendees = forceRequest
+          ? (evt.attendees ?? []).filter((a) => a.userId !== participant.id)
+          : evt.attendees;
         return {
           ...evt,
           waitingRoom: existingQueue,
+          attendees: nextAttendees,
           updatedAt: new Date().toISOString(),
         };
       });

@@ -285,6 +285,7 @@ interface AppState {
   fetchAllUsersFromBackend: () => Promise<User[]>;
   suspendUser: (userId: string, reason?: string) => Promise<void>;
   reactivateUser: (userId: string) => Promise<void>;
+  verifyOrganizationKyc: (userId: string, verified: boolean) => Promise<void>;
   deleteUserAccount: (userId: string) => Promise<void>;
   notifySuperAdmins: (
     notif: Omit<AppNotification, "id" | "createdAt" | "read">,
@@ -966,6 +967,24 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         return Array.from(map.values());
       };
 
+      const dedupeEventsByRecency = (arr: AppEvent[]): AppEvent[] => {
+        const map = new Map<string, AppEvent>();
+        arr.forEach((item) => {
+          if (!item?.id) return;
+          const prev = map.get(item.id);
+          if (!prev) {
+            map.set(item.id, item);
+            return;
+          }
+          const prevTime = Date.parse(String(prev.updatedAt || prev.createdAt || "")) || 0;
+          const nextTime = Date.parse(String(item.updatedAt || item.createdAt || "")) || 0;
+          if (nextTime >= prevTime) {
+            map.set(item.id, item);
+          }
+        });
+        return Array.from(map.values());
+      };
+
       const mergeAttendanceRecords = (records: AttendanceRecord[]): AttendanceRecord[] => {
         const map = new Map<string, AttendanceRecord>();
         records.forEach((rec) => {
@@ -1040,7 +1059,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         setOrganizations,
       );
       updateAndCache("courses", dedupeById(allCourses), setCourses);
-      updateAndCache("events", dedupeById(allAppEvents), setAppEvents);
+      updateAndCache("events", dedupeEventsByRecency(allAppEvents), setAppEvents);
       updateAndCache(
         "enrollmentRequests",
         dedupeById(allEnrollmentRequests),
@@ -1338,6 +1357,38 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       );
     setAllUsers(applyReactivate);
     setAllPlatformUsers(applyReactivate);
+  };
+
+  const verifyOrganizationKyc = async (userId: string, verified: boolean) => {
+    const existingOrg = organizations.find(
+      (o) => o.id === userId || o.ownerId === userId,
+    );
+    const targetUid =
+      existingOrg?.ownerId ||
+      existingOrg?.id ||
+      (userId.startsWith("org_") ? userId.replace("org_", "") : userId);
+
+    if (targetUid) {
+      await updateBackpackPersonalInfo(targetUid, {
+        kycVerified: verified,
+      });
+    }
+
+    setOrganizations((prev) =>
+      prev.map((o) =>
+        o.id === userId || o.ownerId === userId || o.id === targetUid
+          ? { ...o, kycVerified: verified }
+          : o,
+      ),
+    );
+    const applyKyc = (list: User[]) =>
+      list.map((u) =>
+        u.id === userId || u.id === targetUid
+          ? { ...u, kycVerified: verified }
+          : u,
+      );
+    setAllUsers(applyKyc);
+    setAllPlatformUsers(applyKyc);
   };
 
   const deleteUserAccount = async (userId: string) => {
@@ -2451,10 +2502,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     status?: "approved" | "rejected" | "cancelled" | "pending",
     paymentStatus?: "unpaid" | "paid",
     rejectionReason?: string,
+    extraUpdates?: Partial<EnrollmentRequest>,
   ) => {
     const req = enrollmentRequests.find((r) => r.id === id);
     if (!req) return;
-    const updates: Partial<EnrollmentRequest> = {};
+    const updates: Partial<EnrollmentRequest> = { ...(extraUpdates || {}) };
     if (status) updates.status = status;
     if (paymentStatus) updates.paymentStatus = paymentStatus;
     if (status === "rejected") {
@@ -5206,6 +5258,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         fetchAllUsersFromBackend,
         suspendUser,
         reactivateUser,
+        verifyOrganizationKyc,
         deleteUserAccount,
         notifySuperAdmins,
         submitSuspensionQuery,

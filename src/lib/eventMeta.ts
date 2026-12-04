@@ -76,6 +76,7 @@ export const EVENT_FORMAT_OPTIONS: {
   label: string;
 }[] = [
   { value: "webinar", label: "Webinar" },
+  { value: "meeting", label: "Meetings" },
   { value: "summit", label: "Summit" },
   { value: "workshop", label: "Workshop" },
   { value: "seminar", label: "Seminar" },
@@ -85,6 +86,7 @@ export const EVENT_FORMAT_OPTIONS: {
 
 export const EVENT_FORMAT_LABELS: Record<EventFormatCategory, string> = {
   webinar: "Webinar",
+  meeting: "Meetings",
   summit: "Summit",
   workshop: "Workshop",
   seminar: "Seminar",
@@ -107,6 +109,7 @@ export const normaliseEventFormat = (
 ): EventFormatCategory => {
   if (
     value === "webinar" ||
+    value === "meeting" ||
     value === "summit" ||
     value === "workshop" ||
     value === "seminar" ||

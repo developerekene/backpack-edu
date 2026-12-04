@@ -132,49 +132,10 @@ body.high-contrast-mode {
   scrollbar-width: none;
 }
 
-/* LiveKit Chat Close Button Visibility & Bottom Control Bar Single-Leave Cleanup */
-.lk-video-conference .lk-chat {
-  z-index: 45 !important;
-}
-
-.lk-video-conference .lk-chat-header {
-  display: flex !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-  padding: 0.75rem 1rem !important;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
-}
-
-.lk-video-conference .lk-chat-header .lk-close-button {
-  position: static !important;
-  transform: none !important;
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  gap: 0.35rem;
-  min-height: 32px !important;
-  padding: 0.25rem 0.65rem !important;
-  border-radius: 0.5rem !important;
-  background-color: rgba(51, 65, 85, 0.92) !important;
-  color: #ffffff !important;
-  border: 1px solid rgba(148, 163, 184, 0.35) !important;
-  opacity: 1 !important;
-  visibility: visible !important;
-  cursor: pointer !important;
-}
-
-.lk-video-conference .lk-chat-header .lk-close-button:hover {
-  background-color: rgba(71, 85, 105, 1) !important;
-}
-
-@media (max-width: 640px) {
-  .lk-video-conference .lk-chat {
-    position: absolute !important;
-    inset: 0 0 var(--lk-control-bar-height, 64px) 0 !important;
-    width: 100% !important;
-    max-width: 100% !important;
-    z-index: 45 !important;
-  }
+/* Hide LiveKit's internal ephemeral chat drawer & toggle in favor of persistent synced chat */
+.lk-video-conference .lk-chat,
+.lk-video-conference .lk-control-bar .lk-chat-toggle {
+  display: none !important;
 }
 
 .lk-video-conference .lk-control-bar > .lk-disconnect-button {

@@ -1,8 +1,15 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { 
-  Download, Copy, Check, Search, 
-  Subtitles, Mic, MicOff, Save, Trash2
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import {
+  Download,
+  Copy,
+  Check,
+  Search,
+  Subtitles,
+  Mic,
+  MicOff,
+  Save,
+  Trash2,
 } from 'lucide-react';
 import { useAppContext } from '../../store/AppContext';
 
@@ -17,16 +24,26 @@ export interface TranscriptEntry {
 
 interface LiveClassTranscriptProps {
   courseId?: string;
+  sessionTitle?: string;
   speakerName: string;
   speakerRole: string;
+  initialLanguage?: string;
+  externalEntries?: TranscriptEntry[];
+  onClearTranscript?: () => void;
   onSubtitleChange?: (text: string) => void;
+  onCaptionChange?: (payload: { text: string; isFinal: boolean; entry?: TranscriptEntry }) => void;
 }
 
 export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
   courseId,
+  sessionTitle,
   speakerName,
   speakerRole,
-  onSubtitleChange
+  initialLanguage = 'en-US',
+  externalEntries = [],
+  onClearTranscript,
+  onSubtitleChange,
+  onCaptionChange,
 }) => {
   const { addMaterial } = useAppContext();
 
@@ -40,53 +57,102 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
   const [copied, setCopied] = useState<boolean>(false);
   const [savedSuccess, setSavedSuccess] = useState<boolean>(false);
   const [searchFilter, setSearchFilter] = useState<string>('');
-  const [language, setLanguage] = useState<string>('en-US');
+  const [language, setLanguage] = useState<string>(initialLanguage);
 
+  const isListeningRef = useRef<boolean>(false);
   const recognitionRef = useRef<any>(null);
   const entriesEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isListeningRef.current) {
+      setLanguage(initialLanguage);
+    }
+  }, [initialLanguage]);
+
+  const allEntries = useMemo(() => {
+    const merged: TranscriptEntry[] = [];
+    const seenIds = new Set<string>();
+    const pushUnique = (entry: TranscriptEntry) => {
+      if (seenIds.has(entry.id)) return;
+      seenIds.add(entry.id);
+      merged.push(entry);
+    };
+    externalEntries.forEach(pushUnique);
+    transcriptEntries.forEach(pushUnique);
+    return merged;
+  }, [externalEntries, transcriptEntries]);
 
   // Auto scroll to newest transcript line
   useEffect(() => {
     entriesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [transcriptEntries, interimText]);
+  }, [allEntries.length, interimText]);
 
-  const handleSpeechResult = useCallback((event: any) => {
-    let interim = '';
-    for (let i = event.resultIndex; i < event.results.length; ++i) {
-      const transcriptPiece = event.results[i][0].transcript;
-      if (event.results[i].isFinal) {
-        const finalTrimmed = transcriptPiece.trim();
-        if (finalTrimmed) {
-          const newEntry: TranscriptEntry = {
-            id: `tr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-            speaker: speakerName || 'Participant',
-            role: speakerRole || 'student',
-            text: finalTrimmed,
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-            isFinal: true
-          };
-          setTranscriptEntries(prev => [...prev, newEntry]);
-          if (onSubtitleChange) onSubtitleChange(finalTrimmed);
+  // Clean up speech recognition on unmount
+  useEffect(() => {
+    return () => {
+      isListeningRef.current = false;
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          /* ignore */
         }
-      } else {
-        interim += transcriptPiece;
+        recognitionRef.current = null;
       }
-    }
-    setInterimText(interim);
-    if (interim && onSubtitleChange) {
-      onSubtitleChange(interim);
-    }
-  }, [speakerName, speakerRole, onSubtitleChange]);
+    };
+  }, []);
+
+  const handleSpeechResult = useCallback(
+    (event: any) => {
+      let interim = '';
+      for (let i = event.resultIndex; i < event.results.length; ++i) {
+        const transcriptPiece = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          const finalTrimmed = transcriptPiece.trim();
+          if (finalTrimmed) {
+            const newEntry: TranscriptEntry = {
+              id: `tr_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+              speaker: speakerName || 'Participant',
+              role: speakerRole || 'Attendee',
+              text: finalTrimmed,
+              timestamp: new Date().toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+              }),
+              isFinal: true,
+            };
+            setTranscriptEntries((prev) => [...prev, newEntry]);
+            onSubtitleChange?.(finalTrimmed);
+            onCaptionChange?.({ text: finalTrimmed, isFinal: true, entry: newEntry });
+          }
+        } else {
+          interim += transcriptPiece;
+        }
+      }
+      setInterimText(interim);
+      if (interim.trim()) {
+        onSubtitleChange?.(interim);
+        onCaptionChange?.({ text: interim.trim(), isFinal: false });
+      }
+    },
+    [speakerName, speakerRole, onSubtitleChange, onCaptionChange]
+  );
 
   const startListening = () => {
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
       return;
     }
 
     try {
       if (recognitionRef.current) {
-        recognitionRef.current.stop();
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          /* ignore */
+        }
       }
 
       const recognition = new SpeechRecognition();
@@ -95,24 +161,25 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
       recognition.lang = language;
 
       recognition.onstart = () => {
+        isListeningRef.current = true;
         setIsListening(true);
       };
 
       recognition.onresult = handleSpeechResult;
 
       recognition.onerror = (event: any) => {
-        console.warn('Speech recognition notice:', event.error);
-        if (event.error === 'not-allowed') {
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          isListeningRef.current = false;
           setIsListening(false);
         }
       };
 
       recognition.onend = () => {
-        // Automatically restart if user hasn't explicitly stopped it
-        if (isListening && recognitionRef.current) {
+        if (isListeningRef.current && recognitionRef.current === recognition) {
           try {
             recognition.start();
           } catch {
+            isListeningRef.current = false;
             setIsListening(false);
           }
         } else {
@@ -120,15 +187,18 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
         }
       };
 
-      recognition.start();
+      isListeningRef.current = true;
       recognitionRef.current = recognition;
+      recognition.start();
     } catch (e) {
       console.warn('Could not initialize SpeechRecognition:', e);
+      isListeningRef.current = false;
       setIsListening(false);
     }
   };
 
   const stopListening = () => {
+    isListeningRef.current = false;
     setIsListening(false);
     if (recognitionRef.current) {
       try {
@@ -139,12 +209,12 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
       recognitionRef.current = null;
     }
     setInterimText('');
-    if (onSubtitleChange) onSubtitleChange('');
+    onSubtitleChange?.('');
   };
 
   const handleCopyTranscript = () => {
-    const textContent = transcriptEntries
-      .map(e => `[${e.timestamp}] ${e.speaker} (${e.role}): ${e.text}`)
+    const textContent = allEntries
+      .map((e) => `[${e.timestamp}] ${e.speaker} (${e.role}): ${e.text}`)
       .join('\n\n');
     navigator.clipboard.writeText(textContent);
     setCopied(true);
@@ -152,34 +222,45 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
   };
 
   const handleDownloadTxt = () => {
-    const header = `=== LIVE CLASS TRANSCRIPT ===\nDate: ${new Date().toLocaleDateString()}\nCourse ID: ${courseId || 'General'}\n==============================\n\n`;
-    const body = transcriptEntries
-      .map(e => `[${e.timestamp}] ${e.speaker} (${e.role.toUpperCase()}):\n${e.text}\n`)
+    const titleLine = sessionTitle ? `Session: ${sessionTitle}\n` : '';
+    const header = `=== LIVE SESSION TRANSCRIPT ===\n${titleLine}Date: ${new Date().toLocaleDateString()}\nEntries: ${allEntries.length}\n=============================\n\n`;
+    const body = allEntries
+      .map((e) => `[${e.timestamp}] ${e.speaker} (${e.role.toUpperCase()}):\n${e.text}\n`)
       .join('\n');
-    
+
+    const safeTitle =
+      (sessionTitle || 'live-transcript')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'live-transcript';
     const blob = new Blob([header + body], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `live-class-transcript-${new Date().toISOString().split('T')[0]}.txt`;
+    a.download = `${safeTitle}-transcript-${new Date().toISOString().split('T')[0]}.txt`;
+    document.body.appendChild(a);
     a.click();
+    document.body.removeChild(a);
     URL.revokeObjectURL(url);
   };
 
   const handleSaveToCourseMaterials = async () => {
-    if (!courseId || transcriptEntries.length === 0) return;
-    
-    const markdownContent = `# Live Class Lecture Notes & Transcript\n**Date:** ${new Date().toLocaleString()}\n**Recorded by:** ${speakerName}\n\n---\n\n` +
-      transcriptEntries.map(e => `**[${e.timestamp}] ${e.speaker} (${e.role}):**\n> ${e.text}\n`).join('\n');
+    if (!courseId || allEntries.length === 0) return;
+
+    const markdownContent =
+      `# Live Lecture Notes & Transcript${sessionTitle ? ` - ${sessionTitle}` : ''}\n**Date:** ${new Date().toLocaleString()}\n**Recorded by:** ${speakerName}\n\n---\n\n` +
+      allEntries
+        .map((e) => `**[${e.timestamp}] ${e.speaker} (${e.role}):**\n> ${e.text}\n`)
+        .join('\n');
 
     try {
       await addMaterial({
         id: `mat_tr_${Date.now()}`,
         courseId,
-        title: `Live Class Transcript - ${new Date().toLocaleDateString()}`,
+        title: `Live Transcript - ${new Date().toLocaleDateString()}`,
         type: 'notes',
         content: markdownContent,
-        createdAt: new Date().toISOString()
+        createdAt: new Date().toISOString(),
       });
       setSavedSuccess(true);
       setTimeout(() => setSavedSuccess(false), 3000);
@@ -188,9 +269,10 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
     }
   };
 
-  const filteredEntries = transcriptEntries.filter(e => 
-    e.text.toLowerCase().includes(searchFilter.toLowerCase()) ||
-    e.speaker.toLowerCase().includes(searchFilter.toLowerCase())
+  const filteredEntries = allEntries.filter(
+    (e) =>
+      e.text.toLowerCase().includes(searchFilter.toLowerCase()) ||
+      e.speaker.toLowerCase().includes(searchFilter.toLowerCase())
   );
 
   return (
@@ -199,8 +281,9 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center space-x-2">
           <button
+            type="button"
             onClick={isListening ? stopListening : startListening}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center shadow-sm ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center shadow-sm cursor-pointer ${
               isListening
                 ? 'bg-red-600 hover:bg-red-500 text-white animate-pulse'
                 : 'bg-indigo-600 hover:bg-indigo-500 text-white'
@@ -219,12 +302,13 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
 
           <select
             value={language}
-            onChange={e => setLanguage(e.target.value)}
+            onChange={(e) => setLanguage(e.target.value)}
             disabled={isListening}
             className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[11px] text-slate-300 outline-none"
           >
             <option value="en-US">English (US)</option>
             <option value="en-GB">English (UK)</option>
+            <option value="en-NG">English (NG)</option>
             <option value="es-ES">Spanish</option>
             <option value="fr-FR">French</option>
             <option value="de-DE">German</option>
@@ -234,38 +318,46 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
 
         <div className="flex items-center space-x-1">
           <button
+            type="button"
             onClick={handleCopyTranscript}
-            disabled={transcriptEntries.length === 0}
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white disabled:opacity-40 transition"
+            disabled={allEntries.length === 0}
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white disabled:opacity-40 transition cursor-pointer"
             title="Copy all transcript"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
           </button>
-          
+
           <button
+            type="button"
             onClick={handleDownloadTxt}
-            disabled={transcriptEntries.length === 0}
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white disabled:opacity-40 transition"
-            title="Download text file (.txt)"
+            disabled={allEntries.length === 0}
+            className="px-2 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/30 disabled:opacity-40 transition flex items-center space-x-1 text-[11px] font-bold cursor-pointer"
+            title="Download transcript (.txt)"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span>Download</span>
           </button>
 
           {courseId && (
             <button
+              type="button"
               onClick={handleSaveToCourseMaterials}
-              disabled={transcriptEntries.length === 0 || savedSuccess}
-              className="p-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white disabled:opacity-40 transition border border-indigo-500/30"
+              disabled={allEntries.length === 0 || savedSuccess}
+              className="p-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white disabled:opacity-40 transition border border-indigo-500/30 cursor-pointer"
               title="Save as study material in course"
             >
               {savedSuccess ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Save className="w-3.5 h-3.5" />}
             </button>
           )}
 
-          {transcriptEntries.length > 0 && (
+          {allEntries.length > 0 && (
             <button
-              onClick={() => setTranscriptEntries([])}
-              className="p-1.5 rounded-lg bg-slate-800 hover:bg-red-500/20 text-slate-400 hover:text-red-400 transition"
+              type="button"
+              onClick={() => {
+                setTranscriptEntries([]);
+                onClearTranscript?.();
+              }}
+              className="p-1.5 rounded-lg bg-slate-800 hover:bg-red-500/20 text-slate-400 hover:text-red-400 transition cursor-pointer"
               title="Clear transcript"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -276,18 +368,18 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
 
       {!speechSupported && (
         <div className="p-2.5 bg-amber-500/10 border border-amber-500/20 rounded-xl text-amber-300 text-xs">
-          Speech Recognition is not supported by your current browser engine. Use Chrome or Edge for live transcription.
+          Live speech capture requires Chrome or Edge. You can still read incoming live captions and transcripts from other speakers here.
         </div>
       )}
 
       {/* Search Input */}
-      {transcriptEntries.length > 0 && (
+      {allEntries.length > 0 && (
         <div className="relative">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
           <input
             type="text"
             value={searchFilter}
-            onChange={e => setSearchFilter(e.target.value)}
+            onChange={(e) => setSearchFilter(e.target.value)}
             placeholder="Search transcript phrases..."
             className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 outline-none focus:border-indigo-500"
           />
@@ -295,19 +387,19 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
       )}
 
       {/* Transcript Feed */}
-      <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 max-h-72">
-        {transcriptEntries.length === 0 && !interimText ? (
+      <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 min-h-0">
+        {allEntries.length === 0 && !interimText ? (
           <div className="text-center py-8 space-y-2">
             <div className="w-10 h-10 rounded-full bg-indigo-600/10 text-indigo-400 flex items-center justify-center mx-auto">
               <Subtitles className="w-5 h-5" />
             </div>
             <p className="text-xs text-slate-400 font-medium">
-              Click <strong className="text-indigo-400">Start Transcription</strong> above to transcribe spoken lectures and class discussions in real time.
+              Click <strong className="text-indigo-400">Start Transcription</strong> above to transcribe spoken lectures and live discussions in real time.
             </p>
           </div>
         ) : (
           <>
-            {filteredEntries.map(entry => (
+            {filteredEntries.map((entry) => (
               <div
                 key={entry.id}
                 className="bg-slate-800/80 p-2.5 rounded-xl border border-slate-700/60 shadow-sm space-y-1"
@@ -321,9 +413,7 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
                   </div>
                   <span>{entry.timestamp}</span>
                 </div>
-                <p className="text-xs text-slate-100 leading-relaxed select-text">
-                  {entry.text}
-                </p>
+                <p className="text-xs text-slate-100 leading-relaxed select-text">{entry.text}</p>
               </div>
             ))}
 
@@ -333,9 +423,7 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
                   <span className="font-bold">{speakerName}</span>
                   <span className="text-[9px] text-emerald-400">● speaking now...</span>
                 </div>
-                <p className="text-xs text-indigo-200 italic">
-                  {interimText}
-                </p>
+                <p className="text-xs text-indigo-200 italic">{interimText}</p>
               </div>
             )}
             <div ref={entriesEndRef} />

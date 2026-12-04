@@ -11,7 +11,6 @@ import {
   GraduationCap,
   Link2,
   Video,
-  LogIn,
   Lock,
   CheckCircle2,
   ArrowRight,
@@ -38,20 +37,21 @@ import type { AppEvent } from "../../store/EventContext";
 import {
   courseTypeLabel,
   EVENT_FORMAT_LABELS,
-  EVENT_MODE_BADGE_STYLES,
   EVENT_MODE_LABELS,
   normaliseEventFormat,
   normaliseEventMode,
   normaliseEventType,
 } from "../../lib/eventMeta";
 import {
-  canJoinEvent,
-  eventAudienceLabel,
+  evaluateEventAvailability,
+  formatEventScheduleSummary,
+  formatEventTimeRangeLabel,
+  isEventDateToday,
+} from "../../lib/eventSchedule";
+import {
   getStoredGuestIdentity,
   isEventOrganizer,
-  resolveEnrolledCourse,
   saveGuestIdentity,
-  useMyCourses,
 } from "../../lib/eventEligibility";
 import {
   getEventApprovalStatus,
@@ -71,23 +71,6 @@ interface EventDetailsModelProps {
 /* ============================================================= */
 /* Helpers                                                       */
 /* ============================================================= */
-
-const isToday = (date: string) => {
-  const parsed = new Date(date);
-  if (Number.isNaN(parsed.getTime())) return false;
-  return parsed.toDateString() === new Date().toDateString();
-};
-
-const formatLongDate = (date: string) => {
-  const parsed = new Date(date);
-  if (Number.isNaN(parsed.getTime())) return date || "—";
-  return parsed.toLocaleDateString(undefined, {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
-};
 
 interface DetailRowProps {
   icon: React.ComponentType<{ className?: string }>;
@@ -133,18 +116,11 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   const { currentUser } = useAuth();
   const {
     organizations,
-    orgMembers,
-    enrollmentRequests,
-    orgJoinRequests,
-    courses,
     attendanceRecords,
     deleteAttendanceRecord,
   } = useAppContext();
-  const { myCourseIds, myCourseTypes, myCourses } = useMyCourses();
   const {
     events,
-    markAttendance,
-    removeAttendance,
     isAttending,
     getAttendanceCount,
     requestJoinEvent,
@@ -166,7 +142,6 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   const mode = normaliseEventMode(event.mode);
   const eventType = normaliseEventType(event);
   const formatLabel = EVENT_FORMAT_LABELS[normaliseEventFormat(event.category)];
-  const isAuthenticated = Boolean(currentUser);
   const isSuperAdmin = isSuperAdminUser(currentUser);
   const isOrganizer = isEventOrganizer(event, currentUser, organizations);
   const isHostUser = isOrganizer || isSuperAdmin;
@@ -184,15 +159,6 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
 
   const activeParticipantId = currentUser?.id || guestIdentity?.id;
 
-  const userCanJoin = canJoinEvent(event, myCourseIds, myCourseTypes, {
-    currentUser,
-    organizations,
-    orgMembers,
-    enrollmentRequests,
-    orgJoinRequests,
-    courses,
-  });
-
   const attending = Boolean(
     activeParticipantId && isAttending(event.id, activeParticipantId),
   );
@@ -203,12 +169,27 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   const [isLiveStageOpen, setIsLiveStageOpen] = useState(false);
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
   const [serverRoomActive, setServerRoomActive] = useState<boolean>(false);
+  const [bannerFailed, setBannerFailed] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const availability = evaluateEventAvailability(event, new Date(nowMs));
 
   useEffect(() => {
     if (!roomSlug) return;
     let active = true;
 
-    fetch(`/api/webrtc/room-status?room=${encodeURIComponent(roomSlug)}`)
+    const qs = new URLSearchParams({
+      room: roomSlug,
+      eventId: event.id,
+    });
+    if (event.courseId) qs.set("courseId", event.courseId);
+
+    fetch(`/api/webrtc/room-status?${qs.toString()}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data) return;
@@ -218,12 +199,14 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
 
     let es: EventSource | null = null;
     if (typeof EventSource !== "undefined") {
-      const qs = new URLSearchParams({
+      const esQs = new URLSearchParams({
         room: roomSlug,
         userId: `evt_modal_${Math.random().toString(36).slice(2, 8)}`,
         watcherOnly: "1",
+        eventId: event.id,
       });
-      es = new EventSource(`/api/webrtc/events?${qs.toString()}`);
+      if (event.courseId) esQs.set("courseId", event.courseId);
+      es = new EventSource(`/api/webrtc/events?${esQs.toString()}`);
       es.onmessage = (msgEvt) => {
         if (!active) return;
         try {
@@ -245,7 +228,7 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
       active = false;
       es?.close();
     };
-  }, [roomSlug]);
+  }, [roomSlug, event.id, event.courseId]);
 
   const isLiveSessionActive = Boolean(event.liveSessionActive) || serverRoomActive;
 
@@ -341,20 +324,23 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const audienceLabel = eventAudienceLabel(event);
-  const enrolledCourse = resolveEnrolledCourse(event, myCourses);
-
   const displayName =
     currentUser?.name || guestIdentity?.name || guestName.trim() || "Participant";
 
   /* ---- Actions ---- */
   const handleEnterLiveRoom = async () => {
+    if (!availability.canJoinOrStart) {
+      return;
+    }
     if (!isHostUser && !isLiveSessionActive) {
       return;
     }
     if (isHostUser) {
       void startEventLiveSession(event.id);
-      await markWebRtcRoomActive(roomSlug).catch(() => {});
+      await markWebRtcRoomActive(roomSlug, {
+        eventId: event.id,
+        courseId: event.courseId,
+      }).catch(() => {});
     }
     onClose();
     const params = new URLSearchParams();
@@ -366,40 +352,27 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     navigate(`/live/${roomSlug}?${params.toString()}`);
   };
 
-  const handleJoinPrivateEvent = () => {
-    if (!currentUser || !userCanJoin) return;
-    if (!isHostUser && !event.link && (mode === "online" || mode === "allevent") && !isLiveSessionActive) {
-      return;
-    }
-
-    if (!isAttending(event.id, currentUser.id)) {
-      markAttendance(event.id, {
-        id: currentUser.id,
-        name: currentUser.name,
-        email: currentUser.email,
-        role: currentUser.role,
-        courseId: enrolledCourse?.id,
-        courseTitle: enrolledCourse?.title,
-      });
-    }
-
-    if (!event.link && (mode === "online" || mode === "allevent")) {
-      void handleEnterLiveRoom();
-    }
-  };
-
-  const handleJoinWaitingRoom = async () => {
+  const handleJoinWaitingRoom = async (forceOverride = false) => {
+    if (!availability.canJoinOrStart) return;
     if (eventType !== "go_live") return;
     if (!isHostUser && !isLiveSessionActive) return;
 
+    const shouldForce = Boolean(
+      forceOverride || waitingStatus === "rejected" || guestPromptOpen,
+    );
+
     if (currentUser) {
       setIsBusy(true);
-      await requestJoinEvent(event.id, {
-        id: currentUser.id,
-        name: currentUser.name,
-        email: currentUser.email,
-        role: currentUser.role,
-      });
+      await requestJoinEvent(
+        event.id,
+        {
+          id: currentUser.id,
+          name: currentUser.name,
+          email: currentUser.email,
+          role: currentUser.role,
+        },
+        { forceRequest: shouldForce },
+      );
       setIsBusy(false);
       return;
     }
@@ -425,38 +398,33 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     setGuestIdentity(saved);
     setGuestPromptOpen(false);
     setIsBusy(true);
-    await requestJoinEvent(event.id, {
-      id: saved.id,
-      name: saved.name,
-      email: saved.email,
-      role: "guest",
-    });
+    await requestJoinEvent(
+      event.id,
+      {
+        id: saved.id,
+        name: saved.name,
+        email: saved.email,
+        role: "guest",
+      },
+      { forceRequest: shouldForce },
+    );
     setIsBusy(false);
   };
 
   const handleLeave = async () => {
     if (!activeParticipantId) return;
     setIsBusy(true);
-    if (eventType === "go_live") {
-      await leaveWaitingRoom(event.id, activeParticipantId);
-    } else {
-      removeAttendance(event.id, activeParticipantId);
-    }
+    await leaveWaitingRoom(event.id, activeParticipantId);
     setIsBusy(false);
-  };
-
-  const handleRequestLogin = () => {
-    onClose();
-    navigate("/login");
   };
 
   const courseLabel =
     eventType === "go_live"
-      ? "Open Access (Anyone can join via Waiting Room)"
+      ? "Open Access (Waiting Room)"
       : event.courseTitle ||
         (event.courseType
           ? `${courseTypeLabel(event.courseType)} members`
-          : `Accepted members of ${event.orgName || event.createdBy?.name || "Organization"}`);
+          : `Invite Link Only (${event.orgName || event.createdBy?.name || "Organization"})`);
 
   /* Close on Escape + lock background scroll while open. */
   useEffect(() => {
@@ -484,32 +452,38 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
         {/* ---------------- Header ---------------- */}
         <div className="flex justify-between items-start gap-4 p-6 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               {eventType === "go_live" ? (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md border border-[#0078d4]/25 bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] text-[10px] font-bold uppercase tracking-wider">
                   <Radio className="w-3 h-3" />
-                  Go Live Event
+                  Go Live
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md border border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[10px] font-bold uppercase tracking-wider">
                   <Shield className="w-3 h-3" />
-                  Private Event
+                  Private
                 </span>
               )}
 
-              <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold uppercase tracking-wider">
-                {formatLabel}
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                {formatLabel} · {EVENT_MODE_LABELS[mode]}
               </span>
 
               <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase tracking-wider ${EVENT_MODE_BADGE_STYLES[mode]}`}
+                className={`text-[11px] font-semibold ${
+                  availability.isExpired
+                    ? "text-rose-500"
+                    : availability.isWithinPreStartWindow
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-slate-400"
+                }`}
               >
-                <Globe className="w-3 h-3" />
-                {EVENT_MODE_LABELS[mode]}
-              </span>
-
-              <span className="text-[11px] font-semibold text-slate-400">
-                {isToday(event.date) ? "Today" : "Upcoming"}
+                ·{" "}
+                {availability.isExpired
+                  ? "Ended"
+                  : isEventDateToday(event)
+                    ? "Today"
+                    : availability.statusLabel}
               </span>
             </div>
 
@@ -532,6 +506,18 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
 
         {/* ---------------- Body ---------------- */}
         <div className="p-6 overflow-y-auto flex-1 space-y-5">
+          {event.bannerUrl && !bannerFailed && (
+            <div className="relative h-44 sm:h-56 w-full overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-900">
+              <img
+                src={event.bannerUrl}
+                alt={event.title}
+                referrerPolicy="no-referrer"
+                onError={() => setBannerFailed(true)}
+                className="w-full h-full object-cover"
+              />
+            </div>
+          )}
+
           {!eventApproved && (
             <div
               className={`rounded-2xl border p-4 flex items-start gap-3 ${
@@ -547,12 +533,9 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                     ? "Declined by Super Admin"
                     : "Pending Super Admin Approval"}
                 </p>
-                <p className="mt-0.5 opacity-90">
-                  {approvalStatus === "rejected"
-                    ? event.rejectionReason ||
-                      "This event has been declined and is hidden from platform users."
-                    : "This event must be approved by a Super Admin before platform users can view or join it."}
-                </p>
+                {approvalStatus === "rejected" && event.rejectionReason && (
+                  <p className="mt-0.5 opacity-90">{event.rejectionReason}</p>
+                )}
               </div>
             </div>
           )}
@@ -561,10 +544,14 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <DetailRow
               icon={CalendarDays}
-              label="Date"
-              value={formatLongDate(event.date)}
+              label="Schedule"
+              value={formatEventScheduleSummary(event)}
             />
-            <DetailRow icon={Clock} label="Time" value={event.time || "—"} />
+            <DetailRow
+              icon={Clock}
+              label="Time Window"
+              value={`${formatEventTimeRangeLabel(event)} · ${availability.statusLabel}`}
+            />
             <DetailRow
               icon={MapPin}
               label="Location"
@@ -910,21 +897,20 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
             </div>
           )}
 
-          {(attending || waitingStatus === "admitted") && (
+          {(attending || waitingStatus === "admitted") && eventType === "go_live" && (
             <div className="flex items-center gap-2 rounded-2xl border border-emerald-200 dark:border-emerald-500/20 bg-emerald-50 dark:bg-emerald-500/10 p-4 text-emerald-700 dark:text-emerald-400">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <p className="text-xs font-semibold">
-                {eventType === "go_live"
-                  ? "You have been accepted into this Go Live event!"
-                  : `You're attending this event${
-                      enrolledCourse ? ` with ${enrolledCourse.title}` : ""
-                    }.`}
+                You have been accepted into this Go Live event.
               </p>
             </div>
           )}
 
-          {/* Guest Quick Name Prompt (when not signed in and joining a Go Live event) */}
-          {!currentUser && eventType === "go_live" && guestPromptOpen && !waitingStatus && (
+          {/* Guest Quick Name Prompt (when not signed in and joining/updating info for a Go Live event) */}
+          {!currentUser &&
+            eventType === "go_live" &&
+            guestPromptOpen &&
+            (!waitingStatus || waitingStatus === "rejected" || waitingStatus === "waiting") && (
             <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 p-4 space-y-3">
               <p className="text-xs font-bold text-slate-900 dark:text-white">
                 Enter your name to join the Waiting Room
@@ -954,14 +940,6 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
 
         {/* ---------------- Footer ---------------- */}
         <div className="p-6 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 space-y-3">
-          {eventType === "private" && isAuthenticated && !userCanJoin && (
-            <p className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-              <Lock className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                Private event: exclusive only to {audienceLabel}.
-              </span>
-            </p>
-          )}
 
           {isSuperAdmin && (
             <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
@@ -1022,6 +1000,16 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                 {approvalStatus === "rejected"
                   ? "Event Declined by Super Admin"
                   : "Waiting for Super Admin Approval"}
+              </button>
+            ) : !availability.canJoinOrStart ? (
+              <button
+                type="button"
+                disabled
+                title={availability.lockReason}
+                className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-sm font-semibold cursor-not-allowed border border-slate-200 dark:border-slate-700"
+              >
+                <Lock className="w-4 h-4" />
+                {availability.isExpired ? "Event Ended (Disabled)" : availability.statusLabel}
               </button>
             ) : isHostUser ? (
               <>
@@ -1092,114 +1080,72 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                   </button>
                 </>
               ) : waitingStatus === "waiting" ? (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={handleLeave}
-                  className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 text-sm font-semibold transition cursor-pointer"
-                >
-                  <Hourglass className="w-4 h-4" />
-                  Waiting for Organizer Acceptance (Leave Queue)
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={handleLeave}
+                    className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 text-sm font-semibold transition cursor-pointer"
+                  >
+                    <Hourglass className="w-4 h-4" />
+                    Waiting for Organizer Acceptance (Leave Queue)
+                  </button>
+                  {!currentUser && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() =>
+                        guestPromptOpen
+                          ? void handleJoinWaitingRoom(true)
+                          : setGuestPromptOpen(true)
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition cursor-pointer"
+                    >
+                      {guestPromptOpen ? "Resend with Updated Info" : "Edit Info"}
+                    </button>
+                  )}
+                </>
               ) : waitingStatus === "rejected" ? (
-                <button
-                  type="button"
-                  disabled
-                  className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 text-sm font-semibold cursor-not-allowed"
-                >
-                  <XCircle className="w-4 h-4" />
-                  Request Declined
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleJoinWaitingRoom(true)}
+                    className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white text-sm font-semibold transition shadow-sm cursor-pointer"
+                  >
+                    <Radio className="w-4 h-4" />
+                    {guestPromptOpen ? "Send New Request" : "Request Access Again"}
+                  </button>
+                  {!currentUser && !guestPromptOpen && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => setGuestPromptOpen(true)}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition cursor-pointer"
+                    >
+                      Edit Info
+                    </button>
+                  )}
+                </>
               ) : (
                 <button
                   type="button"
                   disabled={isBusy}
-                  onClick={handleJoinWaitingRoom}
+                  onClick={() => void handleJoinWaitingRoom()}
                   className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white text-sm font-semibold transition shadow-sm cursor-pointer"
                 >
                   <Radio className="w-4 h-4" />
                   {guestPromptOpen ? "Confirm & Enter Waiting Room" : "Join Waiting Room"}
                 </button>
               )
-            ) : !isAuthenticated ? (
-              /* ---- PRIVATE EVENT: Must sign in ---- */
-              <button
-                type="button"
-                onClick={handleRequestLogin}
-                className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-sm font-semibold transition shadow-sm cursor-pointer"
-              >
-                <LogIn className="w-4 h-4" />
-                Sign In to Verify Organization Membership
-              </button>
-            ) : !userCanJoin ? (
-              /* ---- PRIVATE EVENT: Exclusive to accepted org students & instructors ---- */
-              <button
-                type="button"
-                disabled
-                title={`Private event: ${audienceLabel}`}
-                className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 text-sm font-semibold cursor-not-allowed"
-              >
-                <Lock className="w-4 h-4" />
-                Accepted Organization Members Only
-              </button>
-            ) : !event.link && (mode === "online" || mode === "allevent") && !isLiveSessionActive ? (
-              <button
-                type="button"
-                disabled
-                className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-sm font-semibold cursor-not-allowed"
-              >
-                <Hourglass className="w-4 h-4" />
-                Waiting for Host to Start Event
-              </button>
-            ) : attending ? (
-              <>
-                {event.link ? (
-                  <a
-                    href={event.link}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-sm font-semibold transition shadow-sm"
-                  >
-                    <ExternalLink className="w-4 h-4" />
-                    Open Private Session Link
-                    <ArrowRight className="w-4 h-4" />
-                  </a>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleEnterLiveRoom}
-                    className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-sm font-semibold transition shadow-sm cursor-pointer"
-                  >
-                    <Video className="w-4 h-4" />
-                    Enter Private Event Room
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={handleLeave}
-                  className="inline-flex items-center justify-center gap-1 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-                >
-                  Leave
-                </button>
-              </>
             ) : (
-              <button
-                type="button"
-                onClick={handleJoinPrivateEvent}
-                className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-sm font-semibold transition shadow-sm cursor-pointer"
-              >
-                <Video className="w-4 h-4" />
-                Join Private Event
-              </button>
+              /* ---- PRIVATE EVENT: Admittance via Invite Link Only ---- */
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 py-1">
+                <Lock className="w-4 h-4 text-slate-400 shrink-0" />
+                <span>Admittance is only available through the host&apos;s invite link.</span>
+              </div>
             )}
           </div>
-
-          <p className="text-[11px] text-slate-400">
-            {eventType === "go_live"
-              ? "Go Live events are open to everyone. Participants wait in the Waiting Room until admitted by the organizer."
-              : "Private events verify your accepted student or instructor membership with the hosting organization."}
-          </p>
         </div>
       </div>
 
