@@ -70,32 +70,29 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       const text = String(reader.result || "");
       if (!text.trim()) return;
 
-      let html = "";
-      if (file.name.toLowerCase().endsWith(".html") || file.name.toLowerCase().endsWith(".htm")) {
-        html = text;
-      } else {
-        // Convert plain text / markdown-like paragraphs & bullet lines into clean HTML
-        html = text
-          .split(/\n{2,}/)
-          .map((block) => {
-            const lines = block.split("\n").map((l) => l.trimEnd());
-            const isBullets = lines.every((l) => /^[-*•]\s+/.test(l.trim()));
-            if (isBullets) {
-              const items = lines
-                .map((l) => `<li>${l.trim().replace(/^[-*•]\s+/, "")}</li>`)
-                .join("");
-              return `<ul>${items}</ul>`;
-            }
-            if (lines.length === 1 && lines[0].startsWith("## ")) {
-              return `<h2>${lines[0].slice(3)}</h2>`;
-            }
-            if (lines.length === 1 && lines[0].startsWith("### ")) {
-              return `<h3>${lines[0].slice(4)}</h3>`;
-            }
-            return `<p>${lines.join("<br/>")}</p>`;
-          })
-          .join("");
-      }
+      const html =
+        file.name.toLowerCase().endsWith(".html") || file.name.toLowerCase().endsWith(".htm")
+          ? text
+          : text
+              .split(/\n{2,}/)
+              .map((block) => {
+                const lines = block.split("\n").map((l) => l.trimEnd());
+                const isBullets = lines.every((l) => /^[-*•]\s+/.test(l.trim()));
+                if (isBullets) {
+                  const items = lines
+                    .map((l) => `<li>${l.trim().replace(/^[-*•]\s+/, "")}</li>`)
+                    .join("");
+                  return `<ul>${items}</ul>`;
+                }
+                if (lines.length === 1 && lines[0].startsWith("## ")) {
+                  return `<h2>${lines[0].slice(3)}</h2>`;
+                }
+                if (lines.length === 1 && lines[0].startsWith("### ")) {
+                  return `<h3>${lines[0].slice(4)}</h3>`;
+                }
+                return `<p>${lines.join("<br/>")}</p>`;
+              })
+              .join("");
 
       const el = editorRef.current;
       if (el) {
@@ -110,22 +107,25 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     e.target.value = "";
   };
 
-  const toolbarButtons = [
-    { label: "Bold", icon: <Bold className="w-3.5 h-3.5" />, onClick: () => exec("bold") },
-    { label: "Italic", icon: <Italic className="w-3.5 h-3.5" />, onClick: () => exec("italic") },
-    { label: "Underline", icon: <Underline className="w-3.5 h-3.5" />, onClick: () => exec("underline") },
+  const toolbarButtons: Array<
+    | { divider: true }
+    | { label: string; icon: React.ReactNode; command: string; commandValue?: string; isLink?: boolean }
+  > = [
+    { label: "Bold", icon: <Bold className="w-3.5 h-3.5" />, command: "bold" },
+    { label: "Italic", icon: <Italic className="w-3.5 h-3.5" />, command: "italic" },
+    { label: "Underline", icon: <Underline className="w-3.5 h-3.5" />, command: "underline" },
     { divider: true },
-    { label: "Heading 2", icon: <Heading2 className="w-3.5 h-3.5" />, onClick: () => exec("formatBlock", "H2") },
-    { label: "Heading 3", icon: <Heading3 className="w-3.5 h-3.5" />, onClick: () => exec("formatBlock", "H3") },
-    { label: "Quote", icon: <Quote className="w-3.5 h-3.5" />, onClick: () => exec("formatBlock", "BLOCKQUOTE") },
+    { label: "Heading 2", icon: <Heading2 className="w-3.5 h-3.5" />, command: "formatBlock", commandValue: "H2" },
+    { label: "Heading 3", icon: <Heading3 className="w-3.5 h-3.5" />, command: "formatBlock", commandValue: "H3" },
+    { label: "Quote", icon: <Quote className="w-3.5 h-3.5" />, command: "formatBlock", commandValue: "BLOCKQUOTE" },
     { divider: true },
-    { label: "Bullet List", icon: <List className="w-3.5 h-3.5" />, onClick: () => exec("insertUnorderedList") },
-    { label: "Numbered List", icon: <ListOrdered className="w-3.5 h-3.5" />, onClick: () => exec("insertOrderedList") },
-    { label: "Indent", icon: <Indent className="w-3.5 h-3.5" />, onClick: () => exec("indent") },
-    { label: "Outdent", icon: <Outdent className="w-3.5 h-3.5" />, onClick: () => exec("outdent") },
+    { label: "Bullet List", icon: <List className="w-3.5 h-3.5" />, command: "insertUnorderedList" },
+    { label: "Numbered List", icon: <ListOrdered className="w-3.5 h-3.5" />, command: "insertOrderedList" },
+    { label: "Indent", icon: <Indent className="w-3.5 h-3.5" />, command: "indent" },
+    { label: "Outdent", icon: <Outdent className="w-3.5 h-3.5" />, command: "outdent" },
     { divider: true },
-    { label: "Insert Link", icon: <Link2 className="w-3.5 h-3.5" />, onClick: handleInsertLink },
-    { label: "Clear Formatting", icon: <RemoveFormatting className="w-3.5 h-3.5" />, onClick: () => exec("removeFormat") },
+    { label: "Insert Link", icon: <Link2 className="w-3.5 h-3.5" />, command: "createLink", isLink: true },
+    { label: "Clear Formatting", icon: <RemoveFormatting className="w-3.5 h-3.5" />, command: "removeFormat" },
   ];
 
   return (
@@ -146,7 +146,11 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
                 onMouseDown={(e) => {
                   // Prevent editor focus loss when clicking toolbar buttons
                   e.preventDefault();
-                  btn.onClick?.();
+                  if (btn.isLink) {
+                    handleInsertLink();
+                  } else {
+                    exec(btn.command, btn.commandValue);
+                  }
                 }}
                 title={btn.label}
                 aria-label={btn.label}

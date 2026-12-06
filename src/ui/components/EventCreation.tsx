@@ -8,14 +8,12 @@ import {
   Clock,
   MapPin,
   BookOpen,
-  Link2,
   CalendarPlus,
   Lock,
   AlertCircle,
   ChevronDown,
   Save,
   UserCheck,
-  Video,
   Radio,
   Shield,
   Tag,
@@ -42,7 +40,6 @@ import {
   courseTypeLabel,
   normaliseEventFormat,
   normaliseEventType,
-  type EventMode,
 } from "../../lib/eventMeta";
 import {
   WEEKDAY_OPTIONS,
@@ -51,6 +48,7 @@ import {
 } from "../../lib/eventSchedule";
 import { compressBannerImage } from "../../lib/upload";
 import { matchesOrgIdentifier } from "../../lib/eventEligibility";
+import { isSuperAdminUser } from "../../lib/approval";
 
 /* ============================================================= */
 /* Props                                                         */
@@ -208,9 +206,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
         ? initialDraft.recurringDays
         : []) as number[],
     bannerUrl: existingEvent?.bannerUrl ?? initialDraft?.bannerUrl ?? "",
-    location: existingEvent?.location ?? initialDraft?.location ?? "",
-    link: existingEvent?.link ?? initialDraft?.link ?? "",
-    mode: (existingEvent?.mode ?? initialDraft?.mode ?? "online") as string,
+    location: existingEvent?.location ?? initialDraft?.location ?? "Backpack Live Room",
     eventType: (existingEvent
       ? normaliseEventType(existingEvent)
       : (initialDraft?.eventType ?? "go_live")) as EventVisibilityType,
@@ -316,9 +312,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
       endTime: "",
       recurringDays: [],
       bannerUrl: "",
-      location: "",
-      link: "",
-      mode: "online",
+      location: "Backpack Live Room",
       eventType: "go_live",
       category: "webinar",
       facilitatorName: isInstructor && currentUser?.name ? currentUser.name : "",
@@ -364,7 +358,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
               Organizations &amp; Instructors Only
             </h3>
             <p className="mt-2 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
-              Organizations and instructors can create both Go Live and Private webinars, meetings, summits, and workshops.
+              Organizations and instructors can create both Go Live and Private webinars, conferences, meetings, summits, and workshops.
             </p>
             <button
               onClick={onClose}
@@ -498,10 +492,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
         next.endTime = "End time must be after start time";
       }
     }
-    if (!form.location.trim()) next.location = "Location is required";
-    if (form.link.trim() && !/^https?:\/\/.+/i.test(form.link.trim())) {
-      next.link = "Enter a valid link starting with http:// or https://";
-    }
+    if (!form.location.trim()) next.location = "Virtual room or label is required";
     return next;
   };
 
@@ -576,8 +567,8 @@ export const EventCreation: React.FC<EventCreationProps> = ({
           : undefined,
       bannerUrl: form.bannerUrl.trim() || undefined,
       location: form.location.trim(),
-      link: form.link.trim() || undefined,
-      mode: (form.mode || "online") as EventMode,
+      link: undefined,
+      mode: "online" as const,
       eventType: effectiveEventType,
       category: form.category || "webinar",
       orgId: resolvedOrgId,
@@ -1093,7 +1084,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
           {/* Location + Audience / Course */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             <Field
-              label="Location"
+              label="Room / Location Label"
               htmlFor="event-location"
               icon={MapPin}
               required
@@ -1104,7 +1095,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                 type="text"
                 value={form.location}
                 onChange={(e) => setField("location", e.target.value)}
-                placeholder="e.g. Virtual Live Room / Main Hall"
+                placeholder="e.g. Backpack Live Room"
                 className={`${inputBase} ${borderFor(errors.location)}`}
               />
             </Field>
@@ -1189,88 +1180,53 @@ export const EventCreation: React.FC<EventCreationProps> = ({
             )}
           </div>
 
-          {/* Event Mode & Assigned Facilitator (Instructor) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-            <div>
-              <label
-                htmlFor="event-mode"
-                className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5"
-              >
-                Delivery Mode
-              </label>
-              <div className="relative">
-                <Video className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
-                <ChevronDown className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
-                <select
-                  id="event-mode"
-                  value={form.mode}
-                  onChange={(e) => setField("mode", e.target.value)}
-                  className="w-full appearance-none rounded-xl border border-slate-200 dark:border-slate-700 focus:border-[#0078d4] bg-white dark:bg-slate-800/70 pl-10 pr-10 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30 transition"
-                >
-                  <option value="online">Online Live (Interactive Classroom)</option>
-                  <option value="onsite">Campus Onsite (Physical Lecture Hall)</option>
-                  <option value="allevent">Hybrid / General Symposium</option>
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label
-                htmlFor="event-facilitator"
-                className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5"
-              >
-                Session Facilitator (Instructor)
-              </label>
-              <div className="relative">
-                <UserCheck className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
-                <input
-                  id="event-facilitator"
-                  type="text"
-                  list="instructors-datalist"
-                  value={form.facilitatorName}
-                  onChange={(e) => setField("facilitatorName", e.target.value)}
-                  placeholder="e.g. Dr. Adaora Eze (or select instructor)"
-                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 focus:border-[#0078d4] bg-white dark:bg-slate-800/70 pl-10 pr-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30 transition"
-                />
-                <datalist id="instructors-datalist">
-                  {instructorsList.map((inst) => (
-                    <option key={inst.id} value={inst.name}>
-                      {inst.name} {inst.email ? `(${inst.email})` : ""}
-                    </option>
-                  ))}
-                </datalist>
-              </div>
+          {/* Assigned Facilitator (Instructor) */}
+          <div>
+            <label
+              htmlFor="event-facilitator"
+              className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5"
+            >
+              Session Facilitator (Instructor)
+            </label>
+            <div className="relative">
+              <UserCheck className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+              <input
+                id="event-facilitator"
+                type="text"
+                list="instructors-datalist"
+                value={form.facilitatorName}
+                onChange={(e) => setField("facilitatorName", e.target.value)}
+                placeholder="e.g. Dr. Adaora Eze (or select instructor)"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 focus:border-[#0078d4] bg-white dark:bg-slate-800/70 pl-10 pr-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30 transition"
+              />
+              <datalist id="instructors-datalist">
+                {instructorsList.map((inst) => (
+                  <option key={inst.id} value={inst.name}>
+                    {inst.name} {inst.email ? `(${inst.email})` : ""}
+                  </option>
+                ))}
+              </datalist>
             </div>
           </div>
-
-          {/* Link */}
-          <Field
-            label="External Meeting Link (Optional)"
-            htmlFor="event-link"
-            icon={Link2}
-            error={errors.link}
-            hint="Leave empty to use the built-in Backpack live room with Waiting Room control."
-          >
-            <input
-              id="event-link"
-              type="url"
-              value={form.link}
-              onChange={(e) => setField("link", e.target.value)}
-              placeholder="https://meet.example.com/your-event"
-              className={`${inputBase} ${borderFor(errors.link)}`}
-            />
-          </Field>
         </form>
 
         {/* ---------------- Footer ---------------- */}
-        <div className="flex items-center justify-end gap-3 p-6 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-          >
-            Cancel
-          </button>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-6 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50">
+          {!isSuperAdminUser(currentUser) ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Note: Events require Super Admin approval before publishing.
+            </p>
+          ) : (
+            <span />
+          )}
+          <div className="flex items-center justify-end gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+            >
+              Cancel
+            </button>
           <button
             type="submit"
             form="event-creation-form"
@@ -1291,7 +1247,8 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                 : effectiveEventType === "go_live"
                   ? "Publish Go Live Event"
                   : "Create Private Event"}
-          </button>
+            </button>
+          </div>
         </div>
       </div>
     </div>

@@ -32,6 +32,16 @@ interface LiveClassTranscriptProps {
   onClearTranscript?: () => void;
   onSubtitleChange?: (text: string) => void;
   onCaptionChange?: (payload: { text: string; isFinal: boolean; entry?: TranscriptEntry }) => void;
+  externalControlled?: boolean;
+  externalIsListening?: boolean;
+  externalIsMuted?: boolean;
+  externalInterimText?: string;
+  externalSpeechError?: string | null;
+  onToggleExternalListening?: () => void;
+  onLanguageChange?: (language: string) => void;
+  translateToLang?: string;
+  translatedTexts?: Record<string, string>;
+  onRetrySpeechCapture?: () => void;
 }
 
 export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
@@ -44,6 +54,16 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
   onClearTranscript,
   onSubtitleChange,
   onCaptionChange,
+  externalControlled = false,
+  externalIsListening = false,
+  externalIsMuted = false,
+  externalInterimText = '',
+  externalSpeechError = null,
+  onToggleExternalListening,
+  onLanguageChange,
+  translateToLang = 'off',
+  translatedTexts = {},
+  onRetrySpeechCapture,
 }) => {
   const { addMaterial } = useAppContext();
 
@@ -51,23 +71,21 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
     if (typeof window === 'undefined') return false;
     return Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
   });
-  const [isListening, setIsListening] = useState<boolean>(false);
+  const [internalIsListening, setInternalIsListening] = useState<boolean>(false);
   const [transcriptEntries, setTranscriptEntries] = useState<TranscriptEntry[]>([]);
-  const [interimText, setInterimText] = useState<string>('');
+  const [internalInterimText, setInternalInterimText] = useState<string>('');
   const [copied, setCopied] = useState<boolean>(false);
   const [savedSuccess, setSavedSuccess] = useState<boolean>(false);
   const [searchFilter, setSearchFilter] = useState<string>('');
   const [language, setLanguage] = useState<string>(initialLanguage);
+  const activeLanguage = externalControlled ? initialLanguage : language;
+
+  const isListening = externalControlled ? externalIsListening : internalIsListening;
+  const interimText = externalControlled ? externalInterimText : internalInterimText;
 
   const isListeningRef = useRef<boolean>(false);
   const recognitionRef = useRef<any>(null);
   const entriesEndRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!isListeningRef.current) {
-      setLanguage(initialLanguage);
-    }
-  }, [initialLanguage]);
 
   const allEntries = useMemo(() => {
     const merged: TranscriptEntry[] = [];
@@ -130,7 +148,7 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
           interim += transcriptPiece;
         }
       }
-      setInterimText(interim);
+      setInternalInterimText(interim);
       if (interim.trim()) {
         onSubtitleChange?.(interim);
         onCaptionChange?.({ text: interim.trim(), isFinal: false });
@@ -158,11 +176,11 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
       const recognition = new SpeechRecognition();
       recognition.continuous = true;
       recognition.interimResults = true;
-      recognition.lang = language;
+      recognition.lang = activeLanguage;
 
       recognition.onstart = () => {
         isListeningRef.current = true;
-        setIsListening(true);
+        setInternalIsListening(true);
       };
 
       recognition.onresult = handleSpeechResult;
@@ -170,7 +188,7 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
       recognition.onerror = (event: any) => {
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
           isListeningRef.current = false;
-          setIsListening(false);
+          setInternalIsListening(false);
         }
       };
 
@@ -180,10 +198,10 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
             recognition.start();
           } catch {
             isListeningRef.current = false;
-            setIsListening(false);
+            setInternalIsListening(false);
           }
         } else {
-          setIsListening(false);
+          setInternalIsListening(false);
         }
       };
 
@@ -193,13 +211,13 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
     } catch (e) {
       console.warn('Could not initialize SpeechRecognition:', e);
       isListeningRef.current = false;
-      setIsListening(false);
+      setInternalIsListening(false);
     }
   };
 
   const stopListening = () => {
     isListeningRef.current = false;
-    setIsListening(false);
+    setInternalIsListening(false);
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -208,13 +226,21 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
       }
       recognitionRef.current = null;
     }
-    setInterimText('');
+    setInternalInterimText('');
     onSubtitleChange?.('');
+  };
+
+  const formatEntryLineText = (entry: TranscriptEntry) => {
+    const translated = translateToLang !== 'off' ? translatedTexts[entry.id] : undefined;
+    if (translated && translated.toLowerCase() !== entry.text.toLowerCase()) {
+      return `${translated}\n[Original]: ${entry.text}`;
+    }
+    return entry.text;
   };
 
   const handleCopyTranscript = () => {
     const textContent = allEntries
-      .map((e) => `[${e.timestamp}] ${e.speaker} (${e.role}): ${e.text}`)
+      .map((e) => `[${e.timestamp}] ${e.speaker} (${e.role}): ${formatEntryLineText(e)}`)
       .join('\n\n');
     navigator.clipboard.writeText(textContent);
     setCopied(true);
@@ -223,9 +249,10 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
 
   const handleDownloadTxt = () => {
     const titleLine = sessionTitle ? `Session: ${sessionTitle}\n` : '';
-    const header = `=== LIVE SESSION TRANSCRIPT ===\n${titleLine}Date: ${new Date().toLocaleDateString()}\nEntries: ${allEntries.length}\n=============================\n\n`;
+    const langLine = translateToLang !== 'off' ? `Translation: ${translateToLang}\n` : '';
+    const header = `=== LIVE SESSION TRANSCRIPT & MINUTES ===\n${titleLine}${langLine}Date: ${new Date().toLocaleDateString()}\nEntries: ${allEntries.length}\n========================================\n\n`;
     const body = allEntries
-      .map((e) => `[${e.timestamp}] ${e.speaker} (${e.role.toUpperCase()}):\n${e.text}\n`)
+      .map((e) => `[${e.timestamp}] ${e.speaker} (${e.role.toUpperCase()}):\n${formatEntryLineText(e)}\n`)
       .join('\n');
 
     const safeTitle =
@@ -250,7 +277,7 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
     const markdownContent =
       `# Live Lecture Notes & Transcript${sessionTitle ? ` - ${sessionTitle}` : ''}\n**Date:** ${new Date().toLocaleString()}\n**Recorded by:** ${speakerName}\n\n---\n\n` +
       allEntries
-        .map((e) => `**[${e.timestamp}] ${e.speaker} (${e.role}):**\n> ${e.text}\n`)
+        .map((e) => `**[${e.timestamp}] ${e.speaker} (${e.role}):**\n> ${formatEntryLineText(e)}\n`)
         .join('\n');
 
     try {
@@ -269,11 +296,15 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
     }
   };
 
-  const filteredEntries = allEntries.filter(
-    (e) =>
-      e.text.toLowerCase().includes(searchFilter.toLowerCase()) ||
-      e.speaker.toLowerCase().includes(searchFilter.toLowerCase())
-  );
+  const filteredEntries = allEntries.filter((e) => {
+    const q = searchFilter.toLowerCase();
+    const translated = translateToLang !== 'off' ? (translatedTexts[e.id] || '').toLowerCase() : '';
+    return (
+      e.text.toLowerCase().includes(q) ||
+      e.speaker.toLowerCase().includes(q) ||
+      translated.includes(q)
+    );
+  });
 
   return (
     <div className="flex flex-col h-full space-y-3">
@@ -282,17 +313,33 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
         <div className="flex items-center space-x-2">
           <button
             type="button"
-            onClick={isListening ? stopListening : startListening}
+            onClick={() => {
+              if (externalControlled && onToggleExternalListening) {
+                onToggleExternalListening();
+              } else if (isListening) {
+                stopListening();
+              } else {
+                startListening();
+              }
+            }}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center shadow-sm cursor-pointer ${
               isListening
-                ? 'bg-red-600 hover:bg-red-500 text-white animate-pulse'
+                ? externalControlled && externalIsMuted
+                  ? 'bg-emerald-700 hover:bg-emerald-600 text-white'
+                  : 'bg-red-600 hover:bg-red-500 text-white animate-pulse'
                 : 'bg-indigo-600 hover:bg-indigo-500 text-white'
             }`}
           >
             {isListening ? (
-              <>
-                <Mic className="w-3.5 h-3.5 mr-1.5 animate-bounce" /> Transcribing Live
-              </>
+              externalControlled && externalIsMuted ? (
+                <>
+                  <Subtitles className="w-3.5 h-3.5 mr-1.5" /> Listening to Call
+                </>
+              ) : (
+                <>
+                  <Mic className="w-3.5 h-3.5 mr-1.5 animate-bounce" /> Transcribing Live
+                </>
+              )
             ) : (
               <>
                 <MicOff className="w-3.5 h-3.5 mr-1.5" /> Start Transcription
@@ -301,10 +348,12 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
           </button>
 
           <select
-            value={language}
-            onChange={(e) => setLanguage(e.target.value)}
-            disabled={isListening}
-            className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[11px] text-slate-300 outline-none"
+            value={activeLanguage}
+            onChange={(e) => {
+              setLanguage(e.target.value);
+              onLanguageChange?.(e.target.value);
+            }}
+            className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[11px] text-slate-300 outline-none cursor-pointer"
           >
             <option value="en-US">English (US)</option>
             <option value="en-GB">English (UK)</option>
@@ -372,6 +421,21 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
         </div>
       )}
 
+      {externalSpeechError && (
+        <div className="p-2.5 bg-amber-500/10 border border-amber-500/20 rounded-xl text-amber-300 text-xs flex items-center justify-between gap-2">
+          <span>{externalSpeechError}</span>
+          {onRetrySpeechCapture && (
+            <button
+              type="button"
+              onClick={onRetrySpeechCapture}
+              className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-bold shrink-0 cursor-pointer"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Search Input */}
       {allEntries.length > 0 && (
         <div className="relative">
@@ -394,28 +458,44 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
               <Subtitles className="w-5 h-5" />
             </div>
             <p className="text-xs text-slate-400 font-medium">
-              Click <strong className="text-indigo-400">Start Transcription</strong> above to transcribe spoken lectures and live discussions in real time.
+              {isListening
+                ? externalControlled && externalIsMuted
+                  ? 'Listening to incoming call speeches — transcripts appear automatically as participants speak.'
+                  : 'Listening for speech — your voice and incoming speaker minutes appear here automatically.'
+                : 'Tap Start Transcription to begin.'}
             </p>
           </div>
         ) : (
           <>
-            {filteredEntries.map((entry) => (
-              <div
-                key={entry.id}
-                className="bg-slate-800/80 p-2.5 rounded-xl border border-slate-700/60 shadow-sm space-y-1"
-              >
-                <div className="flex items-center justify-between text-[10px] text-slate-400">
-                  <div className="flex items-center space-x-1.5">
-                    <span className="font-bold text-indigo-300">{entry.speaker}</span>
-                    <span className="px-1.5 py-0.2 rounded text-[8px] uppercase font-bold bg-slate-900 text-slate-400 border border-slate-700">
-                      {entry.role}
-                    </span>
+            {filteredEntries.map((entry) => {
+              const translated = translateToLang !== 'off' ? translatedTexts[entry.id] : undefined;
+              const showOriginalSubtext =
+                Boolean(translated) && translated!.trim().toLowerCase() !== entry.text.trim().toLowerCase();
+              return (
+                <div
+                  key={entry.id}
+                  className="bg-slate-800/80 p-2.5 rounded-xl border border-slate-700/60 shadow-sm space-y-1"
+                >
+                  <div className="flex items-center justify-between text-[10px] text-slate-400">
+                    <div className="flex items-center space-x-1.5">
+                      <span className="font-bold text-indigo-300">{entry.speaker}</span>
+                      <span className="px-1.5 py-0.2 rounded text-[8px] uppercase font-bold bg-slate-900 text-slate-400 border border-slate-700">
+                        {entry.role}
+                      </span>
+                    </div>
+                    <span>{entry.timestamp}</span>
                   </div>
-                  <span>{entry.timestamp}</span>
+                  <p className="text-xs text-slate-100 leading-relaxed select-text">
+                    {translated || entry.text}
+                  </p>
+                  {showOriginalSubtext && (
+                    <p className="text-[11px] text-slate-400 italic leading-snug select-text">
+                      Original: {entry.text}
+                    </p>
+                  )}
                 </div>
-                <p className="text-xs text-slate-100 leading-relaxed select-text">{entry.text}</p>
-              </div>
-            ))}
+              );
+            })}
 
             {interimText && (
               <div className="bg-indigo-950/40 p-2.5 rounded-xl border border-indigo-500/40 animate-pulse space-y-1">

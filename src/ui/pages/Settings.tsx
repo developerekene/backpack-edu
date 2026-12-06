@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useAuth } from '../../store/AuthContext';
+import { useAuth, getRoleSwitchCooldown, getRoleSwitchEligibility } from '../../store/AuthContext';
 import { useAppContext } from '../../store/AppContext';
 import { 
     ShieldCheck, 
@@ -16,9 +16,14 @@ import {
     ExternalLink,
     Save,
     Accessibility,
-    ArrowLeft
+    ArrowLeft,
+    ArrowLeftRight,
+    GraduationCap,
+    Briefcase,
+    Users
 } from 'lucide-react';
 import { FileUpload } from '../components/FileUpload';
+import { RoleSwitchModal } from '../components/RoleSwitchModal';
 import { getNotificationPermission, requestPushPermission, sendPushNotification } from '../../lib/pushNotifications';
 import { UserDocument } from '../../types';
 import { Link, useNavigate } from 'react-router-dom';
@@ -28,7 +33,7 @@ import { useAccessibility } from '../../store/AccessibilityContext';
 export const Settings = () => {
     const navigate = useNavigate();
     const { currentUser, updateCurrentUser } = useAuth();
-    const { organizations, updateOrganization } = useAppContext();
+    const { organizations, updateOrganization, courses, orgMembers, enrollmentRequests } = useAppContext();
     const { openAccessibilityModal, examTimeMultiplier, dyslexicFont, colorFilter, ttsEnabled } = useAccessibility();
     const existingOrg = organizations.find(o => o.ownerId === currentUser?.id || o.id === currentUser?.id);
     const [loading, setLoading] = useState(false);
@@ -56,6 +61,16 @@ export const Settings = () => {
     const [cvUrl, setCvUrl] = useState(() => currentUser?.cvUrl || '');
     const [userKycDoc, setUserKycDoc] = useState(() => currentUser?.kycDocumentUrl || '');
 
+    // Student Parent / Guardian info (100% Free)
+    const [guardianName, setGuardianName] = useState(() => currentUser?.parentGuardian?.name || '');
+    const [guardianRelationship, setGuardianRelationship] = useState(() => currentUser?.parentGuardian?.relationship || 'Parent');
+    const [guardianEmail, setGuardianEmail] = useState(() => currentUser?.parentGuardian?.email || '');
+    const [guardianPhone, setGuardianPhone] = useState(() => currentUser?.parentGuardian?.phone || '');
+    const [guardianAttendanceAlerts, setGuardianAttendanceAlerts] = useState(() => currentUser?.parentGuardian?.receiveAttendanceAlerts ?? true);
+    const [guardianGradebookAlerts, setGuardianGradebookAlerts] = useState(() => currentUser?.parentGuardian?.receiveGradebookAlerts ?? true);
+    const [guardianPerfSummaries, setGuardianPerfSummaries] = useState(() => currentUser?.parentGuardian?.receivePerformanceSummaries ?? true);
+    const [guardianConfirmed, setGuardianConfirmed] = useState(() => currentUser?.parentGuardian?.confirmedByStudent ?? false);
+
     // Certificate state
     const [userDocs, setUserDocs] = useState<UserDocument[]>(() => currentUser?.userDocuments || []);
     const [newCertTitle, setNewCertTitle] = useState('');
@@ -66,8 +81,21 @@ export const Settings = () => {
     // Push state
     const [pushPermission, setPushPermission] = useState<NotificationPermission>(() => getNotificationPermission());
     const [saveSuccess, setSaveSuccess] = useState(false);
+    const [confirmTargetRole, setConfirmTargetRole] = useState<"student" | "instructor" | null>(null);
+    const [roleSwitchNotice, setRoleSwitchNotice] = useState<string | null>(null);
+    const [roleSwitchError] = useState<string | null>(null);
+    const [certError, setCertError] = useState<string | null>(null);
 
     if (!currentUser) return null;
+
+    const roleSwitchCooldown = getRoleSwitchCooldown(currentUser.lastRoleSwitchAt);
+    const roleSwitchEligibility = getRoleSwitchEligibility(
+        currentUser,
+        courses,
+        orgMembers,
+        enrollmentRequests,
+    );
+    const canSwitchNow = roleSwitchCooldown.canSwitch && roleSwitchEligibility.eligible;
 
     const handleOrgSave = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -415,13 +443,34 @@ export const Settings = () => {
     // Save Profile & CV / Resume Details
     const handleSaveProfile = async () => {
         setLoading(true);
+        const nowIso = new Date().toISOString();
+        const guardianPayload =
+            currentUser.role === 'student' && (guardianName.trim() || guardianEmail.trim() || currentUser.parentGuardian)
+                ? {
+                      name: guardianName.trim(),
+                      relationship: guardianRelationship.trim() || 'Parent',
+                      email: guardianEmail.trim(),
+                      phone: guardianPhone.trim() || undefined,
+                      receiveAttendanceAlerts: guardianAttendanceAlerts,
+                      receiveGradebookAlerts: guardianGradebookAlerts,
+                      receivePerformanceSummaries: guardianPerfSummaries,
+                      confirmedByStudent: guardianConfirmed,
+                      confirmedAt: guardianConfirmed
+                          ? currentUser.parentGuardian?.confirmedAt || nowIso
+                          : undefined,
+                      lastUpdateSentAt: currentUser.parentGuardian?.lastUpdateSentAt,
+                      updatedAt: nowIso,
+                  }
+                : currentUser.parentGuardian;
+
         await updateCurrentUser({
             name,
             headline,
             bio,
             cvUrl,
             kycDocumentUrl: userKycDoc,
-            userDocuments: userDocs
+            userDocuments: userDocs,
+            ...(currentUser.role === 'student' ? { parentGuardian: guardianPayload } : {}),
         });
         setLoading(false);
         setSaveSuccess(true);
@@ -431,9 +480,10 @@ export const Settings = () => {
     // Add Certificate / Document
     const handleAddCertificate = async () => {
         if (!newCertTitle.trim() || !newCertUrl) {
-            alert("Please enter a title and upload the document file.");
+            setCertError("Please enter a title and upload the document file.");
             return;
         }
+        setCertError(null);
 
         const newDoc: UserDocument = {
             id: `doc_${Math.random().toString(36).substring(2, 15)}`,
@@ -484,6 +534,100 @@ export const Settings = () => {
                 <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl flex items-center text-sm font-bold text-emerald-500">
                     <CheckCircle2 className="w-5 h-5 mr-3" />
                     Profile & Documents saved successfully! Your changes are active across Backpack.
+                </div>
+            )}
+
+            {roleSwitchNotice && (
+                <div className="p-4 bg-[#0078d4]/10 border border-[#0078d4]/25 rounded-2xl flex items-center text-sm font-bold text-[#0078d4] dark:text-[#04a4ec]">
+                    <CheckCircle2 className="w-5 h-5 mr-3 shrink-0" />
+                    <span>{roleSwitchNotice}</span>
+                </div>
+            )}
+
+            {roleSwitchError && (
+                <div className="p-4 bg-amber-500/10 border border-amber-500/25 rounded-2xl flex items-center text-sm font-bold text-amber-700 dark:text-amber-300">
+                    <AlertTriangle className="w-5 h-5 mr-3 shrink-0" />
+                    <span>{roleSwitchError}</span>
+                </div>
+            )}
+
+            {currentUser.email?.toLowerCase() !== "ekenehq@gmail.com" &&
+                (currentUser.role === "student" || currentUser.role === "instructor") && (
+                <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 shadow-sm space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div className="flex items-start space-x-3">
+                            <div className="p-2.5 rounded-xl bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] shrink-0">
+                                <ArrowLeftRight className="w-5 h-5" />
+                            </div>
+                            <div>
+                                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                                    Account Mode: {currentUser.role === "instructor" ? "Instructor" : "Student"}
+                                </h2>
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                    Switch between Student and Instructor mode using the same account (3-month cooldown after each switch).
+                                </p>
+                            </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                            <button
+                                type="button"
+                                disabled={currentUser.role === "student"}
+                                title={!roleSwitchCooldown.canSwitch ? roleSwitchCooldown.message || undefined : !roleSwitchEligibility.eligible ? roleSwitchEligibility.reason || undefined : undefined}
+                                onClick={() => setConfirmTargetRole("student")}
+                                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center space-x-1.5 border transition ${
+                                    currentUser.role === "student"
+                                        ? "bg-emerald-600 text-white border-emerald-600 cursor-default"
+                                        : !canSwitchNow
+                                            ? "bg-slate-100 dark:bg-slate-900/60 text-slate-500 border-slate-200 dark:border-slate-700 hover:bg-slate-200/70 cursor-pointer"
+                                            : "bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-[#0078d4] cursor-pointer"
+                                }`}
+                            >
+                                <GraduationCap className="w-4 h-4" />
+                                <span>Student</span>
+                            </button>
+
+                            <button
+                                type="button"
+                                disabled={currentUser.role === "instructor"}
+                                title={!roleSwitchCooldown.canSwitch ? roleSwitchCooldown.message || undefined : !roleSwitchEligibility.eligible ? roleSwitchEligibility.reason || undefined : undefined}
+                                onClick={() => setConfirmTargetRole("instructor")}
+                                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center space-x-1.5 border transition ${
+                                    currentUser.role === "instructor"
+                                        ? "bg-[#0078d4] text-white border-[#0078d4] cursor-default"
+                                        : !canSwitchNow
+                                            ? "bg-slate-100 dark:bg-slate-900/60 text-slate-500 border-slate-200 dark:border-slate-700 hover:bg-slate-200/70 cursor-pointer"
+                                            : "bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-[#0078d4] cursor-pointer"
+                                }`}
+                            >
+                                <Briefcase className="w-4 h-4" />
+                                <span>Instructor</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    {!roleSwitchCooldown.canSwitch && roleSwitchCooldown.message && (
+                        <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-xs font-medium text-amber-800 dark:text-amber-200">
+                            {roleSwitchCooldown.message}
+                        </div>
+                    )}
+
+                    {roleSwitchCooldown.canSwitch && !roleSwitchEligibility.eligible && roleSwitchEligibility.reason && (
+                        <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300">
+                            {roleSwitchEligibility.reason}
+                        </div>
+                    )}
+
+                    <RoleSwitchModal
+                        isOpen={Boolean(confirmTargetRole)}
+                        targetRole={confirmTargetRole || undefined}
+                        onClose={() => setConfirmTargetRole(null)}
+                        onSwitched={(newRole) => {
+                            setRoleSwitchNotice(
+                                `Switched to ${newRole === "instructor" ? "Instructor" : "Student"} account mode. Next switch will be available in 3 months.`,
+                            );
+                        }}
+                    />
                 </div>
             )}
 
@@ -545,6 +689,133 @@ export const Settings = () => {
                     </div>
                 </div>
             </div>
+
+            {/* Parent / Guardian Information (Students Only - 100% Free) */}
+            {currentUser.role === 'student' && (
+                <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-sm">
+                    <div className="p-6 border-b border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex items-center space-x-3">
+                            <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-900/40 text-emerald-600 dark:text-emerald-400">
+                                <Users className="w-6 h-6" />
+                            </div>
+                            <div>
+                                <h2 className="text-xl font-bold text-slate-900 dark:text-white">Parent / Guardian Information</h2>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                    Keep your parent or guardian informed of your attendance, gradebook, and general performance completely free.
+                                </p>
+                            </div>
+                        </div>
+                        <span className="px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-bold self-start sm:self-auto">
+                            100% Free Service
+                        </span>
+                    </div>
+
+                    <div className="p-6 space-y-5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                                    Parent / Guardian Full Name
+                                </label>
+                                <input
+                                    type="text"
+                                    value={guardianName}
+                                    onChange={(e) => setGuardianName(e.target.value)}
+                                    placeholder="e.g. Mrs. Ngozi Okafor"
+                                    className="w-full px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                                    Relationship
+                                </label>
+                                <select
+                                    value={guardianRelationship}
+                                    onChange={(e) => setGuardianRelationship(e.target.value)}
+                                    className="w-full px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                                >
+                                    <option value="Parent">Parent</option>
+                                    <option value="Mother">Mother</option>
+                                    <option value="Father">Father</option>
+                                    <option value="Legal Guardian">Legal Guardian</option>
+                                    <option value="Sponsor / Relative">Sponsor / Relative</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                                    Guardian Email Address
+                                </label>
+                                <input
+                                    type="email"
+                                    value={guardianEmail}
+                                    onChange={(e) => setGuardianEmail(e.target.value)}
+                                    placeholder="parent@example.com"
+                                    className="w-full px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                                    Phone Number (Optional)
+                                </label>
+                                <input
+                                    type="tel"
+                                    value={guardianPhone}
+                                    onChange={(e) => setGuardianPhone(e.target.value)}
+                                    placeholder="+234 800 000 0000"
+                                    className="w-full px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                                />
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                            <label className="flex items-center space-x-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 cursor-pointer">
+                                <input
+                                    type="checkbox"
+                                    checked={guardianAttendanceAlerts}
+                                    onChange={(e) => setGuardianAttendanceAlerts(e.target.checked)}
+                                    className="w-4 h-4 rounded text-indigo-600"
+                                />
+                                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                    Attendance Updates
+                                </span>
+                            </label>
+                            <label className="flex items-center space-x-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 cursor-pointer">
+                                <input
+                                    type="checkbox"
+                                    checked={guardianGradebookAlerts}
+                                    onChange={(e) => setGuardianGradebookAlerts(e.target.checked)}
+                                    className="w-4 h-4 rounded text-indigo-600"
+                                />
+                                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                    Gradebook Scores
+                                </span>
+                            </label>
+                            <label className="flex items-center space-x-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 cursor-pointer">
+                                <input
+                                    type="checkbox"
+                                    checked={guardianPerfSummaries}
+                                    onChange={(e) => setGuardianPerfSummaries(e.target.checked)}
+                                    className="w-4 h-4 rounded text-indigo-600"
+                                />
+                                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                    Performance Summaries
+                                </span>
+                            </label>
+                        </div>
+
+                        <label className="flex items-start space-x-2.5 p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 cursor-pointer">
+                            <input
+                                type="checkbox"
+                                checked={guardianConfirmed}
+                                onChange={(e) => setGuardianConfirmed(e.target.checked)}
+                                className="w-4 h-4 mt-0.5 rounded text-indigo-600"
+                            />
+                            <span className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                                I confirm these parent/guardian contact details are accurate and consent to sending them free attendance, gradebook, and academic performance updates. (You can also confirm or send updates from your Dashboard.)
+                            </span>
+                        </label>
+                    </div>
+                </div>
+            )}
 
             {/* CV / Resume Upload Section */}
             <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-sm">
@@ -608,6 +879,12 @@ export const Settings = () => {
                         <h3 className="font-bold text-sm text-slate-900 dark:text-white flex items-center">
                             <Plus className="w-4 h-4 mr-1.5 text-indigo-500" /> Add New Certificate or Credential
                         </h3>
+                        {certError && (
+                            <p className="text-xs font-semibold text-red-500 flex items-center gap-1.5">
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                <span>{certError}</span>
+                            </p>
+                        )}
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                             <div>

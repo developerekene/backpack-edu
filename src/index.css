@@ -138,7 +138,8 @@ body.high-contrast-mode {
   display: none !important;
 }
 
-.lk-video-conference .lk-control-bar > .lk-disconnect-button {
+.lk-video-conference .lk-control-bar > .lk-disconnect-button,
+.lk-video-conference .lk-control-bar [data-lk-source="screen_share"] {
   display: none !important;
 }
 

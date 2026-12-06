@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useMemo } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { useAuth } from "../../store/AuthContext";
+import { useAuth, getRoleSwitchCooldown, getRoleSwitchEligibility } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import {
   Briefcase,
@@ -25,11 +25,15 @@ import {
   UserPlus,
   Timer,
   Banknote,
+  ArrowLeftRight,
+  BookOpen,
+  Newspaper,
 } from "lucide-react";
 import { useTheme } from "../../store/ThemeContext";
 import { useAccessibility } from "../../store/AccessibilityContext";
 import { isEventLiveActive } from "../../lib/liveClass";
 import { BlueBackpack3DIcon } from "./BlueBackpack3DIcon";
+import { RoleSwitchModal } from "./RoleSwitchModal";
 
 export const Navbar = () => {
   const { pathname } = useLocation();
@@ -42,6 +46,13 @@ export const Navbar = () => {
     orgMembers,
     organizations,
   } = useAppContext();
+  const [confirmSwitchOpen, setConfirmSwitchOpen] = useState(false);
+  const roleSwitchCooldown = getRoleSwitchCooldown(currentUser?.lastRoleSwitchAt);
+  const roleSwitchEligibility = useMemo(
+    () => getRoleSwitchEligibility(currentUser, courses, orgMembers, enrollmentRequests),
+    [currentUser, courses, orgMembers, enrollmentRequests],
+  );
+  const canSwitchRole = roleSwitchCooldown.canSwitch && roleSwitchEligibility.eligible;
   const navigate = useNavigate();
   const { theme, toggleTheme } = useTheme();
   const { openAccessibilityModal, hasActiveFeatures } = useAccessibility();
@@ -212,6 +223,7 @@ export const Navbar = () => {
 
   const moreActive =
     pathname === "/dashboard" ||
+    pathname === "/my-courses" ||
     pathname === "/lunch" ||
     pathname === "/explore" ||
     pathname === "/profile" ||
@@ -366,6 +378,38 @@ export const Navbar = () => {
                         </div>
                       </Link>
 
+                      {currentUser.email?.toLowerCase() !== "ekenehq@gmail.com" &&
+                        (currentUser.role === "student" || currentUser.role === "instructor") && (
+                          <button
+                            type="button"
+                            title={
+                              !roleSwitchEligibility.eligible
+                                ? roleSwitchEligibility.reason || undefined
+                                : roleSwitchCooldown.message || undefined
+                            }
+                            onClick={() => {
+                              closeMore();
+                              setConfirmSwitchOpen(true);
+                            }}
+                            className={`flex items-center space-x-2.5 w-full px-3 py-2 rounded-lg text-xs lg:text-sm font-semibold transition-colors mb-1 cursor-pointer ${
+                              !canSwitchRole
+                                ? "text-slate-500 bg-slate-100 dark:bg-slate-800/60 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                                : "text-[#0078d4] dark:text-[#04a4ec] bg-[#0078d4]/10 hover:bg-[#0078d4]/15"
+                            }`}
+                          >
+                            <ArrowLeftRight className="w-4 h-4 shrink-0" />
+                            <span className="truncate">
+                              {!roleSwitchEligibility.eligible
+                                ? "Switch Unavailable"
+                                : !roleSwitchCooldown.canSwitch
+                                  ? `Switch locked (${roleSwitchCooldown.remainingDays}d left)`
+                                  : currentUser.role === "student"
+                                    ? "Switch to Instructor"
+                                    : "Switch to Student"}
+                            </span>
+                          </button>
+                        )}
+
                       <div className="border-t border-[#d6e9f8] dark:border-[#1e3a52] my-1" />
 
                       {/* Dashboard */}
@@ -376,6 +420,16 @@ export const Navbar = () => {
                       >
                         <LayoutDashboard className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
                         <span>Dashboard</span>
+                      </Link>
+
+                      {/* My Courses */}
+                      <Link
+                        to="/my-courses"
+                        onClick={closeMore}
+                        className={moreItemStyle("/my-courses")}
+                      >
+                        <BookOpen className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                        <span>My Courses</span>
                       </Link>
 
                       {/* Attendance & Engagement Hub */}
@@ -628,10 +682,6 @@ export const Navbar = () => {
             Home
           </Link>
 
-          <Link to="/blog" onClick={closeMenu} className={getMobileLinkStyle("/blog")}>
-            Blog
-          </Link>
-
           {currentUser && (
             <Link
               to="/dashboard"
@@ -639,6 +689,16 @@ export const Navbar = () => {
               className={getMobileLinkStyle("/dashboard")}
             >
               Dashboard
+            </Link>
+          )}
+
+          {currentUser && (
+            <Link
+              to="/my-courses"
+              onClick={closeMenu}
+              className={getMobileLinkStyle("/my-courses")}
+            >
+              My Courses
             </Link>
           )}
 
@@ -721,8 +781,27 @@ export const Navbar = () => {
               >
                 Settings
               </Link>
+              {currentUser.role === "organization" &&
+                currentUser.email?.toLowerCase() !== "ekenehq@gmail.com" && (
+                  <Link
+                    to="/onboard"
+                    onClick={closeMenu}
+                    className={getMobileLinkStyle("/onboard")}
+                  >
+                    Organization Setup
+                  </Link>
+                )}
             </>
           )}
+
+          <Link
+            to="/blog"
+            onClick={closeMenu}
+            className={`${getMobileLinkStyle("/blog")} flex items-center space-x-2`}
+          >
+            <Newspaper className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
+            <span>Blog</span>
+          </Link>
 
           <Link
             to="/events"
@@ -750,16 +829,6 @@ export const Navbar = () => {
             <User className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
             <span>About Us</span>
           </Link>
-
-          {currentUser && currentUser.role === "organization" && (
-            <Link
-              to="/onboard"
-              onClick={closeMenu}
-              className={getMobileLinkStyle("/onboard")}
-            >
-              Organization Setup
-            </Link>
-          )}
 
           {/* Notifications inside Mobile Drawer */}
           {currentUser && (
@@ -834,6 +903,37 @@ export const Navbar = () => {
                     {currentUser.name} ({currentUser.role})
                   </span>
                 </div>
+                {currentUser.email?.toLowerCase() !== "ekenehq@gmail.com" &&
+                  (currentUser.role === "student" || currentUser.role === "instructor") && (
+                    <button
+                      type="button"
+                      title={
+                        !roleSwitchEligibility.eligible
+                          ? roleSwitchEligibility.reason || undefined
+                          : roleSwitchCooldown.message || undefined
+                      }
+                      onClick={() => {
+                        closeMenu();
+                        setConfirmSwitchOpen(true);
+                      }}
+                      className={`flex items-center justify-center min-h-[42px] w-full px-3 py-2 rounded-xl text-xs font-bold transition font-heading cursor-pointer ${
+                        !canSwitchRole
+                          ? "bg-slate-100 dark:bg-slate-800/60 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                          : "bg-[#0078d4]/10 hover:bg-[#0078d4]/20 text-[#0078d4] dark:text-[#04a4ec]"
+                      }`}
+                    >
+                      <ArrowLeftRight className="w-4 h-4 mr-1.5 shrink-0" />
+                      <span className="truncate">
+                        {!roleSwitchEligibility.eligible
+                          ? "Switch Unavailable"
+                          : !roleSwitchCooldown.canSwitch
+                            ? `Switch locked (${roleSwitchCooldown.remainingDays}d left)`
+                            : currentUser.role === "student"
+                              ? "Switch to Instructor Account"
+                              : "Switch to Student Account"}
+                      </span>
+                    </button>
+                  )}
                 <button
                   onClick={handleLogout}
                   className="flex items-center justify-center min-h-[44px] w-full px-3 py-2 rounded-xl bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400 text-xs font-semibold hover:bg-red-100 dark:hover:bg-red-500/20 transition cursor-pointer font-heading"
@@ -863,6 +963,11 @@ export const Navbar = () => {
           </div>
         </div>
       )}
+
+      <RoleSwitchModal
+        isOpen={confirmSwitchOpen}
+        onClose={() => setConfirmSwitchOpen(false)}
+      />
     </nav>
   );
 };

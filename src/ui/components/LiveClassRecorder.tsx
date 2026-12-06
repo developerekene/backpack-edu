@@ -16,6 +16,14 @@ import {
 import type { Room } from 'livekit-client';
 import { useAppContext } from '../../store/AppContext';
 
+export interface LiveClassRecorderHandle {
+  startRecording: () => Promise<void>;
+  pauseRecording: () => void;
+  resumeRecording: () => void;
+  stopRecording: () => void;
+  openPreview: () => void;
+}
+
 interface LiveClassRecorderProps {
   roomName: string;
   courseId?: string;
@@ -26,6 +34,13 @@ interface LiveClassRecorderProps {
   lkRoom?: Room | null;
   getLocalMediaStream?: () => MediaStream | null;
   getScreenMediaStream?: () => MediaStream | null;
+  hideIdleTrigger?: boolean;
+  recorderRef?: React.MutableRefObject<LiveClassRecorderHandle | null>;
+  onStateChange?: (state: {
+    recordingState: 'idle' | 'recording' | 'paused' | 'stopped';
+    hasRecording: boolean;
+    recordingTimeSec: number;
+  }) => void;
 }
 
 interface VisualTileSource {
@@ -72,6 +87,9 @@ export const LiveClassRecorder: React.FC<LiveClassRecorderProps> = ({
   lkRoom,
   getLocalMediaStream,
   getScreenMediaStream,
+  hideIdleTrigger = false,
+  recorderRef,
+  onStateChange,
 }) => {
   const { addMaterial } = useAppContext();
 
@@ -873,6 +891,31 @@ export const LiveClassRecorder: React.FC<LiveClassRecorderProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (recorderRef) {
+      recorderRef.current = {
+        startRecording,
+        pauseRecording,
+        resumeRecording,
+        stopRecording,
+        openPreview: () => setIsPreviewModalOpen(true),
+      };
+    }
+    return () => {
+      if (recorderRef) {
+        recorderRef.current = null;
+      }
+    };
+  });
+
+  useEffect(() => {
+    onStateChange?.({
+      recordingState,
+      hasRecording: Boolean(recordedBlobUrl),
+      recordingTimeSec,
+    });
+  }, [recordingState, recordedBlobUrl, recordingTimeSec, onStateChange]);
+
   const handleDownloadVideo = () => {
     if (!recordedBlobUrl) return;
     const baseLabel =
@@ -908,7 +951,7 @@ export const LiveClassRecorder: React.FC<LiveClassRecorderProps> = ({
   return (
     <>
       <div className="flex items-center space-x-2">
-        {recordingState === 'idle' && (
+        {!hideIdleTrigger && recordingState === 'idle' && (
           <button
             type="button"
             onClick={startRecording}
@@ -966,7 +1009,7 @@ export const LiveClassRecorder: React.FC<LiveClassRecorderProps> = ({
           </div>
         )}
 
-        {recordedBlobUrl && recordingState === 'stopped' && (
+        {!hideIdleTrigger && recordedBlobUrl && recordingState === 'stopped' && (
           <button
             type="button"
             onClick={() => setIsPreviewModalOpen(true)}

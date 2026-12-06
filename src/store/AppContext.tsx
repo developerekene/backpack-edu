@@ -57,6 +57,10 @@ import {
   AppEvent,
   User,
   Role,
+  AbuseReport,
+  AbuseReportStatus,
+  CourseReview,
+  ParentGuardianInfo,
 } from "../types";
 import { useAuth } from "./AuthContext";
 import { sendPushNotification } from "../lib/pushNotifications";
@@ -109,9 +113,25 @@ interface AppState {
   deleteOrganization: (id: string) => Promise<void>;
   addCourse: (course: Course) => Promise<void>;
   updateCourse: (courseId: string, updates: Partial<Course>) => Promise<void>;
+  addCourseReview: (
+    courseId: string,
+    review: { rating: number; title: string; comment: string; verified?: boolean },
+  ) => Promise<void>;
   deleteCourse: (courseId: string) => Promise<void>;
   approveCourse: (courseId: string) => Promise<void>;
   rejectCourse: (courseId: string, reason?: string) => Promise<void>;
+  abuseReports: AbuseReport[];
+  submitAbuseReport: (
+    input: Omit<
+      AbuseReport,
+      "id" | "status" | "createdAt" | "updatedAt" | "reporterId" | "reporterName" | "reporterEmail" | "reporterRole"
+    >,
+  ) => Promise<AbuseReport>;
+  updateAbuseReportStatus: (
+    reportId: string,
+    status: AbuseReportStatus,
+    adminNote?: string,
+  ) => Promise<void>;
   addCourseDonation: (donation: CourseDonation) => Promise<void>;
   getCourseAdmissionGate: (courseId: string) => AdmissionGateStatus;
   addEnrollmentRequest: (req: EnrollmentRequest) => Promise<void>;
@@ -477,6 +497,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [payrollPayslips, setPayrollPayslips] = useState<PayrollPayslip[]>(() =>
     loadCache("school.payrollPayslips", []),
   );
+  const [abuseReports, setAbuseReports] = useState<AbuseReport[]>(() =>
+    loadCache("abuseReports", []),
+  );
 
   // Helper to update personalInformation within the user object of a backpack document
   const updateBackpackPersonalInfo = async (
@@ -725,6 +748,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       const allPayrollSplitGroups: PayrollSplitGroup[] = [];
       const allPayrollDisbursements: PayrollDisbursement[] = [];
       const allPayrollPayslips: PayrollPayslip[] = [];
+      const allAbuseReports: AbuseReport[] = [];
 
       backpackSnap.docs.forEach((docSnap: any) => {
         const data = docSnap.data();
@@ -774,6 +798,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             kycVerified: (personalInfo.kycVerified as boolean) ?? false,
             kycDocumentUrl: personalInfo.kycDocumentUrl as string | undefined,
             userDocuments: personalInfo.userDocuments as User["userDocuments"],
+            parentGuardian: personalInfo.parentGuardian as ParentGuardianInfo | undefined,
             paystackSubaccount:
               personalInfo.paystackSubaccount as User["paystackSubaccount"],
             isSuspended: (personalInfo.isSuspended as boolean) ?? false,
@@ -875,6 +900,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         if (Array.isArray(userObj.courseDonations)) {
           allDonationsFromBackpack.push(
             ...(userObj.courseDonations as CourseDonation[]),
+          );
+        }
+        if (Array.isArray(userObj.abuseReports)) {
+          allAbuseReports.push(
+            ...(userObj.abuseReports as AbuseReport[]),
           );
         }
 
@@ -1124,6 +1154,24 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         "school.payrollPayslips",
         dedupeById(allPayrollPayslips),
         setPayrollPayslips,
+      );
+      try {
+        const repRes = await fetch("/api/reports");
+        if (repRes.ok) {
+          const repJson = await repRes.json();
+          if (Array.isArray(repJson?.reports)) {
+            allAbuseReports.push(...(repJson.reports as AbuseReport[]));
+          }
+        }
+      } catch {
+        /* offline fallback */
+      }
+      updateAndCache(
+        "abuseReports",
+        dedupeById(allAbuseReports).sort(
+          (a, b) => Date.parse(b.createdAt || "") - Date.parse(a.createdAt || ""),
+        ),
+        setAbuseReports,
       );
       updateAndCache(
         "teacher.duty",
@@ -2227,6 +2275,164 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setCourses((prev) =>
       prev.map((c) => (c.id === courseId ? { ...c, ...cleaned } : c)),
     );
+  };
+
+  const addCourseReview = async (
+    courseId: string,
+    reviewInput: { rating: number; title: string; comment: string; verified?: boolean },
+  ) => {
+    if (!currentUser) return;
+    const existingCourse = courses.find((c) => c.id === courseId);
+    if (!existingCourse) return;
+    const clampedRating = Math.min(5, Math.max(1, Math.round(reviewInput.rating || 5)));
+    const newReview: CourseReview = {
+      id: generateId("crev"),
+      userId: currentUser.id,
+      userName: currentUser.name || currentUser.email || "Learner",
+      userAvatar: currentUser.logoUrl,
+      rating: clampedRating,
+      date: new Date().toISOString(),
+      title: reviewInput.title.trim() || "Course Review",
+      comment: reviewInput.comment.trim(),
+      verified: Boolean(reviewInput.verified ?? true),
+      role: currentUser.role,
+    };
+    const existingReviews = existingCourse.reviews || [];
+    const withoutPrev = existingReviews.filter(
+      (r) => !(r.userId && r.userId === currentUser.id),
+    );
+    const nextReviews = [newReview, ...withoutPrev];
+    const avg =
+      nextReviews.reduce((acc, r) => acc + Number(r.rating || 0), 0) /
+      nextReviews.length;
+    await updateCourse(courseId, {
+      reviews: nextReviews,
+      reviewCount: nextReviews.length,
+      rating: Number(avg.toFixed(1)),
+    });
+  };
+
+  const submitAbuseReport = async (
+    input: Omit<
+      AbuseReport,
+      "id" | "status" | "createdAt" | "updatedAt" | "reporterId" | "reporterName" | "reporterEmail" | "reporterRole"
+    >,
+  ): Promise<AbuseReport> => {
+    const nowIso = new Date().toISOString();
+    const report: AbuseReport = {
+      ...input,
+      id: generateId("rep"),
+      reporterId: currentUser?.id || "anonymous",
+      reporterName: currentUser?.name || currentUser?.email || "Backpack Member",
+      reporterEmail: currentUser?.email,
+      reporterRole: currentUser?.role,
+      status: "open",
+      severity:
+        input.severity ||
+        (input.category === "fraud" || input.category === "scam_payment"
+          ? "high"
+          : "medium"),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const cleaned = sanitizeForFirestore(report);
+    setAbuseReports((prev) => {
+      const next = [cleaned, ...prev.filter((r) => r.id !== cleaned.id)];
+      try {
+        localStorage.setItem("bp_cache_abuseReports", JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+    if (currentUser?.id) {
+      await updateBackpackUserField<AbuseReport>(
+        currentUser.id,
+        "abuseReports",
+        (list) => [cleaned, ...list.filter((r) => r.id !== cleaned.id)],
+      );
+    }
+    try {
+      await fetch("/api/reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(cleaned),
+      });
+    } catch {
+      /* ignore offline */
+    }
+    await notifySuperAdmins({
+      title: `New ${report.targetType === "course" ? "Course" : report.targetType === "event" ? "Event" : "Safety"} Report: ${report.targetTitle}`,
+      message: `${report.reporterName} reported (${report.category.replace(/_/g, " ")}): ${report.description.slice(0, 140)}`,
+      type: "info",
+      linkUrl: "/admin?tab=reports",
+    }).catch(() => {});
+    return cleaned;
+  };
+
+  const updateAbuseReportStatus = async (
+    reportId: string,
+    status: AbuseReportStatus,
+    adminNote?: string,
+  ) => {
+    const existing = abuseReports.find((r) => r.id === reportId);
+    const nowIso = new Date().toISOString();
+    const reviewedBy = currentUser?.name || currentUser?.email || "Super Admin";
+    setAbuseReports((prev) => {
+      const next = prev.map((r) =>
+        r.id === reportId
+          ? {
+              ...r,
+              status,
+              adminNote: adminNote !== undefined ? adminNote : r.adminNote,
+              reviewedBy,
+              reviewedAt: nowIso,
+              updatedAt: nowIso,
+            }
+          : r,
+      );
+      try {
+        localStorage.setItem("bp_cache_abuseReports", JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+    const reporterUid = existing?.reporterId;
+    if (reporterUid && reporterUid !== "anonymous") {
+      await updateBackpackUserField<AbuseReport>(
+        reporterUid,
+        "abuseReports",
+        (list) =>
+          list.map((r) =>
+            r.id === reportId
+              ? {
+                  ...r,
+                  status,
+                  adminNote: adminNote !== undefined ? adminNote : r.adminNote,
+                  reviewedBy,
+                  reviewedAt: nowIso,
+                  updatedAt: nowIso,
+                }
+              : r,
+          ),
+      ).catch(() => {});
+    }
+    try {
+      await fetch(`/api/reports/${encodeURIComponent(reportId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status,
+          adminNote,
+          role: currentUser?.role,
+          email: currentUser?.email,
+          reviewedBy,
+        }),
+      });
+    } catch {
+      /* ignore offline */
+    }
   };
 
   const approveCourse = async (courseId: string) => {
@@ -5187,9 +5393,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         deleteOrganization,
         addCourse,
         updateCourse,
+        addCourseReview,
         deleteCourse,
         approveCourse,
         rejectCourse,
+        abuseReports,
+        submitAbuseReport,
+        updateAbuseReportStatus,
         addCourseDonation,
         getCourseAdmissionGate,
         addEnrollmentRequest,

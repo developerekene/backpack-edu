@@ -1,4 +1,4 @@
-import { AppEvent, Course, Organization, OrgMember, User } from "../types";
+import { AbuseReportStatus, AppEvent, BlogPost, Course, Organization, OrgMember, User } from "../types";
 
 export type ApprovalStatus = "pending" | "approved" | "rejected";
 
@@ -38,6 +38,34 @@ export function isEventApproved(
   event?: Pick<AppEvent, "approvalStatus"> | null,
 ): boolean {
   return getEventApprovalStatus(event) === "approved";
+}
+
+export function getBlogApprovalStatus(
+  post?: Pick<BlogPost, "approvalStatus"> | null,
+): ApprovalStatus {
+  if (!post) return "pending";
+  if (post.approvalStatus === "approved") return "approved";
+  if (post.approvalStatus === "rejected") return "rejected";
+  return "pending";
+}
+
+export function isBlogApproved(
+  post?: Pick<BlogPost, "approvalStatus"> | null,
+): boolean {
+  return getBlogApprovalStatus(post) === "approved";
+}
+
+export function getAbuseReportStatusLabel(status?: AbuseReportStatus): string {
+  switch (status) {
+    case "under_review":
+      return "Under Review";
+    case "resolved":
+      return "Resolved";
+    case "dismissed":
+      return "Dismissed";
+    default:
+      return "Open";
+  }
 }
 
 export function canManageOrPreviewCourse(

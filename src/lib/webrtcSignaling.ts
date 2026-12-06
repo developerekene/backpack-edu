@@ -29,6 +29,7 @@ export interface WebRtcSignal {
     | 'chat'
     | 'caption'
     | 'host-media-control'
+    | 'screenshare-auth'
     | 'room-ended';
   data?: unknown;
   createdAt: number;
@@ -110,10 +111,16 @@ export async function markWebRtcRoomActive(
   });
 }
 
-export async function fetchPersistentRoomChat(roomName: string): Promise<PersistedRoomChatMessage[]> {
+export async function fetchPersistentRoomChat(
+  roomName: string,
+  scope?: { courseId?: string; eventId?: string }
+): Promise<PersistedRoomChatMessage[]> {
   const cleanRoom = normalizeLiveRoomName(roomName);
   try {
-    const res = await fetch(`/api/webrtc/chat?room=${encodeURIComponent(cleanRoom)}`);
+    const qs = new URLSearchParams({ room: cleanRoom });
+    if (scope?.courseId) qs.set('courseId', scope.courseId);
+    if (scope?.eventId) qs.set('eventId', scope.eventId);
+    const res = await fetch(`/api/webrtc/chat?${qs.toString()}`);
     if (res.ok) {
       const json = await res.json();
       if (Array.isArray(json?.messages)) {
@@ -128,11 +135,14 @@ export async function fetchPersistentRoomChat(roomName: string): Promise<Persist
 
 export async function postPersistentRoomChat(
   roomName: string,
-  message: PersistedRoomChatMessage
+  message: PersistedRoomChatMessage,
+  scope?: { courseId?: string; eventId?: string }
 ): Promise<void> {
   const cleanRoom = normalizeLiveRoomName(roomName);
   await postJson('/api/webrtc/chat', {
     room: cleanRoom,
+    courseId: scope?.courseId,
+    eventId: scope?.eventId,
     id: message.id,
     sender: message.sender,
     senderId: message.senderId,
@@ -143,10 +153,16 @@ export async function postPersistentRoomChat(
   });
 }
 
-export async function fetchPersistentRoomTranscript(roomName: string): Promise<PersistedRoomTranscriptEntry[]> {
+export async function fetchPersistentRoomTranscript(
+  roomName: string,
+  scope?: { courseId?: string; eventId?: string }
+): Promise<PersistedRoomTranscriptEntry[]> {
   const cleanRoom = normalizeLiveRoomName(roomName);
   try {
-    const res = await fetch(`/api/webrtc/transcript?room=${encodeURIComponent(cleanRoom)}`);
+    const qs = new URLSearchParams({ room: cleanRoom });
+    if (scope?.courseId) qs.set('courseId', scope.courseId);
+    if (scope?.eventId) qs.set('eventId', scope.eventId);
+    const res = await fetch(`/api/webrtc/transcript?${qs.toString()}`);
     if (res.ok) {
       const json = await res.json();
       if (Array.isArray(json?.entries)) {
@@ -161,11 +177,15 @@ export async function fetchPersistentRoomTranscript(roomName: string): Promise<P
 
 export async function postPersistentRoomTranscript(
   roomName: string,
-  entry: PersistedRoomTranscriptEntry
+  entry: PersistedRoomTranscriptEntry,
+  senderId?: string,
+  scope?: { courseId?: string; eventId?: string }
 ): Promise<void> {
   const cleanRoom = normalizeLiveRoomName(roomName);
   await postJson('/api/webrtc/transcript', {
     room: cleanRoom,
+    courseId: scope?.courseId,
+    eventId: scope?.eventId,
     id: entry.id,
     speaker: entry.speaker,
     role: entry.role,
@@ -173,6 +193,36 @@ export async function postPersistentRoomTranscript(
     timestamp: entry.timestamp,
     createdAt: entry.createdAt ?? Date.now(),
     isFinal: entry.isFinal !== false,
+    senderId,
+  });
+}
+
+export async function postLiveRoomCaption(
+  roomName: string,
+  payload: {
+    id?: string;
+    senderId: string;
+    senderName: string;
+    role: string;
+    text: string;
+    isFinal: boolean;
+    timestamp: string;
+  },
+  scope?: { courseId?: string; eventId?: string }
+): Promise<void> {
+  const cleanRoom = normalizeLiveRoomName(roomName);
+  await postJson('/api/webrtc/caption', {
+    room: cleanRoom,
+    courseId: scope?.courseId,
+    eventId: scope?.eventId,
+    id: payload.id,
+    senderId: payload.senderId,
+    senderName: payload.senderName,
+    role: payload.role,
+    text: payload.text,
+    isFinal: payload.isFinal,
+    timestamp: payload.timestamp,
+    createdAt: Date.now(),
   });
 }
 
@@ -184,12 +234,36 @@ export async function postPersistentRoomTranscript(
 export function watchWebRtcRoomEnd(
   roomName: string,
   onRoomEnded: () => void,
-  options?: { isHost?: boolean; notifyOnEmpty?: boolean }
+  options?: {
+    isHost?: boolean;
+    notifyOnEmpty?: boolean;
+    watcherId?: string;
+    courseId?: string;
+    eventId?: string;
+    onTranscriptEntry?: (entry: PersistedRoomTranscriptEntry, senderId?: string) => void;
+    onCaption?: (caption: {
+      id?: string;
+      senderId?: string;
+      senderName: string;
+      role: string;
+      text: string;
+      isFinal: boolean;
+      timestamp: string;
+    }) => void;
+    onScreenShareAuth?: (payload: {
+      authorizedIds?: string[];
+      targetIdentity?: string | null;
+      allowed?: boolean;
+    }) => void;
+  }
 ): () => void {
   const cleanRoom = normalizeLiveRoomName(roomName);
-  const watcherId = `watcher_${Math.random().toString(36).slice(2, 10)}`;
+  const watcherId = options?.watcherId || `watcher_${Math.random().toString(36).slice(2, 10)}`;
   const isHost = Boolean(options?.isHost);
   const notifyOnEmpty = Boolean(options?.notifyOnEmpty);
+  const onTranscriptEntry = options?.onTranscriptEntry;
+  const onCaption = options?.onCaption;
+  const onScreenShareAuth = options?.onScreenShareAuth;
   const sessionStartTime = Date.now();
   let isDisposed = false;
   let notified = false;
@@ -202,7 +276,11 @@ export function watchWebRtcRoomEnd(
   };
 
   if (isHost) {
-    postJson('/api/webrtc/start-room', { room: cleanRoom }).catch(() => {});
+    postJson('/api/webrtc/start-room', {
+      room: cleanRoom,
+      courseId: options?.courseId,
+      eventId: options?.eventId,
+    }).catch(() => {});
   }
 
   const bc = openRoomBroadcastChannel(cleanRoom);
@@ -225,6 +303,8 @@ export function watchWebRtcRoomEnd(
       watcherOnly: '1',
       isHost: isHost ? '1' : '0',
     });
+    if (options?.courseId) qs.set('courseId', options.courseId);
+    if (options?.eventId) qs.set('eventId', options.eventId);
     eventSource = new EventSource(`/api/webrtc/events?${qs.toString()}`);
     eventSource.onmessage = (event) => {
       if (isDisposed) return;
@@ -254,6 +334,29 @@ export function watchWebRtcRoomEnd(
           } else if (msg.status === 'empty' && notifyOnEmpty && hasObservedActive) {
             notifyOnce();
           }
+        } else if (msg.type === 'transcript-entry' && msg.entry && msg.senderId !== watcherId) {
+          onTranscriptEntry?.(msg.entry as PersistedRoomTranscriptEntry, msg.senderId || undefined);
+        } else if (msg.type === 'caption' && (msg.text || msg.data?.text) && msg.senderId !== watcherId) {
+          const capText = String(msg.text || msg.data?.text || '');
+          onCaption?.({
+            id: msg.id || msg.data?.id,
+            senderId: msg.senderId,
+            senderName: msg.senderName || 'Participant',
+            role: msg.role || msg.senderRole || msg.data?.role || 'Participant',
+            text: capText,
+            isFinal: Boolean(msg.isFinal ?? msg.data?.isFinal),
+            timestamp:
+              msg.timestamp ||
+              msg.data?.timestamp ||
+              msg.data?.time ||
+              new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          });
+        } else if (msg.type === 'screenshare-auth' && msg.data && msg.senderId !== watcherId) {
+          onScreenShareAuth?.(msg.data as {
+            authorizedIds?: string[];
+            targetIdentity?: string | null;
+            allowed?: boolean;
+          });
         }
       } catch {
         /* ignore malformed SSE payload */
@@ -261,8 +364,33 @@ export function watchWebRtcRoomEnd(
     };
   }
 
+  const handleHostBeforeUnload = () => {
+    if (!isHost) return;
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      try {
+        const blob = new Blob(
+          [JSON.stringify({ room: cleanRoom, userId: watcherId, isHost: true })],
+          { type: 'application/json' }
+        );
+        navigator.sendBeacon('/api/webrtc/leave', blob);
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+
+  if (isHost && typeof window !== 'undefined') {
+    window.addEventListener('beforeunload', handleHostBeforeUnload);
+    window.addEventListener('pagehide', handleHostBeforeUnload);
+  }
+
   return () => {
     isDisposed = true;
+    if (isHost && typeof window !== 'undefined') {
+      window.removeEventListener('beforeunload', handleHostBeforeUnload);
+      window.removeEventListener('pagehide', handleHostBeforeUnload);
+      postJson('/api/webrtc/leave', { room: cleanRoom, userId: watcherId, isHost: true }).catch(() => {});
+    }
     eventSource?.close();
     bc?.close();
   };
@@ -277,7 +405,12 @@ export function joinWebRtcRoom(
   onPeersUpdate: (peers: WebRtcParticipant[], totalPeerCount?: number) => void,
   onSignal: (signal: WebRtcSignal) => void,
   onRoomEnded?: () => void,
-  options?: { isHost?: boolean }
+  options?: {
+    isHost?: boolean;
+    courseId?: string;
+    eventId?: string;
+    onTranscriptEntry?: (entry: PersistedRoomTranscriptEntry, senderId?: string) => void;
+  }
 ): () => void {
   const cleanRoom = normalizeLiveRoomName(roomName);
   const isHost = Boolean(options?.isHost);
@@ -314,6 +447,8 @@ export function joinWebRtcRoom(
       isVideoOff: participant.isVideoOff ? '1' : '0',
       handRaised: participant.handRaised ? '1' : '0',
     });
+    if (options?.courseId) qs.set('courseId', options.courseId);
+    if (options?.eventId) qs.set('eventId', options.eventId);
 
     eventSource = new EventSource(`/api/webrtc/events?${qs.toString()}`);
     eventSource.onmessage = (event) => {
@@ -363,14 +498,29 @@ export function joinWebRtcRoom(
             type: 'room-ended',
             createdAt: Number(msg.createdAt || Date.now()),
           });
+        } else if (msg.type === 'transcript-entry' && msg.entry && msg.senderId !== participant.id) {
+          options?.onTranscriptEntry?.(msg.entry as PersistedRoomTranscriptEntry, msg.senderId || undefined);
         } else if (msg.type && msg.senderId && msg.senderId !== participant.id) {
+          const normalizedData =
+            msg.data !== undefined && msg.data !== null
+              ? msg.data
+              : msg.type === 'caption'
+              ? {
+                  id: msg.id,
+                  text: msg.text,
+                  isFinal: Boolean(msg.isFinal),
+                  time: msg.timestamp,
+                  timestamp: msg.timestamp,
+                  role: msg.role || msg.senderRole,
+                }
+              : undefined;
           onSignal({
             senderId: msg.senderId,
             senderName: msg.senderName || 'Participant',
-            senderRole: msg.senderRole || 'Learner',
+            senderRole: msg.senderRole || msg.role || 'Learner',
             targetId: msg.targetId ?? null,
             type: msg.type,
-            data: msg.data,
+            data: normalizedData,
             createdAt: Number(msg.createdAt || Date.now()),
           });
         }
@@ -416,11 +566,16 @@ export function joinWebRtcRoom(
  */
 export async function leaveWebRtcRoomAndCheckEmpty(
   roomName: string,
-  userId: string
+  userId: string,
+  options?: { isHost?: boolean }
 ): Promise<{ isRoomNowEmpty: boolean; remainingCount: number }> {
   const cleanRoom = normalizeLiveRoomName(roomName);
   try {
-    const res = await postJson('/api/webrtc/leave', { room: cleanRoom, userId });
+    const res = await postJson('/api/webrtc/leave', {
+      room: cleanRoom,
+      userId,
+      isHost: Boolean(options?.isHost),
+    });
     if (res && res.ok) {
       const data = await res.json();
       return {

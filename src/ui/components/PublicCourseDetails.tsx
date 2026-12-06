@@ -30,8 +30,11 @@ import {
   Settings2,
   Edit3,
   Trash2,
+  Flag,
 } from "lucide-react";
 import courseHeroBanner from "../../assets/images/course_hero_banner_1790126241947.jpg";
+import { useAppContext } from "../../store/AppContext";
+import { ReportAbuseModal } from "./ReportAbuseModal";
 
 interface PublicCourseDetailsProps {
   course: Course;
@@ -86,6 +89,7 @@ export const PublicCourseDetails: React.FC<PublicCourseDetailsProps> = ({
   onDeleteCourse,
 }) => {
   const navigate = useNavigate();
+  const { addCourseReview } = useAppContext();
   const [copiedLink, setCopiedLink] = useState(false);
   const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>(() => {
     const initial: Record<string, boolean> = {};
@@ -99,6 +103,12 @@ export const PublicCourseDetails: React.FC<PublicCourseDetailsProps> = ({
   const [activeTab, setActiveTab] = useState<
     "overview" | "syllabus" | "instructor" | "tuition" | "reviews" | "faq"
   >("overview");
+  const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [reviewRating, setReviewRating] = useState<number>(5);
+  const [reviewTitle, setReviewTitle] = useState("");
+  const [reviewComment, setReviewComment] = useState("");
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
+  const [reviewFeedback, setReviewFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   // Calculations for pricing
   const rawPrice = course.price || 0;
@@ -289,6 +299,18 @@ export const PublicCourseDetails: React.FC<PublicCourseDetailsProps> = ({
               </>
             )}
           </button>
+
+          {currentUser && (
+            <button
+              type="button"
+              onClick={() => setReportModalOpen(true)}
+              className="flex items-center px-3 py-2 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-900/40 text-rose-700 dark:text-rose-300 font-semibold rounded-xl transition text-xs border border-rose-200 dark:border-rose-800/60 cursor-pointer"
+              title="Report fraud, misleading details, or abuse"
+            >
+              <Flag className="w-3.5 h-3.5 mr-1.5" />
+              Report
+            </button>
+          )}
         </div>
       </div>
 
@@ -1214,6 +1236,124 @@ export const PublicCourseDetails: React.FC<PublicCourseDetailsProps> = ({
                   No learner reviews have been published yet for this course. Reviews from verified students will appear here once submitted.
                 </div>
               )}
+
+              {/* Enrolled / Paid Student Review Form */}
+              {currentUser && (isEnrolled || isPaid || canDirectlyEnterClass) && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (reviewComment.trim().length < 5) {
+                      setReviewFeedback({
+                        type: "err",
+                        text: "Please write a brief review describing your experience.",
+                      });
+                      return;
+                    }
+                    setReviewSubmitting(true);
+                    setReviewFeedback(null);
+                    try {
+                      await addCourseReview(course.id, {
+                        rating: reviewRating,
+                        title: reviewTitle.trim(),
+                        comment: reviewComment.trim(),
+                        verified: isEnrolled || isPaid,
+                      });
+                      setReviewTitle("");
+                      setReviewComment("");
+                      setReviewFeedback({
+                        type: "ok",
+                        text: "Thank you! Your course review has been published.",
+                      });
+                    } catch (err) {
+                      setReviewFeedback({
+                        type: "err",
+                        text: err instanceof Error ? err.message : "Failed to save review.",
+                      });
+                    } finally {
+                      setReviewSubmitting(false);
+                    }
+                  }}
+                  className="pt-5 border-t border-slate-100 dark:border-slate-700/60 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Write a Learner Review
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setReportModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                    >
+                      <Flag className="w-3.5 h-3.5" />
+                      <span>Report Fraud or Misuse</span>
+                    </button>
+                  </div>
+
+                  {reviewFeedback && (
+                    <div
+                      className={`p-3 rounded-xl text-xs font-medium border ${
+                        reviewFeedback.type === "ok"
+                          ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300"
+                          : "bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300"
+                      }`}
+                    >
+                      {reviewFeedback.text}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Rating:
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {[1, 2, 3, 4, 5].map((star) => (
+                        <button
+                          key={star}
+                          type="button"
+                          onClick={() => setReviewRating(star)}
+                          className="p-0.5 cursor-pointer"
+                          aria-label={`Rate ${star} stars`}
+                        >
+                          <Star
+                            className={`w-5 h-5 ${
+                              star <= reviewRating
+                                ? "fill-amber-400 text-amber-400"
+                                : "text-slate-300 dark:text-slate-600"
+                            }`}
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <input
+                    type="text"
+                    value={reviewTitle}
+                    onChange={(e) => setReviewTitle(e.target.value)}
+                    placeholder="Headline (optional)"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3.5 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500"
+                  />
+
+                  <textarea
+                    rows={3}
+                    required
+                    value={reviewComment}
+                    onChange={(e) => setReviewComment(e.target.value)}
+                    placeholder="Share honest feedback about instruction quality, schedule, and course materials..."
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500"
+                  />
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={reviewSubmitting}
+                      className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
+                    >
+                      {reviewSubmitting ? "Submitting..." : "Publish Review"}
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
           )}
 
@@ -1429,6 +1569,16 @@ export const PublicCourseDetails: React.FC<PublicCourseDetailsProps> = ({
           )}
         </div>
       </div>
+
+      <ReportAbuseModal
+        isOpen={reportModalOpen}
+        onClose={() => setReportModalOpen(false)}
+        targetType="course"
+        targetId={course.id}
+        targetTitle={course.title}
+        targetOwnerId={course.orgId || course.createdBy}
+        targetOwnerName={courseOrg?.name || course.instructor}
+      />
     </div>
   );
 };

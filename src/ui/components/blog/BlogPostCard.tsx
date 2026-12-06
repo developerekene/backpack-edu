@@ -27,6 +27,7 @@ import {
   formatRelativeTime,
   sanitizeBlogHtml,
 } from "../../../lib/blogStore";
+import { getBlogApprovalStatus, isBlogApproved } from "../../../lib/approval";
 import { BlogMediaViewer } from "./BlogMediaViewer";
 import { LoadingImage } from "../LoadingImage";
 
@@ -89,16 +90,20 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
     try {
       await navigator.clipboard.writeText(postShareUrl);
       setCopiedLink(true);
-      onShare?.(post.id);
+      if (currentUser) {
+        onShare?.(post.id);
+      }
       setTimeout(() => setCopiedLink(false), 2400);
     } catch {
-      onShare?.(post.id);
+      if (currentUser) {
+        onShare?.(post.id);
+      }
     }
   };
 
   const handleCommentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isPreview || !commentText.trim() || submittingComment || !onAddComment) return;
+    if (isPreview || !currentUser || !commentText.trim() || submittingComment || !onAddComment) return;
     setSubmittingComment(true);
     try {
       await onAddComment(post.id, commentText);
@@ -275,6 +280,26 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
 
       {/* Body */}
       <div className="px-5 pb-4">
+        {!isPreview && !isBlogApproved(post) && (
+          <div
+            className={`mb-3 px-3.5 py-2.5 rounded-xl border text-xs font-medium ${
+              getBlogApprovalStatus(post) === "rejected"
+                ? "bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/70 text-rose-700 dark:text-rose-300"
+                : "bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-300"
+            }`}
+          >
+            {getBlogApprovalStatus(post) === "rejected" ? (
+              <span>
+                Declined by Super Admin
+                {post.rejectionReason ? `: ${post.rejectionReason}` : ". Edit and resubmit to request review."}
+              </span>
+            ) : (
+              <span>
+                Pending Super Admin Approval — visible only to you until reviewed and published.
+              </span>
+            )}
+          </div>
+        )}
         {post.title && (
           <h3 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white font-heading mb-1 leading-snug">
             {isDetailView || isPreview ? (
@@ -390,58 +415,94 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
       )}
 
       {/* Action Bar */}
-      <div className="px-3 py-1.5 border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-1">
-        <button
-          type="button"
-          onClick={() => !isPreview && currentUser && onToggleLike?.(post.id)}
-          disabled={isPreview || !currentUser}
-          title={currentUser ? "Like post" : "Sign in to like posts"}
-          className={`py-2 rounded-xl text-xs font-semibold flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60 ${
-            isLiked
-              ? "text-rose-600 dark:text-rose-400 bg-rose-50/70 dark:bg-rose-950/20"
-              : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70"
-          }`}
-        >
-          <Heart className={`w-4 h-4 ${isLiked ? "fill-current" : ""}`} />
-          <span>{isLiked ? "Liked" : "Like"}</span>
-        </button>
+      {currentUser ? (
+        <div className="px-3 py-1.5 border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-1">
+          <button
+            type="button"
+            onClick={() => !isPreview && onToggleLike?.(post.id)}
+            disabled={isPreview}
+            title="Like post"
+            className={`py-2 rounded-xl text-xs font-semibold flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60 ${
+              isLiked
+                ? "text-rose-600 dark:text-rose-400 bg-rose-50/70 dark:bg-rose-950/20"
+                : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70"
+            }`}
+          >
+            <Heart className={`w-4 h-4 ${isLiked ? "fill-current" : ""}`} />
+            <span>{isLiked ? "Liked" : "Like"}</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => !isPreview && setCommentsOpen((prev) => !prev)}
-          disabled={isPreview}
-          className="py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60"
-        >
-          <MessageSquare className="w-4 h-4" />
-          <span>Comment</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => !isPreview && setCommentsOpen((prev) => !prev)}
+            disabled={isPreview}
+            className="py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60"
+          >
+            <MessageSquare className="w-4 h-4" />
+            <span>Comment</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={handleCopyShareLink}
-          disabled={isPreview}
-          className="py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60"
-        >
-          {copiedLink ? (
-            <>
-              <Check className="w-4 h-4 text-emerald-500" />
-              <span className="text-emerald-600 dark:text-emerald-400">
-                Link Copied
+          <button
+            type="button"
+            onClick={handleCopyShareLink}
+            disabled={isPreview}
+            className="py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60"
+          >
+            {copiedLink ? (
+              <>
+                <Check className="w-4 h-4 text-emerald-500" />
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  Link Copied
+                </span>
+              </>
+            ) : (
+              <>
+                <Share2 className="w-4 h-4" />
+                <span>Share</span>
+              </>
+            )}
+          </button>
+        </div>
+      ) : (
+        <div className="px-3 py-1.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+          {post.comments.length > 0 && (
+            <button
+              type="button"
+              onClick={() => !isPreview && setCommentsOpen((prev) => !prev)}
+              disabled={isPreview}
+              className="px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 flex items-center space-x-1.5 transition cursor-pointer"
+            >
+              <MessageSquare className="w-4 h-4" />
+              <span>
+                {commentsOpen ? "Hide Comments" : `View Comments (${post.comments.length})`}
               </span>
-            </>
-          ) : (
-            <>
-              <Share2 className="w-4 h-4" />
-              <span>Share</span>
-            </>
+            </button>
           )}
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={handleCopyShareLink}
+            disabled={isPreview}
+            className="ml-auto px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 flex items-center space-x-1.5 transition cursor-pointer"
+          >
+            {copiedLink ? (
+              <>
+                <Check className="w-4 h-4 text-emerald-500" />
+                <span className="text-emerald-600 dark:text-emerald-400">Link Copied</span>
+              </>
+            ) : (
+              <>
+                <Share2 className="w-4 h-4" />
+                <span>Share</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
 
       {/* Comments Section */}
-      {!isPreview && commentsOpen && (
+      {!isPreview && commentsOpen && (currentUser || post.comments.length > 0) && (
         <div className="px-5 py-4 bg-[#f8fafd] dark:bg-[#0b1926] border-t border-slate-200 dark:border-slate-800 space-y-3">
-          {currentUser ? (
+          {currentUser && (
             <form onSubmit={handleCommentSubmit} className="flex items-center gap-2">
               <input
                 type="text"
@@ -459,13 +520,6 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
                 <span className="hidden sm:inline">Post</span>
               </button>
             </form>
-          ) : (
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              <Link to="/login" className="text-[#0078d4] dark:text-[#04a4ec] font-semibold hover:underline">
-                Sign in
-              </Link>{" "}
-              to like or comment on this post.
-            </p>
           )}
 
           {post.comments.length === 0 ? (

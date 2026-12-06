@@ -58,6 +58,16 @@ export const OrgUserOnboarding: React.FC<OrgUserOnboardingProps> = ({ courseId }
   const [successMsg, setSuccessMsg] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const activeTargetCourseId = selectedCourseId || courseId || "";
+  const activeTargetCourse = courses.find((c) => c.id === activeTargetCourseId);
+  const [qualificationsEdits, setQualificationsEdits] = useState<Record<string, string>>({});
+  const instructorQualificationsDraft =
+    qualificationsEdits[activeTargetCourseId] ?? activeTargetCourse?.instructorRequirements ?? "";
+  const setInstructorQualificationsDraft = (val: string) => {
+    setQualificationsEdits((prev) => ({ ...prev, [activeTargetCourseId]: val }));
+  };
+  const [savingQualifications, setSavingQualifications] = useState(false);
+
   // Auto-save onboarding draft
   useEffect(() => {
     if (name.trim() || email.trim() || department.trim() || inviteNote.trim()) {
@@ -705,6 +715,44 @@ export const OrgUserOnboarding: React.FC<OrgUserOnboardingProps> = ({ courseId }
           </div>
         )}
 
+        {/* Instructor Qualifications (Scoped exclusively to inviting instructors into a course) */}
+        {activeTab === 'instructors' && activeTargetCourse && (
+          <div className="p-4 bg-amber-50/60 dark:bg-amber-950/20 rounded-2xl border border-amber-200/80 dark:border-amber-800/50 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-bold uppercase tracking-wider text-amber-900 dark:text-amber-300 flex items-center gap-1.5">
+                <Award className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <span>Instructor Qualifications for {activeTargetCourse.title}</span>
+              </label>
+              <button
+                type="button"
+                disabled={savingQualifications}
+                onClick={async () => {
+                  setSavingQualifications(true);
+                  try {
+                    await updateCourse(activeTargetCourse.id, {
+                      instructorRequirements: instructorQualificationsDraft.trim() || undefined,
+                    });
+                    setSuccessMsg("Updated Instructor Qualifications for course invites.");
+                    setTimeout(() => setSuccessMsg(""), 3500);
+                  } finally {
+                    setSavingQualifications(false);
+                  }
+                }}
+                className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-[11px] font-bold transition cursor-pointer"
+              >
+                {savingQualifications ? "Saving..." : "Save Qualifications"}
+              </button>
+            </div>
+            <textarea
+              rows={3}
+              value={instructorQualificationsDraft}
+              onChange={(e) => setInstructorQualificationsDraft(e.target.value)}
+              placeholder="List required credentials, degrees, certifications, or teaching experience for invited instructors..."
+              className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-amber-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+            />
+          </div>
+        )}
+
         <div className="flex justify-end pt-2">
           <button
             type="submit"
@@ -807,6 +855,11 @@ export const OrgUserOnboarding: React.FC<OrgUserOnboardingProps> = ({ courseId }
                       <span className="px-2 py-0.5 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-[10px] font-bold rounded-full">
                         Student
                       </span>
+                      {member.requiresPayment === false && (
+                        <span className="px-2 py-0.5 bg-sky-500/10 text-sky-600 dark:text-sky-400 text-[10px] font-bold rounded-full border border-sky-500/20">
+                          Waiver
+                        </span>
+                      )}
                       {member.status === 'invited' && (
                         <span className="px-2 py-0.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 text-[10px] font-bold rounded-full">
                           Invited

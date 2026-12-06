@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { Course, OrgMember } from '../../types';
-import { X, CheckCircle, CreditCard, Sparkles, AlertCircle, Paperclip, Mail, ArrowRight } from 'lucide-react';
-import { useAuth } from '../../store/AuthContext';
+import { X, CheckCircle, CreditCard, Sparkles, AlertCircle, Paperclip, Mail, ArrowRight, ShieldAlert, ArrowLeftRight } from 'lucide-react';
+import { useAuth, getRoleSwitchCooldown, getRoleSwitchEligibility } from '../../store/AuthContext';
 import { useAppContext } from '../../store/AppContext';
 import { FileUpload } from './FileUpload';
 import { PaystackButtonWrapper } from './PaystackButtonWrapper';
 import { CheckoutDisclosure } from './CheckoutDisclosure';
+import { RoleSwitchModal } from './RoleSwitchModal';
 import { generateId } from '../../lib/id';
 import { getEffectivePrice, formatPriceWithDecimals } from '../../lib/price';
 
@@ -23,7 +24,8 @@ export const CourseJoinModal: React.FC<CourseJoinModalProps> = ({
     onJoinSuccess,
 }) => {
     const { currentUser } = useAuth();
-    const { updateOrgMember, addEnrollmentRequest, updateEnrollmentRequest, enrollmentRequests, organizations, allUsers } = useAppContext();
+    const { updateOrgMember, addEnrollmentRequest, updateEnrollmentRequest, enrollmentRequests, organizations, allUsers, courses, orgMembers } = useAppContext();
+    const [showRoleSwitchModal, setShowRoleSwitchModal] = useState(false);
 
     const providerOrg = organizations.find(o => o.id === course.orgId || o.ownerId === course.orgId);
     const instructorUser = allUsers.find(
@@ -53,6 +55,66 @@ export const CourseJoinModal: React.FC<CourseJoinModalProps> = ({
     const [isDisclosureAcknowledged, setIsDisclosureAcknowledged] = useState(false);
 
     if (!currentUser) return null;
+
+    const isInstructorInviteOnStudent = invite.role === 'instructor' && currentUser.role === 'student';
+    const isStudentInviteOnInstructor = invite.role !== 'instructor' && currentUser.role === 'instructor';
+    const hasRoleMismatch = isInstructorInviteOnStudent || isStudentInviteOnInstructor;
+    const desiredRoleForInvite: 'student' | 'instructor' = invite.role === 'instructor' ? 'instructor' : 'student';
+
+    if (hasRoleMismatch) {
+        const cooldown = getRoleSwitchCooldown(currentUser.lastRoleSwitchAt);
+        const eligibility = getRoleSwitchEligibility(currentUser, courses, orgMembers, enrollmentRequests);
+        const canSwitchNow = cooldown.canSwitch && eligibility.eligible;
+        return (
+            <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl w-full max-w-md p-6 shadow-2xl space-y-4">
+                    <div className="flex items-center justify-between">
+                        <div className="flex items-center space-x-2.5">
+                            <span className="w-9 h-9 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+                                <ShieldAlert className="w-5 h-5" />
+                            </span>
+                            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                                {isInstructorInviteOnStudent ? 'Instructor Account Required' : 'Student Account Required'}
+                            </h3>
+                        </div>
+                        <button type="button" onClick={onClose} className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer">
+                            <X className="w-5 h-5" />
+                        </button>
+                    </div>
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {isInstructorInviteOnStudent
+                            ? `This is an instructor invitation for "${course.title}". Student accounts cannot teach courses.`
+                            : `This is a student enrollment invitation for "${course.title}". Instructor accounts cannot enroll in courses to learn.`}
+                    </p>
+                    {!canSwitchNow && (
+                        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-200">
+                            {!eligibility.eligible ? eligibility.reason : cooldown.message}
+                        </div>
+                    )}
+                    <div className="flex items-center justify-end gap-2 pt-2">
+                        <button type="button" onClick={onClose} className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer">
+                            Close
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setShowRoleSwitchModal(true)}
+                            className="px-4 py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                            <ArrowLeftRight className="w-3.5 h-3.5" />
+                            <span>{canSwitchNow ? `Switch to ${desiredRoleForInvite === 'instructor' ? 'Instructor' : 'Student'}` : 'Check Eligibility'}</span>
+                        </button>
+                    </div>
+                </div>
+                <RoleSwitchModal
+                    isOpen={showRoleSwitchModal}
+                    onClose={() => setShowRoleSwitchModal(false)}
+                    mode="restriction"
+                    targetRole={desiredRoleForInvite}
+                    restrictionTitle={isInstructorInviteOnStudent ? 'Instructor Account Required' : 'Student Account Required'}
+                />
+            </div>
+        );
+    }
 
     const effectiveCoursePrice = getEffectivePrice(course.price);
     const installmentPrice = course.price > 0 ? Math.round((effectiveCoursePrice / 3) * 100) / 100 : 0;

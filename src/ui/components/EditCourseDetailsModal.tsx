@@ -10,12 +10,17 @@ import {
   BookOpen,
   User,
   Sparkles,
+  FileText,
+  Layers,
 } from "lucide-react";
-import { Course, CourseFAQ } from "../../types";
+import { Course, CourseFAQ, CourseModule } from "../../types";
 import { useAppContext } from "../../store/AppContext";
+import { CourseModulesTab } from "./CourseModulesTab";
 
 type TabKey =
   | "overview"
+  | "admissions"
+  | "builder"
   | "schedule"
   | "curriculum"
   | "instructor"
@@ -68,6 +73,20 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
   );
   const [newPrereq, setNewPrereq] = useState("");
 
+  // Admission Requirements & Curriculum Builder
+  const [requirementsText, setRequirementsText] = useState(course.requirements || "");
+  const [applicationProcessText, setApplicationProcessText] = useState(
+    course.applicationProcess || ""
+  );
+  const [requiredDocuments, setRequiredDocuments] = useState<string[]>(
+    course.requiredDocuments || []
+  );
+  const [newRequiredDoc, setNewRequiredDoc] = useState("");
+  const [curriculumModules, setCurriculumModules] = useState<CourseModule[]>(
+    course.modules || []
+  );
+  const [saveError, setSaveError] = useState<string | null>(null);
+
   // Certification & Policies
   const [certificationDetails, setCertificationDetails] = useState(
     course.certificationDetails || ""
@@ -117,6 +136,16 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
 
   const handleRemovePrereq = (index: number) => {
     setPrerequisites(prerequisites.filter((_, i) => i !== index));
+  };
+
+  const handleAddRequiredDoc = () => {
+    if (!newRequiredDoc.trim()) return;
+    setRequiredDocuments([...requiredDocuments, newRequiredDoc.trim()]);
+    setNewRequiredDoc("");
+  };
+
+  const handleRemoveRequiredDoc = (index: number) => {
+    setRequiredDocuments(requiredDocuments.filter((_, i) => i !== index));
   };
 
   const handleAddFaq = () => {
@@ -171,6 +200,11 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
         learningObjectives:
           learningObjectives.length > 0 ? learningObjectives : undefined,
         prerequisites: prerequisites.length > 0 ? prerequisites : undefined,
+        requirements: requirementsText.trim() || undefined,
+        applicationProcess: applicationProcessText.trim() || undefined,
+        requiredDocuments:
+          requiredDocuments.length > 0 ? requiredDocuments : undefined,
+        modules: curriculumModules,
         certificationDetails: certificationDetails.trim() || undefined,
         refundPolicy: refundPolicy.trim() || undefined,
         instructorName: instructorName.trim() || undefined,
@@ -180,11 +214,12 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
         studentMetrics: parsedMetrics,
       };
 
+      setSaveError(null);
       await updateCourse(course.id, updates);
       onClose();
     } catch (err) {
       console.error("Failed to update course details", err);
-      alert("Failed to save updates. Please try again.");
+      setSaveError("Failed to save updates. Please try again.");
     } finally {
       setSaving(false);
     }
@@ -192,7 +227,7 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
 
   return (
     <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-3xl max-w-3xl w-full p-6 sm:p-8 shadow-2xl relative animate-in fade-in zoom-in-95 my-8 max-h-[90vh] flex flex-col">
+      <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-3xl max-w-4xl w-full p-6 sm:p-8 shadow-2xl relative animate-in fade-in zoom-in-95 my-8 max-h-[90vh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-700 shrink-0">
           <div className="flex items-center space-x-3">
@@ -222,6 +257,8 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
           {(
             [
               { key: "overview", label: "Overview & Hook", icon: Sparkles },
+              { key: "admissions", label: "Admission Requirements", icon: FileText },
+              { key: "builder", label: "Curriculum Builder", icon: Layers },
               { key: "schedule", label: "Pacing & Hours", icon: Clock },
               { key: "curriculum", label: "Objectives & Prerequisites", icon: CheckCircle2 },
               { key: "instructor", label: "Instructor Profile", icon: User },
@@ -235,7 +272,7 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
                 key={tab.key}
                 type="button"
                 onClick={() => setActiveTab(tab.key)}
-                className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap transition ${
+                className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap transition cursor-pointer ${
                   activeTab === tab.key
                     ? "bg-indigo-600 text-white shadow-xs"
                     : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
@@ -250,6 +287,12 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
 
         {/* Form Body (Scrollable) */}
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto py-4 space-y-5 pr-1 text-xs">
+          {saveError && (
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 font-medium">
+              {saveError}
+            </div>
+          )}
+
           {/* TAB 1: Overview */}
           {activeTab === "overview" && (
             <div className="space-y-4">
@@ -308,6 +351,97 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
                 />
               </div>
             </div>
+          )}
+
+          {/* TAB: Admission Requirements */}
+          {activeTab === "admissions" && (
+            <div className="space-y-5">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
+                  Student Admission Requirements
+                </label>
+                <textarea
+                  rows={4}
+                  value={requirementsText}
+                  onChange={(e) => setRequirementsText(e.target.value)}
+                  placeholder="List academic requirements, age/grade criteria, or prerequisite qualifications (one per line)..."
+                  className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 text-xs leading-relaxed"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
+                  Application Process Steps
+                </label>
+                <textarea
+                  rows={4}
+                  value={applicationProcessText}
+                  onChange={(e) => setApplicationProcessText(e.target.value)}
+                  placeholder="Step 1: Submit application form&#10;Step 2: Upload transcripts or ID..."
+                  className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 text-xs leading-relaxed"
+                />
+              </div>
+
+              <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-700/60">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                  Required Application Documents
+                </label>
+                <div className="flex space-x-2">
+                  <input
+                    type="text"
+                    value={newRequiredDoc}
+                    onChange={(e) => setNewRequiredDoc(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleAddRequiredDoc();
+                      }
+                    }}
+                    placeholder="e.g. Government ID, Academic Transcript, Statement of Purpose"
+                    className="flex-1 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 text-slate-900 dark:text-white text-xs focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddRequiredDoc}
+                    className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold flex items-center transition cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 mr-1" /> Add
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {requiredDocuments.map((doc, idx) => (
+                    <span
+                      key={idx}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-200"
+                    >
+                      <span>{doc}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveRequiredDoc(idx)}
+                        className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                  {requiredDocuments.length === 0 && (
+                    <span className="text-[11px] text-slate-400 italic">
+                      No application documents required.
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: Curriculum Builder */}
+          {activeTab === "builder" && (
+            <CourseModulesTab
+              course={{ ...course, modules: curriculumModules }}
+              isStudent={false}
+              onModulesChange={setCurriculumModules}
+            />
           )}
 
           {/* TAB 2: Pacing & Schedule */}
