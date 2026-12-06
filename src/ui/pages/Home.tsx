@@ -1670,7 +1670,7 @@ const Home: React.FC = () => {
               All Events &amp; Live Sessions
             </h2>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 font-body">
-              Join open Go Live webinars, meetings, summits, and workshops via the organizer Waiting Room.
+              Join open Go Live webinars, conferences, meetings, summits, and workshops via the organizer Waiting Room.
             </p>
           </div>
 

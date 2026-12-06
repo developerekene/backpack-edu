@@ -15,8 +15,14 @@ import {
   VideoOff,
   Volume2,
   Lock,
+  Eye,
+  EyeOff,
+  GraduationCap,
+  UserCheck,
+  AlertCircle,
+  Loader2,
 } from "lucide-react";
-import { useAuth } from "../../store/AuthContext";
+import { useAuth, EMAIL_REGEX } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import { useEventContext } from "../../store/EventContext";
 import { normaliseEventType } from "../../lib/eventMeta";
@@ -36,7 +42,7 @@ export const LiveRoomPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const { currentUser } = useAuth();
+  const { currentUser, signup, login } = useAuth();
   const {
     organizations,
     courses,
@@ -165,16 +171,27 @@ export const LiveRoomPage: React.FC = () => {
   );
 
   // Google Meet-style Pre-join gate:
-  // If not logged in, ask for name before entering call
+  // Guest Speakers enter temporary name/email; Attendee links require Student or Instructor account in-place.
   const [hasEnteredName, setHasEnteredName] = useState<boolean>(() =>
     Boolean(
       currentUser ||
-      (guestIdentity &&
+      (queryIsSpeaker &&
+        guestIdentity &&
         guestIdentity.name &&
         guestIdentity.name.trim() !== "" &&
         guestIdentity.name !== "Guest Participant")
     )
   );
+
+  // In-place Student / Instructor auth state for attendee links
+  const [attendeeAuthMode, setAttendeeAuthMode] = useState<"signup" | "login">("signup");
+  const [attendeeRole, setAttendeeRole] = useState<"student" | "instructor">("student");
+  const [attendeeName, setAttendeeName] = useState<string>(() => queryName.trim());
+  const [attendeeEmail, setAttendeeEmail] = useState<string>("");
+  const [attendeePassword, setAttendeePassword] = useState<string>("");
+  const [showAttendeePassword, setShowAttendeePassword] = useState<boolean>(false);
+  const [attendeeAuthError, setAttendeeAuthError] = useState<string>("");
+  const [attendeeAuthLoading, setAttendeeAuthLoading] = useState<boolean>(false);
 
   const [guestNameInput, setGuestNameInput] = useState<string>(() =>
     queryName.trim() ||
@@ -191,6 +208,8 @@ export const LiveRoomPage: React.FC = () => {
   const pendingForcedRequestRef = useRef(false);
   const visitRetryKeyRef = useRef<string | null>(null);
 
+  const showPreJoinLobby = !currentUser && (!isGuestSpeaker || !hasEnteredName);
+
   // Pre-join camera and mic preview state
   const [previewMicMuted, setPreviewMicMuted] = useState(false);
   const [previewCamOff, setPreviewCamOff] = useState(false);
@@ -200,7 +219,7 @@ export const LiveRoomPage: React.FC = () => {
 
   // Spin up camera/mic preview for the Google Meet pre-join lobby
   useEffect(() => {
-    if (!currentUser && !hasEnteredName) {
+    if (showPreJoinLobby) {
       let isSubscribed = true;
       navigator.mediaDevices
         ?.getUserMedia({ video: true, audio: true })
@@ -228,7 +247,7 @@ export const LiveRoomPage: React.FC = () => {
         }
       };
     }
-  }, [currentUser, hasEnteredName]);
+  }, [showPreJoinLobby]);
 
   const togglePreviewMic = () => {
     setPreviewMicMuted((prev) => {
@@ -301,6 +320,65 @@ export const LiveRoomPage: React.FC = () => {
       });
     } else if (!isSessionLive) {
       pendingForcedRequestRef.current = true;
+    }
+  };
+
+  const handleAttendeeAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAttendeeAuthError("");
+
+    const cleanEmail = attendeeEmail.trim().toLowerCase();
+    if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
+      setAttendeeAuthError("Please enter a valid email address (e.g. name@domain.com).");
+      return;
+    }
+
+    if (attendeeAuthMode === "signup") {
+      if (!attendeeName.trim()) {
+        setAttendeeAuthError("Please enter your full name.");
+        return;
+      }
+      if (attendeePassword.length < 6) {
+        setAttendeeAuthError("Password must be at least 6 characters long.");
+        return;
+      }
+    } else if (!attendeePassword) {
+      setAttendeeAuthError("Please enter your password.");
+      return;
+    }
+
+    setAttendeeAuthLoading(true);
+    try {
+      if (attendeeAuthMode === "signup") {
+        await signup(attendeeName.trim(), cleanEmail, attendeePassword, attendeeRole);
+      } else {
+        await login(cleanEmail, attendeePassword);
+      }
+      // Stop preview stream once authenticated so LiveKit / WebRTC acquires hardware cleanly
+      if (previewStreamRef.current) {
+        previewStreamRef.current.getTracks().forEach((t) => t.stop());
+        previewStreamRef.current = null;
+      }
+      setHasEnteredName(true);
+    } catch (err: unknown) {
+      const msg = (err as Error)?.message || "Authentication failed.";
+      if (msg.includes("email-already-in-use")) {
+        setAttendeeAuthError("This email is already registered. Switch to Log In to continue.");
+      } else if (msg.includes("weak-password")) {
+        setAttendeeAuthError("Password should be at least 6 characters.");
+      } else if (
+        msg.includes("wrong-password") ||
+        msg.includes("invalid-credential") ||
+        msg.includes("user-not-found")
+      ) {
+        setAttendeeAuthError("Incorrect email or password. Please check and try again.");
+      } else if (msg.includes("invalid-email")) {
+        setAttendeeAuthError("Please enter a valid email address.");
+      } else {
+        setAttendeeAuthError(msg);
+      }
+    } finally {
+      setAttendeeAuthLoading(false);
     }
   };
 
@@ -416,7 +494,7 @@ export const LiveRoomPage: React.FC = () => {
 
   // Event security, host activation & waiting-room state
   const eventType = matchedEvent ? normaliseEventType(matchedEvent) : "go_live";
-  const activeParticipantId = currentUser?.id || guestIdentity?.id;
+  const activeParticipantId = currentUser?.id || (isGuestSpeaker ? guestIdentity?.id : undefined);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -542,7 +620,7 @@ export const LiveRoomPage: React.FC = () => {
     if (!matchedEvent || !needsWaitingRoom || !isSessionLive) return;
     if (isHostUser || isAdmittedGoLive) return;
     if (!activeParticipantId) return;
-    if (!currentUser && !hasEnteredName) return;
+    if (!currentUser && !(isGuestSpeaker && hasEnteredName)) return;
 
     const visitKey = `${location.key}:${matchedEvent.id}:${matchedEvent.liveSessionId || "s"}:${activeParticipantId}`;
     const shouldForceRetryOnVisit =
@@ -592,10 +670,11 @@ export const LiveRoomPage: React.FC = () => {
   ]);
 
   const currentSessionLatchKey = `${canonicalRoomName}::${matchedEvent?.id || matchedCourse?.id || "open"}`;
+  const hasJoinedIdentity = Boolean(currentUser) || (isGuestSpeaker && hasEnteredName);
   const baseInsideCallStage =
     !isEventScheduleBlocked &&
     isSessionLive &&
-    (Boolean(currentUser) || hasEnteredName) &&
+    hasJoinedIdentity &&
     isAdmittedGoLive &&
     !isWaitingForEventHydration;
 
@@ -618,7 +697,7 @@ export const LiveRoomPage: React.FC = () => {
       isEventScheduleBlocked ||
       serverRoomStatus === "ended" ||
       hostExplicitlyEndedEvent ||
-      (!currentUser && !hasEnteredName)
+      !hasJoinedIdentity
     ) {
       const timer = window.setTimeout(() => {
         setLatchedInCallKey(null);
@@ -631,8 +710,7 @@ export const LiveRoomPage: React.FC = () => {
     isEventScheduleBlocked,
     serverRoomStatus,
     matchedEvent,
-    currentUser,
-    hasEnteredName,
+    hasJoinedIdentity,
   ]);
 
   const isInsideCallStage =
@@ -640,7 +718,7 @@ export const LiveRoomPage: React.FC = () => {
     (latchedInCallKey === currentSessionLatchKey &&
       !isEventScheduleBlocked &&
       serverRoomStatus !== "ended" &&
-      (Boolean(currentUser) || hasEnteredName));
+      hasJoinedIdentity);
 
   return (
     <div className="space-y-3 sm:space-y-5 animate-in fade-in duration-300">
@@ -678,12 +756,10 @@ export const LiveRoomPage: React.FC = () => {
                   ? "Live Event Session"
                   : "Live Class Session"}
               </span>
-              {!currentUser && hasEnteredName && (
+              {!currentUser && isGuestSpeaker && hasEnteredName && (
                 <span className="text-slate-400">
                   · Connected as: <strong className="text-slate-700 dark:text-slate-200">{participantName}</strong>
-                  {isGuestSpeaker && (
-                    <span className="ml-1 text-purple-600 dark:text-purple-400 font-bold">(Guest Speaker 🎙️)</span>
-                  )}
+                  <span className="ml-1 text-purple-600 dark:text-purple-400 font-bold">(Guest Speaker 🎙️)</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -779,11 +855,11 @@ export const LiveRoomPage: React.FC = () => {
         )}
 
       {/* Main Content:
-          Case A: Google Meet-style Pre-Join Name & Camera Setup Modal (When not signed in & hasn't entered name)
+          Case A: Google Meet-style Pre-Join Lobby (Guest Speaker enters Name/Email; Attendee Invite requires Student or Instructor account in-place)
           Case B: Waiting Room Gate (If host moderation is active)
           Case C: Video Call Viewport (<LiveKitCall>)
       */}
-      {!currentUser && !hasEnteredName ? (
+      {showPreJoinLobby ? (
         <div className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-xl overflow-hidden max-w-4xl mx-auto p-6 sm:p-10">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-center">
             {/* Left: Video / Audio Preview (Google Meet Style) */}
@@ -802,7 +878,7 @@ export const LiveRoomPage: React.FC = () => {
                 {(previewCamOff || cameraPermissionError) && (
                   <div className="text-center p-6 space-y-2">
                     <div className="w-20 h-20 rounded-full bg-indigo-600 text-white font-extrabold text-2xl flex items-center justify-center mx-auto shadow-lg">
-                      {(guestNameInput.trim().charAt(0) || "G").toUpperCase()}
+                      {((isGuestSpeaker ? guestNameInput : attendeeName).trim().charAt(0) || "B").toUpperCase()}
                     </div>
                     <p className="text-xs text-slate-400 font-medium">
                       {cameraPermissionError ? "Camera unavailable or blocked" : "Camera is off"}
@@ -851,51 +927,51 @@ export const LiveRoomPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Right: Name Input & Join Form */}
-            <div className="space-y-5">
-              <div>
-                <span className="px-2.5 py-1 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 rounded-full text-xs font-bold uppercase tracking-wider inline-flex items-center">
-                  <Radio className="w-3 h-3 mr-1 animate-pulse" />{" "}
-                  {isEventSession ? "Live Event Lobby" : "Live Class Lobby"}
-                </span>
-                <h2 className="text-2xl font-black text-slate-900 dark:text-white mt-2 tracking-tight">
-                  Ready to join?
-                </h2>
-                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1">
-                  Enter your name so participants can recognize you. No account required.
-                </p>
-              </div>
-
-              <form onSubmit={handlePreJoinSubmit} className="space-y-4">
+            {/* Right: Guest Speaker Form OR In-Place Student/Instructor Signup */}
+            {isGuestSpeaker ? (
+              <div className="space-y-5">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Your Name *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    autoFocus
-                    value={guestNameInput}
-                    onChange={(e) => setGuestNameInput(e.target.value)}
-                    placeholder="Enter your full name (e.g. Dr. Sarah Jenkins)"
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-4 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
-                  />
+                  <span className="px-2.5 py-1 bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 rounded-full text-xs font-bold uppercase tracking-wider inline-flex items-center">
+                    <Radio className="w-3 h-3 mr-1 animate-pulse" />{" "}
+                    Guest Speaker Lobby
+                  </span>
+                  <h2 className="text-2xl font-black text-slate-900 dark:text-white mt-2 tracking-tight">
+                    Ready to join?
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1">
+                    Enter your name and optional email to join as a guest speaker for this session.
+                  </p>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Email Address (Optional)
-                  </label>
-                  <input
-                    type="email"
-                    value={guestEmailInput}
-                    onChange={(e) => setGuestEmailInput(e.target.value)}
-                    placeholder="you@example.com (optional)"
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
-                  />
-                </div>
+                <form onSubmit={handlePreJoinSubmit} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Your Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      autoFocus
+                      value={guestNameInput}
+                      onChange={(e) => setGuestNameInput(e.target.value)}
+                      placeholder="Enter your full name (e.g. Dr. Sarah Jenkins)"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-4 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
+                    />
+                  </div>
 
-                {isGuestSpeaker && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Email Address (Optional)
+                    </label>
+                    <input
+                      type="email"
+                      value={guestEmailInput}
+                      onChange={(e) => setGuestEmailInput(e.target.value)}
+                      placeholder="you@example.com (optional)"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
+                    />
+                  </div>
+
                   <div className="p-3 rounded-xl border border-purple-200 dark:border-purple-800/60 bg-purple-50/50 dark:bg-purple-950/20">
                     <span className="text-xs font-bold text-purple-900 dark:text-purple-200">
                       Joining via Guest Speaker Invite Link 🎙️
@@ -904,27 +980,201 @@ export const LiveRoomPage: React.FC = () => {
                       Guest speaker admittance is temporary per session and requires host approval in the waiting room.
                     </p>
                   </div>
+
+                  <button
+                    type="submit"
+                    disabled={!guestNameInput.trim()}
+                    className="w-full py-3.5 px-6 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white font-bold text-sm transition shadow-md hover:shadow-lg flex items-center justify-center space-x-2 cursor-pointer"
+                  >
+                    <Video className="w-4 h-4" />
+                    <span>{isEventSession ? "Join Event" : "Join Call"}</span>
+                  </button>
+                </form>
+
+                <div className="text-center pt-2">
+                  <p className="text-[11px] text-slate-500">
+                    Already have an account?{" "}
+                    <Link to="/login" className="text-[#0078d4] font-semibold hover:underline">
+                      Sign in here
+                    </Link>
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div>
+                  <span className="px-2.5 py-1 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 rounded-full text-xs font-bold uppercase tracking-wider inline-flex items-center">
+                    <Radio className="w-3 h-3 mr-1 animate-pulse" />{" "}
+                    {isEventSession ? "Live Event Access" : "Live Class Access"}
+                  </span>
+                  <h2 className="text-2xl font-black text-slate-900 dark:text-white mt-2 tracking-tight">
+                    {attendeeAuthMode === "signup"
+                      ? "Create a Student or Instructor account to join"
+                      : "Sign in to join this session"}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1">
+                    Complete quick sign up right here without leaving this live link.
+                  </p>
+                </div>
+
+                {/* Mode Switch Tabs */}
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAttendeeAuthMode("signup");
+                      setAttendeeAuthError("");
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
+                      attendeeAuthMode === "signup"
+                        ? "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs"
+                        : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                    }`}
+                  >
+                    Create Account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAttendeeAuthMode("login");
+                      setAttendeeAuthError("");
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
+                      attendeeAuthMode === "login"
+                        ? "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs"
+                        : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                    }`}
+                  >
+                    Log In
+                  </button>
+                </div>
+
+                {attendeeAuthError && (
+                  <div className="flex items-start gap-2 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-3 py-2.5 text-xs text-rose-700 dark:text-rose-300">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{attendeeAuthError}</span>
+                  </div>
                 )}
 
-                <button
-                  type="submit"
-                  disabled={!guestNameInput.trim()}
-                  className="w-full py-3.5 px-6 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white font-bold text-sm transition shadow-md hover:shadow-lg flex items-center justify-center space-x-2 cursor-pointer"
-                >
-                  <Video className="w-4 h-4" />
-                  <span>{isEventSession ? "Join Event" : "Join Call"}</span>
-                </button>
-              </form>
+                <form onSubmit={handleAttendeeAuthSubmit} className="space-y-3.5">
+                  {attendeeAuthMode === "signup" && (
+                    <>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                          Account Type *
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setAttendeeRole("student")}
+                            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                              attendeeRole === "student"
+                                ? "border-[#0078d4] bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec]"
+                                : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300"
+                            }`}
+                          >
+                            <GraduationCap className="w-4 h-4" />
+                            <span>Student</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAttendeeRole("instructor")}
+                            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                              attendeeRole === "instructor"
+                                ? "border-[#0078d4] bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec]"
+                                : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300"
+                            }`}
+                          >
+                            <UserCheck className="w-4 h-4" />
+                            <span>Instructor</span>
+                          </button>
+                        </div>
+                      </div>
 
-              <div className="text-center pt-2">
-                <p className="text-[11px] text-slate-500">
-                  Already have an account?{" "}
-                  <Link to="/login" className="text-[#0078d4] font-semibold hover:underline">
-                    Sign in here
-                  </Link>
-                </p>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Full Name *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          autoFocus
+                          value={attendeeName}
+                          onChange={(e) => setAttendeeName(e.target.value)}
+                          placeholder="Enter your full name"
+                          className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Email Address *
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={attendeeEmail}
+                      onChange={(e) => setAttendeeEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Password *
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showAttendeePassword ? "text" : "password"}
+                        required
+                        minLength={attendeeAuthMode === "signup" ? 6 : undefined}
+                        value={attendeePassword}
+                        onChange={(e) => setAttendeePassword(e.target.value)}
+                        placeholder={attendeeAuthMode === "signup" ? "At least 6 characters" : "Enter your password"}
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 pr-10 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAttendeePassword((prev) => !prev)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                        aria-label={showAttendeePassword ? "Hide password" : "Show password"}
+                      >
+                        {showAttendeePassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={attendeeAuthLoading}
+                    className="w-full py-3.5 px-6 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white font-bold text-sm transition shadow-md hover:shadow-lg flex items-center justify-center space-x-2 cursor-pointer"
+                  >
+                    {attendeeAuthLoading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>{attendeeAuthMode === "signup" ? "Creating account..." : "Signing in..."}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Video className="w-4 h-4" />
+                        <span>
+                          {attendeeAuthMode === "signup"
+                            ? isEventSession
+                              ? "Create Account & Join Event"
+                              : "Create Account & Join Call"
+                            : isEventSession
+                            ? "Sign In & Join Event"
+                            : "Sign In & Join Call"}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </form>
               </div>
-            </div>
+            )}
           </div>
         </div>
       ) : isWaitingForEventHydration ? (

@@ -4,7 +4,6 @@ import {
   Clock,
   MapPin,
   Users,
-  Video,
   Plus,
   ArrowRight,
   Lock,
@@ -29,9 +28,7 @@ import { CustomAlert } from "../components/CustomAlert";
 import { Pagination } from "../components/Pagination";
 import {
   EVENT_FORMAT_LABELS,
-  EVENT_MODE_LABELS,
   normaliseEventFormat,
-  normaliseEventMode,
   normaliseEventType,
 } from "../../lib/eventMeta";
 import {
@@ -44,9 +41,9 @@ import {
   isEventDateTomorrow,
 } from "../../lib/eventSchedule";
 import {
-  getStoredGuestIdentity,
   isEventOrganizer,
 } from "../../lib/eventEligibility";
+import { useNavigate } from "react-router-dom";
 import {
   getEventApprovalStatus,
   isEventApproved,
@@ -62,8 +59,6 @@ type EventFilter =
   | "all"
   | "go_live"
   | "private"
-  | "online"
-  | "onsite"
   | "attending";
 
 const EVENTS_PER_PAGE = 10;
@@ -73,6 +68,7 @@ const EVENTS_PER_PAGE = 10;
 /* ============================================================= */
 
 const Events: React.FC = () => {
+  const navigate = useNavigate();
   const { currentUser } = useAuth();
   const {
     organizations,
@@ -123,8 +119,7 @@ const Events: React.FC = () => {
   const isInstructor = currentUser?.role === "instructor" && !isOrganization;
   const canCreateEvent = isOrganization || isInstructor;
 
-  const guestIdentity = getStoredGuestIdentity();
-  const activeParticipantId = currentUser?.id || guestIdentity?.id;
+  const activeParticipantId = currentUser?.id;
 
   const isSuperAdmin = isSuperAdminUser(currentUser);
 
@@ -150,18 +145,12 @@ const Events: React.FC = () => {
   const stats = useMemo(() => {
     let goLiveCount = 0;
     let privateCount = 0;
-    let onlineCount = 0;
-    let onsiteCount = 0;
     let myAttendingCount = 0;
 
     for (const evt of visiblePlatformEvents) {
       const eventType = normaliseEventType(evt);
       if (eventType === "go_live") goLiveCount++;
       else privateCount++;
-
-      const mode = normaliseEventMode(evt.mode);
-      if (mode === "online") onlineCount++;
-      else if (mode === "onsite") onsiteCount++;
 
       if (activeParticipantId && isAttending(evt.id, activeParticipantId)) {
         myAttendingCount++;
@@ -172,8 +161,6 @@ const Events: React.FC = () => {
       total: visiblePlatformEvents.length,
       goLive: goLiveCount,
       privateEvents: privateCount,
-      online: onlineCount,
-      onsite: onsiteCount,
       attending: myAttendingCount,
     };
   }, [visiblePlatformEvents, activeParticipantId, isAttending]);
@@ -186,10 +173,6 @@ const Events: React.FC = () => {
       list = list.filter((e) => normaliseEventType(e) === "go_live");
     } else if (filter === "private") {
       list = list.filter((e) => normaliseEventType(e) === "private");
-    } else if (filter === "online") {
-      list = list.filter((e) => normaliseEventMode(e.mode) === "online");
-    } else if (filter === "onsite") {
-      list = list.filter((e) => normaliseEventMode(e.mode) === "onsite");
     } else if (filter === "attending" && activeParticipantId) {
       list = list.filter((e) => isAttending(e.id, activeParticipantId));
     }
@@ -238,6 +221,10 @@ const Events: React.FC = () => {
 
     const eventType = normaliseEventType(event);
     if (eventType === "go_live") {
+      if (!currentUser) {
+        navigate("/login");
+        return;
+      }
       const status = getWaitingRoomStatus(event.id, activeParticipantId);
       const attending = activeParticipantId
         ? isAttending(event.id, activeParticipantId)
@@ -246,14 +233,12 @@ const Events: React.FC = () => {
         setDetailsEvent(event);
         return;
       }
-      if (currentUser) {
-        await requestJoinEvent(event.id, {
-          id: currentUser.id,
-          name: currentUser.name,
-          email: currentUser.email,
-          role: currentUser.role,
-        });
-      }
+      await requestJoinEvent(event.id, {
+        id: currentUser.id,
+        name: currentUser.name,
+        email: currentUser.email,
+        role: currentUser.role,
+      });
       setDetailsEvent(event);
       return;
     }
@@ -274,7 +259,7 @@ const Events: React.FC = () => {
             Events
           </h1>
           <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-body">
-            Live webinars, meetings, summits, and workshops.
+            Live webinars, conferences, meetings, summits, and workshops.
           </p>
         </div>
       </div>
@@ -340,30 +325,6 @@ const Events: React.FC = () => {
               Private ({stats.privateEvents})
             </button>
 
-            <button
-              onClick={() => setFilter("online")}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold font-heading transition-all cursor-pointer ${
-                filter === "online"
-                  ? "bg-[#0078d4] text-white shadow-xs"
-                  : "text-slate-600 dark:text-slate-300 hover:text-[#0078d4] dark:hover:text-[#04a4ec] hover:bg-slate-100 dark:hover:bg-slate-700/50"
-              }`}
-            >
-              <Video className="w-3 h-3" />
-              Online ({stats.online})
-            </button>
-
-            <button
-              onClick={() => setFilter("onsite")}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold font-heading transition-all cursor-pointer ${
-                filter === "onsite"
-                  ? "bg-[#0078d4] text-white shadow-xs"
-                  : "text-slate-600 dark:text-slate-300 hover:text-[#0078d4] dark:hover:text-[#04a4ec] hover:bg-slate-100 dark:hover:bg-slate-700/50"
-              }`}
-            >
-              <MapPin className="w-3 h-3" />
-              Onsite ({stats.onsite})
-            </button>
-
             {currentUser && (
               <button
                 onClick={() => setFilter("attending")}
@@ -409,9 +370,7 @@ const Events: React.FC = () => {
                   ? "No Go Live events scheduled right now"
                   : filter === "private"
                     ? "No Private events scheduled right now"
-                    : filter === "all"
-                      ? "No events scheduled right now"
-                      : `No ${EVENT_MODE_LABELS[filter]} sessions right now`}
+                    : "No events scheduled right now"}
           </h3>
 
           <p className="mt-2 text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto font-body">
@@ -454,7 +413,6 @@ const Events: React.FC = () => {
         <>
           <div className="mt-8 grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
             {paginatedEvents.map((evt) => {
-              const mode = normaliseEventMode(evt.mode);
               const eventType = normaliseEventType(evt);
               const formatLabel =
                 EVENT_FORMAT_LABELS[normaliseEventFormat(evt.category)];
@@ -525,7 +483,7 @@ const Events: React.FC = () => {
                           )}
 
                           <span className="text-slate-500 dark:text-slate-400">
-                            {formatLabel} · {EVENT_MODE_LABELS[mode]}
+                            {formatLabel}
                           </span>
 
                           {availability.isExpired ? (
@@ -729,7 +687,15 @@ const Events: React.FC = () => {
                             </span>
                           </button>
                         ) : eventType === "go_live" ? (
-                          waitingStatus === "admitted" || attending ? (
+                          !currentUser ? (
+                            <button
+                              onClick={() => handlePrimaryAction(evt)}
+                              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs sm:text-sm font-semibold font-heading transition-all shadow-xs cursor-pointer"
+                            >
+                              <Lock className="w-4 h-4" />
+                              <span>Sign in to Join</span>
+                            </button>
+                          ) : waitingStatus === "admitted" || attending ? (
                             <button
                               onClick={() => setDetailsEvent(evt)}
                               className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold font-heading transition shadow-xs cursor-pointer"

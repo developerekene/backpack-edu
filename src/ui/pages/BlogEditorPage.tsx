@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo } from "react";
 import { useParams, useNavigate, useSearchParams, Link } from "react-router-dom";
 import {
   ArrowLeft,
@@ -34,6 +34,7 @@ import {
   getUserAffiliatedOrgIds,
   plainTextFromHtml,
 } from "../../lib/blogStore";
+import { getBlogApprovalStatus, isSuperAdminUser } from "../../lib/approval";
 import {
   BlogAttachmentItem,
   BlogMediaItem,
@@ -114,83 +115,6 @@ export const BlogEditorPage: React.FC = () => {
   );
 
   const initialMediaParam = searchParams.get("media") as BlogMediaLayout | null;
-  const canPostAsOrg =
-    currentUser?.role === "organization" || manageableOrgs.length > 0;
-  const defaultOrg = manageableOrgs[0];
-
-  const [viewMode, setViewMode] = useState<"write" | "split" | "preview">("split");
-  const [postKind, setPostKind] = useState<"personal" | "organization">(
-    editingPost?.postKind ||
-      (currentUser?.role === "organization" ? "organization" : "personal"),
-  );
-  const [selectedOrgId, setSelectedOrgId] = useState<string>(
-    editingPost?.orgId || defaultOrg?.id || currentUser?.orgId || currentUser?.id || "",
-  );
-  const [title, setTitle] = useState(editingPost?.title || "");
-  const [subtitle, setSubtitle] = useState(editingPost?.subtitle || "");
-  const [coverImage, setCoverImage] = useState(editingPost?.coverImage || "");
-  const [isFeatured, setIsFeatured] = useState(Boolean(editingPost?.isFeatured));
-  const [content, setContent] = useState(editingPost?.content || "");
-  const [category, setCategory] = useState(editingPost?.category || "General");
-  const [tagsInput, setTagsInput] = useState((editingPost?.tags || []).join(", "));
-  const [mediaLayout, setMediaLayout] = useState<BlogMediaLayout>(
-    editingPost?.mediaLayout || initialMediaParam || "none",
-  );
-  const [media, setMedia] = useState<BlogMediaItem[]>(editingPost?.media || []);
-  const [mediaUrlInput, setMediaUrlInput] = useState("");
-  const [mediaCaptionInput, setMediaCaptionInput] = useState("");
-  const [attachments, setAttachments] = useState<BlogAttachmentItem[]>(
-    editingPost?.attachments || [],
-  );
-
-  const [visibility, setVisibility] = useState<BlogVisibility>(
-    editingPost?.visibility || "public",
-  );
-  const [allowedUserIds, setAllowedUserIds] = useState<string[]>(
-    editingPost?.allowedUserIds || [],
-  );
-  const [excludedUserIds, setExcludedUserIds] = useState<string[]>(
-    editingPost?.excludedUserIds || [],
-  );
-  const [showAudiencePicker, setShowAudiencePicker] = useState(false);
-  const [userSearch, setUserSearch] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (editingPost) {
-      setPostKind(editingPost.postKind);
-      if (editingPost.orgId) setSelectedOrgId(editingPost.orgId);
-      setTitle(editingPost.title || "");
-      setSubtitle(editingPost.subtitle || "");
-      setCoverImage(editingPost.coverImage || "");
-      setIsFeatured(Boolean(editingPost.isFeatured));
-      setContent(editingPost.content || "");
-      setCategory(editingPost.category || "General");
-      setTagsInput((editingPost.tags || []).join(", "));
-      setMediaLayout(editingPost.mediaLayout || "none");
-      setMedia(editingPost.media || []);
-      setAttachments(editingPost.attachments || []);
-      setVisibility(editingPost.visibility || "public");
-      setAllowedUserIds(editingPost.allowedUserIds || []);
-      setExcludedUserIds(editingPost.excludedUserIds || []);
-    }
-  }, [editingPost]);
-
-  const otherUsers = useMemo(() => {
-    if (!currentUser) return [];
-    const q = userSearch.trim().toLowerCase();
-    return allUsers
-      .filter((u) => u.id !== currentUser.id && !u.isDeleted)
-      .filter(
-        (u) =>
-          !q ||
-          u.name.toLowerCase().includes(q) ||
-          u.email.toLowerCase().includes(q) ||
-          u.role.toLowerCase().includes(q),
-      )
-      .slice(0, 30);
-  }, [allUsers, currentUser, userSearch]);
 
   if (!currentUser) {
     return (
@@ -229,6 +153,100 @@ export const BlogEditorPage: React.FC = () => {
       </div>
     );
   }
+
+  return (
+    <BlogEditorForm
+      key={editingPost?.id || "new"}
+      editingPost={editingPost}
+      initialMediaParam={initialMediaParam}
+      currentUser={currentUser}
+      manageableOrgs={manageableOrgs}
+      allUsers={allUsers}
+      createPost={createPost}
+      updatePost={updatePost}
+      navigate={navigate}
+    />
+  );
+};
+
+interface BlogEditorFormProps {
+  editingPost: BlogPost | null;
+  initialMediaParam: BlogMediaLayout | null;
+  currentUser: NonNullable<ReturnType<typeof useAuth>["currentUser"]>;
+  manageableOrgs: ReturnType<typeof getUserAffiliatedOrgIds>["manageableOrgs"];
+  allUsers: ReturnType<typeof useAppContext>["allUsers"];
+  createPost: ReturnType<typeof useBlogContext>["createPost"];
+  updatePost: ReturnType<typeof useBlogContext>["updatePost"];
+  navigate: ReturnType<typeof useNavigate>;
+}
+
+const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
+  editingPost,
+  initialMediaParam,
+  currentUser,
+  manageableOrgs,
+  allUsers,
+  createPost,
+  updatePost,
+  navigate,
+}) => {
+  const isSuperAdmin = isSuperAdminUser(currentUser);
+  const canPostAsOrg =
+    currentUser.role === "organization" || manageableOrgs.length > 0;
+  const defaultOrg = manageableOrgs[0];
+
+  const [viewMode, setViewMode] = useState<"write" | "split" | "preview">("split");
+  const [postKind, setPostKind] = useState<"personal" | "organization">(
+    editingPost?.postKind ||
+      (currentUser.role === "organization" ? "organization" : "personal"),
+  );
+  const [selectedOrgId, setSelectedOrgId] = useState<string>(
+    editingPost?.orgId || defaultOrg?.id || currentUser.orgId || currentUser.id || "",
+  );
+  const [title, setTitle] = useState(editingPost?.title || "");
+  const [subtitle, setSubtitle] = useState(editingPost?.subtitle || "");
+  const [coverImage, setCoverImage] = useState(editingPost?.coverImage || "");
+  const [isFeatured, setIsFeatured] = useState(Boolean(editingPost?.isFeatured));
+  const [content, setContent] = useState(editingPost?.content || "");
+  const [category, setCategory] = useState(editingPost?.category || "General");
+  const [tagsInput, setTagsInput] = useState((editingPost?.tags || []).join(", "));
+  const [mediaLayout, setMediaLayout] = useState<BlogMediaLayout>(
+    editingPost?.mediaLayout || initialMediaParam || "none",
+  );
+  const [media, setMedia] = useState<BlogMediaItem[]>(editingPost?.media || []);
+  const [mediaUrlInput, setMediaUrlInput] = useState("");
+  const [mediaCaptionInput, setMediaCaptionInput] = useState("");
+  const [attachments, setAttachments] = useState<BlogAttachmentItem[]>(
+    editingPost?.attachments || [],
+  );
+
+  const [visibility, setVisibility] = useState<BlogVisibility>(
+    editingPost?.visibility || "public",
+  );
+  const [allowedUserIds, setAllowedUserIds] = useState<string[]>(
+    editingPost?.allowedUserIds || [],
+  );
+  const [excludedUserIds, setExcludedUserIds] = useState<string[]>(
+    editingPost?.excludedUserIds || [],
+  );
+  const [showAudiencePicker, setShowAudiencePicker] = useState(false);
+  const [userSearch, setUserSearch] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const otherUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return allUsers
+      .filter((u) => u.id !== currentUser.id && !u.isDeleted)
+      .filter(
+        (u) =>
+          !q ||
+          u.name.toLowerCase().includes(q) ||
+          u.email.toLowerCase().includes(q) ||
+          u.role.toLowerCase().includes(q),
+      )
+      .slice(0, 30);
+  }, [allUsers, currentUser, userSearch]);
 
   const activeOrg =
     manageableOrgs.find((o) => o.id === selectedOrgId) || defaultOrg;
@@ -511,11 +529,23 @@ export const BlogEditorPage: React.FC = () => {
             {isSubmitting
               ? "Saving..."
               : editingPost
-              ? "Save Changes"
-              : "Publish Post"}
+              ? isSuperAdmin
+                ? "Save Changes"
+                : "Resubmit for Approval"
+              : isSuperAdmin
+              ? "Publish Post"
+              : "Submit for Approval"}
           </button>
         </div>
       </div>
+
+      {!isSuperAdmin && (
+        <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-300 font-medium">
+          {editingPost && getBlogApprovalStatus(editingPost) === "rejected"
+            ? `This post was declined by Super Admin${editingPost.rejectionReason ? ` (${editingPost.rejectionReason})` : ""}. Saving your updates will submit it back for approval.`
+            : "All blog posts are reviewed by a Super Admin before appearing in the public Backpack Journal."}
+        </div>
+      )}
 
       {errorMsg && (
         <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 font-medium">

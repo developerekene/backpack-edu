@@ -41,18 +41,21 @@ export const LoadingImage: React.FC<LoadingImageProps> = ({
   ...rest
 }) => {
   const imgRef = useRef<HTMLImageElement>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [hasError, setHasError] = useState<boolean>(false);
+  const normalizedSrc = typeof src === "string" ? src : "";
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const [erroredSrc, setErroredSrc] = useState<string | null>(null);
+
+  const hasError = Boolean(normalizedSrc && erroredSrc === normalizedSrc);
+  const isLoading = Boolean(normalizedSrc && !hasError && loadedSrc !== normalizedSrc);
 
   useEffect(() => {
-    setHasError(false);
     const el = imgRef.current;
-    if (el && el.complete && el.naturalWidth > 0) {
-      setIsLoading(false);
-    } else {
-      setIsLoading(true);
-    }
-  }, [src]);
+    if (!normalizedSrc || !el || !el.complete || el.naturalWidth <= 0) return;
+    const rafId = window.requestAnimationFrame(() => {
+      setLoadedSrc(normalizedSrc);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [normalizedSrc]);
 
   return (
     <div className={`relative overflow-hidden ${wrapperClassName}`}>
@@ -73,12 +76,11 @@ export const LoadingImage: React.FC<LoadingImageProps> = ({
           src={src}
           alt={alt}
           onLoad={(e) => {
-            setIsLoading(false);
+            if (normalizedSrc) setLoadedSrc(normalizedSrc);
             onLoad?.(e);
           }}
           onError={(e) => {
-            setIsLoading(false);
-            setHasError(true);
+            if (normalizedSrc) setErroredSrc(normalizedSrc);
             onError?.(e);
           }}
           className={`transition-opacity duration-200 ${

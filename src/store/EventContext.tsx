@@ -9,6 +9,7 @@ import { collection, getDocs } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import type {
   AppEvent,
+  CourseReview,
   EventAttendee,
   EventCreator,
   EventFacilitator,
@@ -122,6 +123,10 @@ interface EventContextType {
     userId?: string,
   ) => "waiting" | "admitted" | "rejected" | null;
   getWaitingParticipants: (eventId: string) => EventWaitingParticipant[];
+  addEventReview: (
+    eventId: string,
+    review: { rating: number; title: string; comment: string; verified?: boolean },
+  ) => Promise<void>;
 }
 
 const isGuestSpeakerParticipant = (entry?: {
@@ -896,6 +901,47 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
     [events],
   );
 
+  const addEventReview = useCallback(
+    async (
+      eventId: string,
+      reviewInput: { rating: number; title: string; comment: string; verified?: boolean },
+    ) => {
+      if (!currentUser) return;
+      const nowIso = new Date().toISOString();
+      const clampedRating = Math.min(5, Math.max(1, Math.round(reviewInput.rating || 5)));
+      const newReview: CourseReview = {
+        id: generateId("evrev"),
+        userId: currentUser.id,
+        userName: currentUser.name || currentUser.email || "Participant",
+        userAvatar: currentUser.logoUrl,
+        rating: clampedRating,
+        date: nowIso,
+        title: reviewInput.title.trim() || "Event Review",
+        comment: reviewInput.comment.trim(),
+        verified: Boolean(reviewInput.verified ?? true),
+        role: currentUser.role,
+      };
+      await mutateEventInBackend(eventId, (evt) => {
+        const existingReviews = evt.reviews || [];
+        const withoutUserPrev = existingReviews.filter(
+          (r) => !(r.userId && r.userId === currentUser.id),
+        );
+        const nextReviews = [newReview, ...withoutUserPrev];
+        const avg =
+          nextReviews.reduce((acc, r) => acc + Number(r.rating || 0), 0) /
+          nextReviews.length;
+        return {
+          ...evt,
+          reviews: nextReviews,
+          reviewCount: nextReviews.length,
+          rating: Number(avg.toFixed(1)),
+          updatedAt: nowIso,
+        };
+      });
+    },
+    [currentUser, mutateEventInBackend],
+  );
+
   const value = useMemo<EventContextType>(
     () => ({
       events,
@@ -922,6 +968,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       rejectWaitingRoomUser,
       getWaitingRoomStatus,
       getWaitingParticipants,
+      addEventReview,
     }),
     [
       events,
@@ -948,6 +995,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       rejectWaitingRoomUser,
       getWaitingRoomStatus,
       getWaitingParticipants,
+      addEventReview,
     ],
   );
 

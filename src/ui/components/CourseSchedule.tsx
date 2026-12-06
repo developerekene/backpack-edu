@@ -1,11 +1,18 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAppContext } from '../../store/AppContext';
 import { useAuth } from '../../store/AuthContext';
 import { ScheduleEvent } from '../../types';
-import { Calendar, Video, Plus, Trash2, PhoneOff } from 'lucide-react';
+import { Calendar, Video, Plus, Trash2, PhoneOff, Clock } from 'lucide-react';
 import { ProctoringSession } from './ProctoringSession';
 import { LiveKitCall } from './LiveKitCall';
-import { getLiveClassRoomName, getJitsiMeetingUrl, createLiveKitMeetingUrl, getLiveKitDirectUrl, endLiveClassSessionApi, isEventLiveActive } from '../../lib/liveClass';
+import {
+    getLiveClassRoomName,
+    createLiveKitMeetingUrl,
+    getLiveKitDirectUrl,
+    endLiveClassSessionApi,
+    isEventLiveActive,
+    evaluateScheduleSlotWindow,
+} from '../../lib/liveClass';
 import { endWebRtcClassroom, markWebRtcRoomActive } from '../../lib/webrtcSignaling';
 
 export const CourseSchedule = ({
@@ -22,66 +29,39 @@ export const CourseSchedule = ({
     const { scheduleEvents, courses, addScheduleEvent, updateScheduleEvent, deleteScheduleEvent, endLiveClassSession, organizations } = useAppContext();
     const { currentUser } = useAuth();
     const currentCourse = courses.find(c => c.id === courseId);
-    const courseEvents = scheduleEvents.filter(e => e.courseId === courseId).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-    
+    const courseEvents = scheduleEvents
+        .filter(e => e.courseId === courseId)
+        .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+
     const myOrg = organizations.find(o => o.ownerId === currentUser?.id || o.id === currentUser?.id);
-    
+
     const getEventRoomName = (evt: Partial<ScheduleEvent>) => {
         return getLiveClassRoomName(evt, courseId);
     };
-    
+
     const participantDisplayName = currentUser?.role === 'organization'
         ? (myOrg?.name || currentUser?.name || "Organization")
         : (currentUser?.name || "Participant");
-    
+
     const [title, setTitle] = useState("");
     const [date, setDate] = useState("");
     const [time, setTime] = useState("");
     const [durationMins, setDurationMins] = useState(60);
     const [type, setType] = useState<'lecture' | 'meeting' | 'exam'>('lecture');
-    const [meetingUrl, setMeetingUrl] = useState("");
     const [isSubmittingSchedule, setIsSubmittingSchedule] = useState(false);
-    
-    // Stabilize Date.now() for render
-    const [currentTime] = useState(() => Date.now());
-    
+
+    // Tick every 20 seconds so timetable start windows open and close accurately in real time
+    const [currentTime, setCurrentTime] = useState(() => Date.now());
+    useEffect(() => {
+        const timer = window.setInterval(() => setCurrentTime(Date.now()), 20_000);
+        return () => window.clearInterval(timer);
+    }, []);
+
     // Track which event has active proctoring
     const [activeProctoringId, setActiveProctoringId] = useState<string | null>(null);
 
     // Track active embedded video call room
     const [activeLiveKitRoom, setActiveLiveKitRoom] = useState<string | null>(null);
-
-    const checkIsPast = (dateStr: string, timeStr: string, nowMs: number): boolean => {
-        if (!dateStr) return false;
-        try {
-            const todayStr = new Date(nowMs).toISOString().split('T')[0];
-            if (dateStr > todayStr) return false; // Future date is active/upcoming!
-            if (dateStr < todayStr) return true;  // Past date
-
-            const cleanTime = (timeStr || '').trim().toUpperCase();
-            let hours = 0;
-            let minutes = 0;
-
-            if (cleanTime.includes('AM') || cleanTime.includes('PM')) {
-                const [timePart, modifier] = cleanTime.split(' ');
-                const [h, m] = (timePart || '').split(':').map(Number);
-                hours = h || 0;
-                minutes = m || 0;
-                if (modifier === 'PM' && hours < 12) hours += 12;
-                if (modifier === 'AM' && hours === 12) hours = 0;
-            } else {
-                const [h, m] = cleanTime.split(':').map(Number);
-                hours = h || 0;
-                minutes = m || 0;
-            }
-
-            const eventDate = new Date(`${dateStr}T00:00:00`);
-            eventDate.setHours(hours, minutes, 0, 0);
-            return eventDate.getTime() < nowMs;
-        } catch {
-            return false;
-        }
-    };
 
     const handleCreateEvent = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -90,7 +70,7 @@ export const CourseSchedule = ({
         try {
             const newEventId = `evt_${Math.random().toString(36).substring(2, 11)}_${Date.now().toString(36)}`;
             const roomName = getLiveClassRoomName({ id: newEventId, courseId }, courseId);
-            const defaultMeetingUrl = getJitsiMeetingUrl(roomName);
+            const internalRoomUrl = getLiveKitDirectUrl(roomName);
             const newEvent: ScheduleEvent = {
                 id: newEventId,
                 courseId,
@@ -99,7 +79,7 @@ export const CourseSchedule = ({
                 time,
                 durationMins: Number(durationMins) || 60,
                 type,
-                meetingUrl: meetingUrl.trim() || defaultMeetingUrl,
+                meetingUrl: internalRoomUrl,
                 isActive: false,
             };
             await addScheduleEvent(newEvent);
@@ -107,7 +87,6 @@ export const CourseSchedule = ({
             setDate("");
             setTime("");
             setDurationMins(60);
-            setMeetingUrl("");
         } finally {
             setIsSubmittingSchedule(false);
         }
@@ -117,7 +96,14 @@ export const CourseSchedule = ({
         <div className="space-y-8">
             {!isStudent && (
                 <form onSubmit={handleCreateEvent} className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-6 rounded-2xl">
-                    <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-4 flex items-center"><Calendar className="w-5 h-5 mr-2 text-indigo-400" /> Schedule Class Event</h3>
+                    <div className="mb-4">
+                        <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center">
+                            <Calendar className="w-5 h-5 mr-2 text-indigo-400" /> Schedule Class Event
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                            Live classes can only be started from a scheduled timetable slot at its set date and time.
+                        </p>
+                    </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mb-4">
                         <div>
                             <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Title</label>
@@ -143,15 +129,11 @@ export const CourseSchedule = ({
                                 <option value="exam">Exam</option>
                             </select>
                         </div>
-                        <div>
-                            <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Meeting URL (Optional)</label>
-                            <input type="url" value={meetingUrl} onChange={e => setMeetingUrl(e.target.value)} className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 text-slate-900 dark:text-white focus:ring-1 focus:ring-indigo-500 outline-none" placeholder="https://meet.google.com/..." />
-                        </div>
                     </div>
                     <button
                         type="submit"
                         disabled={isSubmittingSchedule}
-                        className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-lg font-bold transition w-full sm:w-auto flex items-center justify-center shadow-sm"
+                        className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-lg font-bold transition w-full sm:w-auto flex items-center justify-center shadow-sm cursor-pointer"
                     >
                         <Plus className="w-4 h-4 mr-2" />
                         <span>{isSubmittingSchedule ? "Scheduling..." : "Add to Timetable"}</span>
@@ -162,13 +144,14 @@ export const CourseSchedule = ({
             <div>
                 <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-6">Class Timetable</h3>
                 {courseEvents.length === 0 ? (
-                    <div className="text-center py-10 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-800 text-slate-500 dark:text-slate-400">No events scheduled.</div>
+                    <div className="text-center py-10 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">No events scheduled.</div>
                 ) : (
                     <div className="space-y-4">
                         {courseEvents.map(evt => {
-                            const isPast = checkIsPast(evt.date, evt.time, currentTime);
+                            const slotWindow = evaluateScheduleSlotWindow(evt, currentTime);
+                            const isPast = slotWindow.status === "ended";
                             return (
-                                <div key={evt.id} className={`flex flex-col sm:flex-row p-5 rounded-xl border ${isPast ? 'bg-slate-50 dark:bg-slate-900/30 border-slate-800 opacity-60' : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700'}`}>
+                                <div key={evt.id} className={`flex flex-col sm:flex-row p-5 rounded-xl border ${isPast ? 'bg-slate-50 dark:bg-slate-900/30 border-slate-200 dark:border-slate-800 opacity-70' : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700'}`}>
                                     <div className="flex-shrink-0 w-24 mb-3 sm:mb-0 text-center sm:text-left">
                                         <div className="text-sm font-bold text-indigo-400 uppercase tracking-wider">{new Date(evt.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</div>
                                         <div className="text-slate-900 dark:text-white font-medium">{evt.time}</div>
@@ -182,30 +165,32 @@ export const CourseSchedule = ({
                                                     <span className="px-2 py-0.5 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] uppercase font-bold rounded-full border border-slate-200 dark:border-slate-700">{evt.type}</span>
                                                 </div>
                                                 {!isStudent && (
-                                                    <button 
+                                                    <button
+                                                        type="button"
                                                         onClick={() => {
                                                             deleteScheduleEvent(evt.id);
                                                         }}
                                                         title="Delete event"
-                                                        className="text-slate-400 hover:text-red-500 p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 transition"
+                                                        className="text-slate-400 hover:text-red-500 p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 transition cursor-pointer"
                                                     >
                                                         <Trash2 className="w-4 h-4" />
                                                     </button>
                                                 )}
                                             </div>
                                         </div>
-                                        {evt.meetingUrl && (
-                                            <div className="mt-3 flex flex-col gap-3">
-                                                <div className="flex flex-wrap items-center gap-2">
-                                                    {isEventLiveActive(evt) && (
-                                                        <span className="inline-flex items-center px-3.5 py-1.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded-lg text-xs font-bold">
-                                                            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse mr-2" /> Live Call Active
-                                                        </span>
-                                                    )}
+                                        <div className="mt-3 flex flex-col gap-3">
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                {isEventLiveActive(evt) && (
+                                                    <span className="inline-flex items-center px-3.5 py-1.5 bg-emerald-500/10 text-emerald-500 dark:text-emerald-400 border border-emerald-500/20 rounded-lg text-xs font-bold">
+                                                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse mr-2" /> Live Call Active
+                                                    </span>
+                                                )}
 
-                                                    {!isEventLiveActive(evt) ? (
-                                                        !isStudent ? (
-                                                            <button 
+                                                {!isEventLiveActive(evt) ? (
+                                                    !isStudent ? (
+                                                        slotWindow.canStart ? (
+                                                            <button
+                                                                type="button"
                                                                 onClick={() => {
                                                                     const room = getEventRoomName(evt);
                                                                     if (typeof window !== 'undefined' && courseId) {
@@ -235,29 +220,39 @@ export const CourseSchedule = ({
                                                                 <Video className="w-4 h-4 mr-2" /> Start Live Class
                                                             </button>
                                                         ) : (
-                                                            <span className="inline-flex items-center px-3 py-1.5 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-lg text-xs font-medium">
-                                                                <Video className="w-3.5 h-3.5 mr-1.5 opacity-60" /> Waiting for instructor to start call
+                                                            <span
+                                                                title={slotWindow.message}
+                                                                className="inline-flex items-center px-3.5 py-2 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold cursor-not-allowed"
+                                                            >
+                                                                <Clock className="w-3.5 h-3.5 mr-1.5 opacity-70" />
+                                                                {slotWindow.message}
                                                             </span>
                                                         )
                                                     ) : (
-                                                        <>
-                                                            <button 
-                                                                onClick={() => {
-                                                                    const room = getEventRoomName(evt);
-                                                                    if (onJoinLiveCall) {
-                                                                        onJoinLiveCall(room);
-                                                                    } else {
-                                                                        setActiveLiveKitRoom(room);
-                                                                    }
-                                                                }} 
-                                                                className={`inline-flex items-center px-4 py-2 rounded-lg text-sm font-bold transition shadow-sm ${
-                                                                    activeLiveKitRoom === getEventRoomName(evt)
-                                                                        ? 'bg-emerald-700 text-white'
-                                                                        : 'bg-emerald-600 text-white hover:bg-emerald-500'
-                                                                }`}
-                                                            >
-                                                                <Video className="w-4 h-4 mr-2" /> Join Video Call
-                                                            </button>
+                                                        <span className="inline-flex items-center px-3 py-1.5 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-lg text-xs font-medium">
+                                                            <Video className="w-3.5 h-3.5 mr-1.5 opacity-60" /> Waiting for instructor to start call
+                                                        </span>
+                                                    )
+                                                ) : (
+                                                    <>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                const room = getEventRoomName(evt);
+                                                                if (onJoinLiveCall) {
+                                                                    onJoinLiveCall(room);
+                                                                } else {
+                                                                    setActiveLiveKitRoom(room);
+                                                                }
+                                                            }}
+                                                            className={`inline-flex items-center px-4 py-2 rounded-lg text-sm font-bold transition shadow-sm cursor-pointer ${
+                                                                activeLiveKitRoom === getEventRoomName(evt)
+                                                                    ? 'bg-emerald-700 text-white'
+                                                                    : 'bg-emerald-600 text-white hover:bg-emerald-500'
+                                                            }`}
+                                                        >
+                                                            <Video className="w-4 h-4 mr-2" /> Join Video Call
+                                                        </button>
 
                                                             {!isStudent && (
                                                                 <button 
@@ -312,7 +307,6 @@ export const CourseSchedule = ({
                                                     </div>
                                                 )}
                                             </div>
-                                        )}
                                     </div>
                                 </div>
                             )

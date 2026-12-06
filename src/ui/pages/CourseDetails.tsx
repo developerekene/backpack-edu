@@ -43,6 +43,8 @@ import {
   XCircle,
   Loader2,
   PhoneOff,
+  Flag,
+  Star,
 } from "lucide-react";
 import { PublicCourseDetails } from "../components/PublicCourseDetails";
 import { EditCourseDetailsModal } from "../components/EditCourseDetailsModal";
@@ -61,6 +63,8 @@ import { CourseDonationModal } from "../components/CourseDonationModal";
 import { AdmissionSessionManagerModal } from "../components/AdmissionSessionManagerModal";
 import { CourseModulesTab } from "../components/CourseModulesTab";
 import { CustomAlert } from "../components/CustomAlert";
+import { ReportAbuseModal } from "../components/ReportAbuseModal";
+import { RoleSwitchModal } from "../components/RoleSwitchModal";
 import { generateId } from "../../lib/id";
 import { CourseDiscussions } from "../components/discussion/CourseDiscussions ";
 import { SpecialNeedsAccommodations, ScheduleEvent } from "../../types";
@@ -70,8 +74,9 @@ import {
   isSuperAdminUser,
 } from "../../lib/approval";
 import {
+  evaluateScheduleSlotWindow,
+  findStartableTimetableSlot,
   getLiveClassRoomName,
-  getLiveKitDirectUrl,
   getShortSpeakerJoinUrl,
   getShortAttendeeJoinUrl,
   endLiveClassSessionApi,
@@ -97,7 +102,6 @@ const CourseDetails = () => {
     orgMembers,
     scheduleEvents,
     setScheduleEvents,
-    addScheduleEvent,
     updateScheduleEvent,
     endLiveClassSession,
     organizations,
@@ -106,6 +110,7 @@ const CourseDetails = () => {
     deleteCourse,
     approveCourse,
     rejectCourse,
+    addCourseReview,
   } = useAppContext();
   const { currentUser } = useAuth();
   
@@ -163,6 +168,29 @@ const CourseDetails = () => {
   const [copiedSpeakerClassLink, setCopiedSpeakerClassLink] = useState(false);
   const [showEditCourseModal, setShowEditCourseModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [showReportModal, setShowReportModal] = useState(false);
+  const [showReviewsModal, setShowReviewsModal] = useState(false);
+  const [showWriteReviewModal, setShowWriteReviewModal] = useState(false);
+  const [showRoleSwitchModal, setShowRoleSwitchModal] = useState(false);
+  const [roleSwitchConfig, setRoleSwitchConfig] = useState<{
+    mode: "switch" | "restriction";
+    targetRole: "student" | "instructor";
+    title: string;
+    message: string;
+  }>({
+    mode: "restriction",
+    targetRole: "student",
+    title: "Account Role Restriction",
+    message: "",
+  });
+  const [reviewRating, setReviewRating] = useState<number>(5);
+  const [reviewTitle, setReviewTitle] = useState("");
+  const [reviewComment, setReviewComment] = useState("");
+  const [submittingReview, setSubmittingReview] = useState(false);
+  const [reviewFeedback, setReviewFeedback] = useState<{
+    type: "ok" | "err";
+    text: string;
+  } | null>(null);
 
   const handleCopyClassUrl = async (targetRoom: string) => {
     try {
@@ -229,8 +257,27 @@ const CourseDetails = () => {
   const progressPercentage =
     totalTrackables > 0 ? (completedTrackables / totalTrackables) * 100 : 0;
 
-  // Access check logic
+  // Access check logic — enforce strict student vs instructor separation
   const isOrganization = currentUser?.role === "organization";
+  const isStudentAccount = currentUser?.role === "student";
+  const isInstructorAccount = currentUser?.role === "instructor";
+
+  const openRoleRestrictionModal = useCallback(
+    (
+      targetRole: "student" | "instructor",
+      title: string,
+      message: string,
+    ) => {
+      setRoleSwitchConfig({
+        mode: "restriction",
+        targetRole,
+        title,
+        message,
+      });
+      setShowRoleSwitchModal(true);
+    },
+    [],
+  );
 
   const myOrgMemberRecords = orgMembers.filter(
     (m) =>
@@ -241,7 +288,8 @@ const CourseDetails = () => {
   );
 
   const hasInstructorAccess =
-    myOrgMemberRecords.some(
+    isInstructorAccount &&
+    (myOrgMemberRecords.some(
       (m) =>
         m.role === "instructor" &&
         (m.courseIds?.includes(courseId as string) ||
@@ -249,14 +297,15 @@ const CourseDetails = () => {
           `org_${m.orgId}` === course?.orgId ||
           m.orgId === `org_${course?.orgId}`),
     ) ||
-    currentUser?.id === course?.instructorId ||
-    Boolean(course?.instructors?.includes(currentUser?.id || "")) ||
-    (currentUser?.role === "instructor" &&
-      (course?.createdBy === currentUser?.id ||
-        (course?.instructorName &&
+      currentUser?.id === course?.instructorId ||
+      Boolean(course?.instructors?.includes(currentUser?.id || "")) ||
+      course?.createdBy === currentUser?.id ||
+      Boolean(
+        course?.instructorName &&
           currentUser?.name &&
           course.instructorName.toLowerCase().trim() ===
-            currentUser.name.toLowerCase().trim())));
+            currentUser.name.toLowerCase().trim(),
+      ));
 
   const myEnrollment = enrollmentRequests.find(
     (r) => r.userId === currentUser?.id && r.courseId === courseId,
@@ -289,13 +338,22 @@ const CourseDetails = () => {
       ? courseDonations.filter((d) => d.courseId === course.id)
       : [];
 
-  const isStudentApproved = myEnrollment?.status === "approved";
+  const myCourseStudentMember = myOrgMemberRecords.find(
+    (m) => m.role === "student" && m.courseIds?.includes(courseId as string),
+  );
+  const isMyTuitionWaived =
+    Boolean(myEnrollment?.feeWaived) ||
+    (myCourseStudentMember?.requiresPayment === false &&
+      myEnrollment?.paidViaBackpack !== true);
+
+  const isStudentApproved = isStudentAccount && myEnrollment?.status === "approved";
   const isStudentPaidOrFree =
     !course ||
     course.price === 0 ||
     isVocationalDonationFunded ||
     myEnrollment?.paymentStatus === "paid" ||
-    Boolean(myEnrollment?.isSponsored);
+    Boolean(myEnrollment?.isSponsored) ||
+    isMyTuitionWaived;
   const hasStudentAccess = isStudentApproved && isStudentPaidOrFree;
 
   const isSuperAdmin = isSuperAdminUser(currentUser);
@@ -310,16 +368,16 @@ const CourseDetails = () => {
     isSuperAdmin ||
     hasStudentAccess ||
     hasInstructorAccess ||
-    hasOrgAccess ||
-    Boolean(currentUser?.id === course?.instructorId);
+    hasOrgAccess;
   const effectiveViewMode = hasAccess ? viewMode : "public";
 
   const isEnrolledStudent =
-    myOrgMemberRecords.some(
+    isStudentAccount &&
+    (myOrgMemberRecords.some(
       (m) => m.role === "student" && m.courseIds?.includes(courseId as string),
     ) ||
-    myEnrollment?.status === "approved" ||
-    (currentUser?.role === "student" && !hasInstructorAccess && !hasOrgAccess && !isSuperAdmin);
+      myEnrollment?.status === "approved" ||
+      (!hasInstructorAccess && !hasOrgAccess && !isSuperAdmin));
 
   const isStudent =
     isPreviewAsStudent ||
@@ -327,24 +385,26 @@ const CourseDetails = () => {
 
   const canStartVideoCall =
     !isStudent &&
+    !isStudentAccount &&
     (isSuperAdmin ||
       hasOrgAccess ||
       hasInstructorAccess ||
-      currentUser?.role === "organization" ||
-      currentUser?.role === "instructor");
+      currentUser?.role === "organization");
   const canManageSessions = Boolean(
-    !isStudent && (isSuperAdmin || isOrganization || hasOrgAccess || hasInstructorAccess),
+    !isStudent &&
+      !isStudentAccount &&
+      (isSuperAdmin || isOrganization || hasOrgAccess || hasInstructorAccess),
   );
   const canEditCourse = Boolean(
-    isSuperAdmin ||
-    hasOrgAccess ||
-    hasInstructorAccess ||
-    currentUser?.id === course?.instructorId ||
-    (isOrganization &&
-      (course?.orgId === currentUser?.id ||
-        course?.orgId === `org_${currentUser?.id}` ||
-        (myOrg &&
-          (course?.orgId === myOrg.id || course?.orgId === myOrg.ownerId)))),
+    !isStudentAccount &&
+      (isSuperAdmin ||
+        hasOrgAccess ||
+        hasInstructorAccess ||
+        (isOrganization &&
+          (course?.orgId === currentUser?.id ||
+            course?.orgId === `org_${currentUser?.id}` ||
+            (myOrg &&
+              (course?.orgId === myOrg.id || course?.orgId === myOrg.ownerId))))),
   );
 
   const canDeleteCourse = Boolean(
@@ -394,6 +454,11 @@ const CourseDetails = () => {
       scheduleEvents.find((e) => e.courseId === courseId && isEventLiveActive(e)) || null
     );
   }, [scheduleEvents, courseId]);
+
+  const startableTimetableSlot = useMemo(
+    () => (courseId ? findStartableTimetableSlot(scheduleEvents, courseId).event : null),
+    [scheduleEvents, courseId],
+  );
 
   const getEffectiveRoomName = (call?: ScheduleEvent | null) => {
     const target = call || liveCallActiveEvent || activeCall;
@@ -466,39 +531,43 @@ const CourseDetails = () => {
       let roomName = "";
       if (liveCallActiveEvent) {
         roomName = getEffectiveRoomName(liveCallActiveEvent);
-      } else if (validEventId) {
-        const match = scheduleEvents.find(
-          (e) => e.id === validEventId && e.courseId === courseId,
-        );
-        if (match) {
-          roomName = getLiveClassRoomName(match, courseId);
-          const meetingUrl = match.meetingUrl || getLiveKitDirectUrl(roomName);
-          updateScheduleEvent(match.id, {
-            isActive: true,
-            meetingUrl,
-            updatedAt: Date.now(),
-          }).catch(console.error);
+      } else {
+        const targetEvt = validEventId
+          ? scheduleEvents.find((e) => e.id === validEventId && e.courseId === courseId)
+          : findStartableTimetableSlot(scheduleEvents, courseId).event || undefined;
+
+        if (!targetEvt) {
+          setIsStartingCall(false);
+          setActiveTab("schedule");
+          setAlertConfig({
+            isOpen: true,
+            title: "Timetable Slot Required",
+            message:
+              "Live classes can only be started from a preset Timetable slot at its scheduled date and time. Please schedule a class slot in the Timetable tab first.",
+            type: "warning",
+            onConfirm: () => setAlertConfig((prev) => ({ ...prev, isOpen: false })),
+          });
+          return;
         }
-      }
 
-      if (!roomName) {
-        const todayStr = new Date().toISOString().split("T")[0];
-        const newEventId = `live_${courseId}_${Date.now()}`;
-        roomName = getLiveClassRoomName({ id: newEventId, courseId }, courseId);
-        const meetingUrl = getLiveKitDirectUrl(roomName);
+        const slotWindow = evaluateScheduleSlotWindow(targetEvt);
+        if (!slotWindow.canStart) {
+          setIsStartingCall(false);
+          setActiveTab("schedule");
+          setAlertConfig({
+            isOpen: true,
+            title: "Outside Scheduled Class Window",
+            message: slotWindow.message
+              ? `This live class cannot be started right now (${slotWindow.message}). Live classes only start within their preset timetable schedule.`
+              : "This live class can only be started within its scheduled timetable date and time window.",
+            type: "warning",
+            onConfirm: () => setAlertConfig((prev) => ({ ...prev, isOpen: false })),
+          });
+          return;
+        }
 
-        addScheduleEvent({
-          id: newEventId,
-          courseId,
-          title: `${course.title} - Live Class`,
-          date: todayStr,
-          time: new Date().toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit",
-          }),
-          durationMins: 60,
-          type: "lecture",
-          meetingUrl,
+        roomName = getLiveClassRoomName(targetEvt, courseId);
+        updateScheduleEvent(targetEvt.id, {
           isActive: true,
           updatedAt: Date.now(),
         }).catch(console.error);
@@ -640,6 +709,15 @@ const CourseDetails = () => {
     accommodations?: SpecialNeedsAccommodations,
   ) => {
     if (!currentUser || !course) return;
+    if (currentUser.role !== "student") {
+      setShowEnrollModal(false);
+      openRoleRestrictionModal(
+        "student",
+        "Student Account Required",
+        "Instructor accounts cannot apply or enroll in courses as students. Switch to a Student account to apply.",
+      );
+      return;
+    }
     await addEnrollmentRequest({
       id: generateId("req"),
       userId: currentUser.id,
@@ -753,6 +831,53 @@ const CourseDetails = () => {
       </div>
     ) : null;
 
+  const handleInviteAction = () => {
+    if (!myInvite) return;
+    if (myInvite.role === "instructor" && isStudentAccount) {
+      openRoleRestrictionModal(
+        "instructor",
+        "Instructor Account Required",
+        "You have been invited as an instructor, but student accounts cannot teach or manage courses. Switch to an Instructor account to accept.",
+      );
+      return;
+    }
+    if (myInvite.role !== "instructor" && isInstructorAccount) {
+      openRoleRestrictionModal(
+        "student",
+        "Student Account Required",
+        "Instructor accounts cannot accept student course invitations. Switch to a Student account to join as a learner.",
+      );
+      return;
+    }
+    setShowJoinModal(true);
+  };
+
+  const handleStudentEnrollAction = () => {
+    if (!currentUser) {
+      navigate("/login");
+      return;
+    }
+    if (currentUser.role === "organization") {
+      setAlertConfig({
+        isOpen: true,
+        title: "Role Restriction",
+        message: "Organization accounts cannot apply for courses.",
+        type: "info",
+        onConfirm: () => setAlertConfig((prev) => ({ ...prev, isOpen: false })),
+      });
+      return;
+    }
+    if (currentUser.role === "instructor") {
+      openRoleRestrictionModal(
+        "student",
+        "Student Account Required",
+        "Instructor accounts cannot apply or enroll in courses to learn. Switch to a Student account if eligible.",
+      );
+      return;
+    }
+    setShowEnrollModal(true);
+  };
+
   const renderAccessBlocker = () => (
     <div className="max-w-2xl mx-auto py-20 text-center space-y-6 animate-in fade-in slide-in-from-bottom-4">
       {myInvite ? (
@@ -770,8 +895,8 @@ const CourseDetails = () => {
             has invited you to join{" "}
             <strong className="text-slate-900 dark:text-white">
               {course.title}
-            </strong>
-            .
+            </strong>{" "}
+            as {myInvite.role === "instructor" ? "an instructor" : "a student"}.
           </p>
           {myInvite.inviteNote && (
             <div className="p-4 bg-slate-50 dark:bg-slate-900/50 rounded-xl text-sm text-slate-700 dark:text-slate-300 max-w-md mx-auto border border-slate-200 dark:border-slate-700 text-left font-body shadow-xs">
@@ -783,11 +908,42 @@ const CourseDetails = () => {
           )}
           <div className="pt-2">
             <button
-              onClick={() => setShowJoinModal(true)}
+              onClick={handleInviteAction}
               className="inline-flex items-center px-6 py-3 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl font-bold transition shadow-sm hover:shadow-md text-sm cursor-pointer font-heading"
             >
               <UserCheck className="w-4 h-4 mr-2" /> Accept Invitation & Join
               Course
+            </button>
+          </div>
+        </>
+      ) : isInstructorAccount ? (
+        <>
+          <div className="w-16 h-16 bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 rounded-2xl flex items-center justify-center mx-auto border border-amber-200 dark:border-amber-800/60 shadow-xs">
+            <ShieldAlert className="w-8 h-8" />
+          </div>
+          <h2 className="text-2xl font-bold text-slate-900 dark:text-white font-heading">
+            Student Account Required to Enroll
+          </h2>
+          <p className="text-slate-600 dark:text-slate-400 max-w-md mx-auto text-sm leading-relaxed font-body">
+            Instructor accounts cannot apply or enroll in courses as learners. If you want to enroll in{" "}
+            <strong className="text-slate-900 dark:text-white">
+              {course.title}
+            </strong>
+            , switch to a Student account first.
+          </p>
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={() =>
+                openRoleRestrictionModal(
+                  "student",
+                  "Student Account Required",
+                  "Instructor accounts cannot apply or enroll in courses to learn.",
+                )
+              }
+              className="inline-flex items-center px-6 py-3 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl font-bold transition shadow-sm hover:shadow-md text-sm cursor-pointer font-heading"
+            >
+              Switch to Student Account
             </button>
           </div>
         </>
@@ -822,7 +978,8 @@ const CourseDetails = () => {
         </>
       ) : myEnrollment?.status === "approved" &&
         course.price > 0 &&
-        myEnrollment?.paymentStatus !== "paid" ? (
+        myEnrollment?.paymentStatus !== "paid" &&
+        !isMyTuitionWaived ? (
         <>
           <div className="w-16 h-16 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 rounded-2xl flex items-center justify-center mx-auto border border-emerald-200 dark:border-emerald-800/60 shadow-xs">
             <CheckCircle className="w-8 h-8" />
@@ -911,26 +1068,7 @@ const CourseDetails = () => {
               )}
               <div className="pt-2">
                 <button
-                  onClick={() => {
-                    if (!currentUser) {
-                      navigate("/login");
-                      return;
-                    }
-                    if (currentUser.role === "organization") {
-                      setAlertConfig({
-                        isOpen: true,
-                        title: "Role Restriction",
-                        message:
-                          "Only student and instructor accounts can apply for courses.",
-                        type: "info",
-                        onConfirm: () => {
-                          setAlertConfig((prev) => ({ ...prev, isOpen: false }));
-                        },
-                      });
-                      return;
-                    }
-                    setShowEnrollModal(true);
-                  }}
+                  onClick={handleStudentEnrollAction}
                   className="inline-flex items-center px-6 py-3 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl font-bold transition shadow-sm hover:shadow-md text-sm cursor-pointer font-heading"
                 >
                   <RotateCcw className="w-4 h-4 mr-2" /> Reapply for Admission (
@@ -1007,23 +1145,7 @@ const CourseDetails = () => {
           </p>
           <div className="pt-2">
             <button
-              onClick={() => {
-                if (!currentUser) {
-                  navigate("/login");
-                  return;
-                }
-                if (currentUser.role === "organization") {
-                  setAlertConfig({
-                    isOpen: true,
-                    title: "Role Restriction",
-                    message:
-                      "Only student and instructor accounts can apply for courses.",
-                    type: "info",
-                  });
-                  return;
-                }
-                setShowEnrollModal(true);
-              }}
+              onClick={handleStudentEnrollAction}
               className="inline-flex items-center px-6 py-3 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl font-bold transition shadow-sm hover:shadow-md text-sm cursor-pointer font-heading"
             >
               <Send className="w-4 h-4 mr-2" /> Apply (
@@ -1081,25 +1203,19 @@ const CourseDetails = () => {
           isVocationalFunded={isVocationalDonationFunded}
           totalDonations={gate?.totalDonations || 0}
           tuitionCostPerStudent={gate?.tuitionCostPerStudent || course.price}
-          onApply={() => {
-            if (!currentUser) {
-              navigate("/login");
+          onApply={handleStudentEnrollAction}
+          onPayTuition={() => {
+            if (currentUser?.role === "instructor") {
+              openRoleRestrictionModal(
+                "student",
+                "Student Account Required",
+                "Instructor accounts cannot pay student tuition or enroll as learners.",
+              );
               return;
             }
-            if (currentUser.role === "organization") {
-              setAlertConfig({
-                isOpen: true,
-                title: "Role Restriction",
-                message:
-                  "Only student and instructor accounts can apply for courses.",
-                type: "info",
-              });
-              return;
-            }
-            setShowEnrollModal(true);
+            setShowPaymentModal(true);
           }}
-          onPayTuition={() => setShowPaymentModal(true)}
-          onAcceptInvite={() => setShowJoinModal(true)}
+          onAcceptInvite={handleInviteAction}
           onDonate={() => setShowDonationModal(true)}
           onManageSessions={() => setShowSessionModal(true)}
           canManageSessions={canManageSessions}
@@ -1170,13 +1286,6 @@ const CourseDetails = () => {
           />
         )}
 
-        {showEditCourseModal && course && (
-          <EditCourseDetailsModal
-            course={course}
-            onClose={() => setShowEditCourseModal(false)}
-          />
-        )}
-
         <CustomAlert
           isOpen={alertConfig.isOpen}
           title={alertConfig.title}
@@ -1204,6 +1313,15 @@ const CourseDetails = () => {
             onCancel={() => setShowDeleteModal(false)}
           />
         )}
+
+        <RoleSwitchModal
+          isOpen={showRoleSwitchModal}
+          onClose={() => setShowRoleSwitchModal(false)}
+          mode={roleSwitchConfig.mode}
+          targetRole={roleSwitchConfig.targetRole}
+          restrictionTitle={roleSwitchConfig.title}
+          restrictionMessage={roleSwitchConfig.message}
+        />
       </div>
     );
   }
@@ -1271,17 +1389,30 @@ const CourseDetails = () => {
                 )
               : canStartVideoCall && (
                   <button
-                    onClick={() => handleStartCall()}
+                    onClick={() => handleStartCall(startableTimetableSlot?.id)}
                     disabled={isStartingCall}
-                    className="w-full sm:w-auto flex items-center justify-center px-4 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-75 text-white font-bold rounded-xl transition text-xs sm:text-sm whitespace-nowrap shadow-sm hover:shadow-md font-heading cursor-pointer"
+                    title={
+                      startableTimetableSlot
+                        ? `Start scheduled class: ${startableTimetableSlot.title}`
+                        : "Live classes require a preset Timetable slot at its scheduled time"
+                    }
+                    className={`w-full sm:w-auto flex items-center justify-center px-4 py-2.5 font-bold rounded-xl transition text-xs sm:text-sm whitespace-nowrap shadow-sm hover:shadow-md font-heading cursor-pointer ${
+                      startableTimetableSlot
+                        ? "bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-75 text-white"
+                        : "bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
+                    }`}
                   >
                     {isStartingCall ? (
                       <>
                         <Loader2 className="w-4 h-4 mr-2 animate-spin" /> Starting Live Class...
                       </>
+                    ) : startableTimetableSlot ? (
+                      <>
+                        <Video className="w-4 h-4 mr-2" /> Start Scheduled Class
+                      </>
                     ) : (
                       <>
-                        <Video className="w-4 h-4 mr-2" /> Start Live Class
+                        <Calendar className="w-4 h-4 mr-2" /> Start Timetable Class
                       </>
                     )}
                   </button>
@@ -1393,6 +1524,44 @@ const CourseDetails = () => {
               >
                 <Trash2 className="w-4 h-4" />
               </button>
+            )}
+
+            {hasAccess && (
+              <button
+                type="button"
+                onClick={() => setShowReviewsModal(true)}
+                className="flex items-center px-3 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-xl transition text-xs font-bold shadow-2xs cursor-pointer font-heading"
+                title="View course reviews"
+              >
+                <Star className="w-3.5 h-3.5 mr-1.5 text-amber-400 fill-amber-400" />
+                Reviews ({(course.reviews || []).length})
+              </button>
+            )}
+
+            {currentUser && isStudent && hasAccess && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReviewFeedback(null);
+                    setShowWriteReviewModal(true);
+                  }}
+                  className="flex items-center px-3 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-xl transition text-xs font-bold shadow-2xs cursor-pointer font-heading"
+                  title="Write a review for this course"
+                >
+                  <Star className="w-3.5 h-3.5 mr-1.5 text-amber-400" />
+                  Review
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowReportModal(true)}
+                  className="flex items-center px-3 py-2 bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 border border-slate-200 dark:border-slate-700 rounded-xl transition text-xs font-bold shadow-2xs cursor-pointer font-heading"
+                  title="Report fraud, abuse, or misuse"
+                >
+                  <Flag className="w-3.5 h-3.5 mr-1.5" />
+                  Report
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -1539,7 +1708,7 @@ const CourseDetails = () => {
           onClick={() => setActiveTab("modules")}
           className={`pb-3 font-semibold text-sm flex items-center transition-colors whitespace-nowrap cursor-pointer font-heading border-b-2 ${activeTab === "modules" ? "text-[#0078d4] dark:text-[#04a4ec] border-[#0078d4] dark:border-[#04a4ec]" : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 border-transparent"}`}
         >
-          <Book className={`w-4 h-4 mr-1.5 ${activeTab === "modules" ? "text-[#0078d4] dark:text-[#04a4ec]" : "text-slate-400"}`} /> Modules
+          <Book className={`w-4 h-4 mr-1.5 ${activeTab === "modules" ? "text-[#0078d4] dark:text-[#04a4ec]" : "text-slate-400"}`} /> Content
         </button>
         <button
           onClick={() => setActiveTab("materials")}
@@ -1781,29 +1950,6 @@ const CourseDetails = () => {
                       </div>
                     </div>
                     
-                    <div className="space-y-6">
-                      <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm h-full">
-                        <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3 font-heading flex items-center">
-                          <Award className="w-4 h-4 mr-2 text-slate-300" /> Instructor Qualifications
-                        </h3>
-                        <div className="text-slate-700 dark:text-slate-300 text-sm leading-relaxed font-body">
-                          {course.instructorRequirements ? (
-                            <ul className="space-y-2 list-disc pl-5">
-                              {course.instructorRequirements
-                                .split("\n")
-                                .filter(Boolean)
-                                .map((req, idx) => (
-                                  <li key={idx}>{req.replace(/^•\s*/, "")}</li>
-                                ))}
-                            </ul>
-                          ) : (
-                            <p className="text-slate-500 italic">
-                              No specific instructor qualifications requested.
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    </div>
                   </div>
                 </div>
               </div>
@@ -2330,10 +2476,255 @@ const CourseDetails = () => {
         />
       )}
 
+      {showReviewsModal && course && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowReviewsModal(false);
+          }}
+          className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in"
+        >
+          <div className="bg-white dark:bg-[#0f2231] rounded-2xl max-w-lg w-full border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
+            <div className="p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Star className="w-4 h-4 text-amber-400 fill-amber-400" />
+                  Course Reviews ({(course.reviews || []).length})
+                  {course.rating ? (
+                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                      · {course.rating} / 5
+                    </span>
+                  ) : null}
+                </h4>
+
+                <div className="flex items-center gap-2">
+                  {currentUser && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowReviewsModal(false);
+                        setShowReportModal(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-900/40 text-rose-700 dark:text-rose-300 text-xs font-semibold border border-rose-200 dark:border-rose-800/60 transition cursor-pointer"
+                    >
+                      <Flag className="w-3.5 h-3.5" />
+                      <span>Report Course / Abuse</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowReviewsModal(false)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {(course.reviews || []).length > 0 ? (
+                <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                  {(course.reviews || []).map((rev) => (
+                    <div
+                      key={rev.id}
+                      className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/70 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                            {rev.userName}
+                          </span>
+                          {rev.verified && (
+                            <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full">
+                              Enrolled
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex text-amber-400 shrink-0">
+                          {[...Array(5)].map((_, i) => (
+                            <Star
+                              key={i}
+                              className={`w-3 h-3 ${
+                                i < Math.floor(rev.rating)
+                                  ? "fill-amber-400 text-amber-400"
+                                  : "text-slate-300 dark:text-slate-600"
+                              }`}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                      {rev.title && (
+                        <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                          {rev.title}
+                        </p>
+                      )}
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {rev.comment}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  No course reviews submitted yet. Enrolled learners can leave feedback here.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showWriteReviewModal && course && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !submittingReview)
+              setShowWriteReviewModal(false);
+          }}
+          className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in"
+        >
+          <div className="bg-white dark:bg-[#0f2231] rounded-2xl max-w-md w-full border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (reviewComment.trim().length < 5) {
+                  setReviewFeedback({
+                    type: "err",
+                    text: "Please enter at least 5 characters for your review.",
+                  });
+                  return;
+                }
+                setSubmittingReview(true);
+                setReviewFeedback(null);
+                try {
+                  await addCourseReview(course.id, {
+                    rating: reviewRating,
+                    title: reviewTitle.trim(),
+                    comment: reviewComment.trim(),
+                    verified: true,
+                  });
+                  setReviewTitle("");
+                  setReviewComment("");
+                  setReviewFeedback({
+                    type: "ok",
+                    text: "Your course review has been saved.",
+                  });
+                } catch (err) {
+                  setReviewFeedback({
+                    type: "err",
+                    text:
+                      err instanceof Error
+                        ? err.message
+                        : "Failed to submit review.",
+                  });
+                } finally {
+                  setSubmittingReview(false);
+                }
+              }}
+              className="p-5 space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-bold text-slate-900 dark:text-white">
+                  Rate &amp; Review This Course
+                </p>
+                <button
+                  type="button"
+                  disabled={submittingReview}
+                  onClick={() => setShowWriteReviewModal(false)}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              {reviewFeedback && (
+                <div
+                  className={`p-2.5 rounded-xl text-xs font-medium border ${
+                    reviewFeedback.type === "ok"
+                      ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300"
+                      : "bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300"
+                  }`}
+                >
+                  {reviewFeedback.text}
+                </div>
+              )}
+              <div className="flex items-center gap-1">
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    type="button"
+                    onClick={() => setReviewRating(star)}
+                    className="p-0.5 cursor-pointer"
+                    aria-label={`Rate ${star} stars`}
+                  >
+                    <Star
+                      className={`w-4 h-4 ${
+                        star <= reviewRating
+                          ? "fill-amber-400 text-amber-400"
+                          : "text-slate-300 dark:text-slate-600"
+                      }`}
+                    />
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                value={reviewTitle}
+                onChange={(e) => setReviewTitle(e.target.value)}
+                placeholder="Summary title (optional)"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0078d4]"
+              />
+              <textarea
+                rows={3}
+                required
+                value={reviewComment}
+                onChange={(e) => setReviewComment(e.target.value)}
+                placeholder="Share how this course went..."
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0078d4]"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowWriteReviewModal(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingReview}
+                  className="px-4 py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
+                >
+                  {submittingReview ? "Submitting..." : "Post Review"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showReportModal && course && (
+        <ReportAbuseModal
+          isOpen={showReportModal}
+          targetType="course"
+          targetId={course.id}
+          targetTitle={course.title}
+          targetOwnerId={course.orgId || course.createdBy || course.instructorId}
+          targetOwnerName={courseOrg?.name || course.instructorName}
+          onClose={() => setShowReportModal(false)}
+        />
+      )}
+
+      <RoleSwitchModal
+        isOpen={showRoleSwitchModal}
+        onClose={() => setShowRoleSwitchModal(false)}
+        mode={roleSwitchConfig.mode}
+        targetRole={roleSwitchConfig.targetRole}
+        restrictionTitle={roleSwitchConfig.title}
+        restrictionMessage={roleSwitchConfig.message}
+      />
+
       <CustomAlert
         isOpen={alertConfig.isOpen}
         title={alertConfig.title}
         message={alertConfig.message}
+        type={alertConfig.type}
         onConfirm={alertConfig.onConfirm}
         onCancel={() => setAlertConfig((prev) => ({ ...prev, isOpen: false }))}
       />

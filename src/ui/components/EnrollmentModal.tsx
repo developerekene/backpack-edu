@@ -93,7 +93,7 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
         existingAcc?.emergencyHealthNotice || ''
     );
 
-    if (!currentUser || currentUser.role === 'organization') return null;
+    if (!currentUser || currentUser.role === 'organization' || currentUser.role === 'instructor') return null;
 
     const effectivePrice = getEffectivePrice(course.price);
     const requiresPayment = !isVocationalDonationFunded && effectivePrice > 0;

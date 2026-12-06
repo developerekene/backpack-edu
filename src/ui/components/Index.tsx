@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import Dashboard from "../pages/Dashboard";
 import ExploreOrgs from "../pages/ExploreOrgs";
 import Events from "../pages/Events";
+import MyCourses from "../pages/MyCourses";
 import Home from "../pages/Home";
 import Onboarding from "../pages/Onboarding";
 import CourseUpload from "../pages/CourseUpload";
@@ -104,6 +105,14 @@ const AppShell: React.FC = () => {
             element={
               <ProtectedRoute>
                 <PageWrapper><Dashboard /></PageWrapper>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/my-courses"
+            element={
+              <ProtectedRoute>
+                <PageWrapper><MyCourses /></PageWrapper>
               </ProtectedRoute>
             }
           />

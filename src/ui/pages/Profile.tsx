@@ -16,7 +16,8 @@ import {
     Mail,
     Eye,
     Accessibility,
-    ArrowLeft
+    ArrowLeft,
+    Users
 } from 'lucide-react';
 import { getNotificationPermission } from '../../lib/pushNotifications';
 import { useAccessibility } from '../../store/AccessibilityContext';
@@ -324,6 +325,66 @@ export const Profile = () => {
                             </div>
                         )}
                     </div>
+
+                    {currentUser.role === 'student' && (
+                        <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 space-y-4 shadow-sm">
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div className="flex items-center space-x-3">
+                                    <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-900/40 text-emerald-600 dark:text-emerald-400">
+                                        <Users className="w-6 h-6" />
+                                    </div>
+                                    <div>
+                                        <h2 className="text-lg font-bold text-slate-900 dark:text-white">Parent / Guardian Information</h2>
+                                        <p className="text-xs text-slate-500 dark:text-slate-400">Free attendance, gradebook, and academic progress updates for families.</p>
+                                    </div>
+                                </div>
+                                <div className="flex items-center gap-3">
+                                    <Link to="/dashboard#guardian-confirmation" className="text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline">
+                                        Confirm on Dashboard
+                                    </Link>
+                                    <Link to="/settings" className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center">
+                                        Edit <SettingsIcon className="w-3.5 h-3.5 ml-1" />
+                                    </Link>
+                                </div>
+                            </div>
+
+                            {currentUser.parentGuardian?.name && currentUser.parentGuardian?.email ? (
+                                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-700/40 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                    <div className="space-y-1">
+                                        <div className="flex items-center gap-2">
+                                            <p className="font-bold text-sm text-slate-900 dark:text-white">
+                                                {currentUser.parentGuardian.name}
+                                            </p>
+                                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 dark:bg-slate-600 text-slate-700 dark:text-slate-200">
+                                                {currentUser.parentGuardian.relationship || 'Guardian'}
+                                            </span>
+                                        </div>
+                                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                                            {currentUser.parentGuardian.email}
+                                            {currentUser.parentGuardian.phone ? ` • ${currentUser.parentGuardian.phone}` : ''}
+                                        </p>
+                                    </div>
+                                    <span className={`px-3 py-1 rounded-full text-xs font-bold self-start sm:self-auto ${
+                                        currentUser.parentGuardian.confirmedByStudent
+                                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                                            : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20'
+                                    }`}>
+                                        {currentUser.parentGuardian.confirmedByStudent ? 'Confirmed' : 'Awaiting Dashboard Confirmation'}
+                                    </span>
+                                </div>
+                            ) : (
+                                <div className="p-6 text-center bg-slate-50 dark:bg-slate-900/40 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 space-y-2">
+                                    <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">No parent or guardian contact has been added yet.</p>
+                                    <Link
+                                        to="/settings"
+                                        className="inline-flex items-center text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                                    >
+                                        <PlusCircle className="w-3.5 h-3.5 mr-1" /> Add Parent / Guardian Info in Settings
+                                    </Link>
+                                </div>
+                            )}
+                        </div>
+                    )}
                 </div>
             )}
         </div>

@@ -10,16 +10,160 @@ import {
   updateProfile,
   sendPasswordResetEmail,
 } from "firebase/auth";
-import { doc, getDoc, updateDoc, onSnapshot, setDoc } from "firebase/firestore";
-import { User, Role } from "../types";
+import { doc, getDoc, updateDoc, onSnapshot, setDoc, collection, getDocs } from "firebase/firestore";
+import { User, Role, Course, OrgMember, EnrollmentRequest } from "../types";
 
 export const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+
+export const ROLE_SWITCH_COOLDOWN_MONTHS = 3;
+
+export interface RoleSwitchCooldownState {
+  canSwitch: boolean;
+  nextSwitchDate: Date | null;
+  remainingDays: number;
+  message: string | null;
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function getRoleSwitchCooldown(lastRoleSwitchAt?: string | null): RoleSwitchCooldownState {
+  if (!lastRoleSwitchAt) {
+    return { canSwitch: true, nextSwitchDate: null, remainingDays: 0, message: null };
+  }
+  const lastMs = Date.parse(lastRoleSwitchAt);
+  if (!Number.isFinite(lastMs)) {
+    return { canSwitch: true, nextSwitchDate: null, remainingDays: 0, message: null };
+  }
+  const unlockDate = new Date(lastMs);
+  unlockDate.setMonth(unlockDate.getMonth() + ROLE_SWITCH_COOLDOWN_MONTHS);
+  const nowMs = Date.now();
+  if (nowMs >= unlockDate.getTime()) {
+    return { canSwitch: true, nextSwitchDate: null, remainingDays: 0, message: null };
+  }
+  const remainingDays = Math.max(1, Math.ceil((unlockDate.getTime() - nowMs) / (1000 * 60 * 60 * 24)));
+  const formattedDate = unlockDate.toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+  return {
+    canSwitch: false,
+    nextSwitchDate: unlockDate,
+    remainingDays,
+    message: `Account switching is limited to once every ${ROLE_SWITCH_COOLDOWN_MONTHS} months. Next switch available on ${formattedDate} (${remainingDays} day${remainingDays === 1 ? "" : "s"} remaining).`,
+  };
+}
+
+export interface RoleSwitchEligibility {
+  eligible: boolean;
+  reason: string | null;
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function getRoleSwitchEligibility(
+  user: User | null,
+  courses: Course[],
+  orgMembers: OrgMember[],
+  enrollmentRequests: EnrollmentRequest[],
+): RoleSwitchEligibility {
+  if (!user) {
+    return { eligible: false, reason: "Sign in required." };
+  }
+  const emailLower = (user.email || "").trim().toLowerCase();
+  if (emailLower === "ekenehq@gmail.com") {
+    return { eligible: false, reason: "Super Admin accounts cannot switch roles." };
+  }
+
+  const nameLower = (user.name || "").trim().toLowerCase();
+  const existingCourseIds = new Set(courses.map((c) => c.id));
+  const matchesMemberUser = (m: OrgMember) =>
+    m.userId === user.id ||
+    m.id === user.id ||
+    (Boolean(emailLower) && m.email?.toLowerCase().trim() === emailLower);
+
+  if (user.role === "student") {
+    const graduatedCourseIds = new Set(
+      orgMembers
+        .filter((m) => m.role === "student" && m.status === "graduated" && matchesMemberUser(m))
+        .flatMap((m) => m.courseIds || []),
+    );
+
+    const hasActiveLearningEnrollment = enrollmentRequests.some((r) => {
+      if (r.status !== "approved" || !existingCourseIds.has(r.courseId)) return false;
+      if (graduatedCourseIds.has(r.courseId)) return false;
+      const matchesUser =
+        r.userId === user.id ||
+        (Boolean(emailLower) && r.userEmail?.toLowerCase().trim() === emailLower);
+      if (!matchesUser) return false;
+      const course = courses.find((c) => c.id === r.courseId);
+      const isFreeOrSettled =
+        (course?.price ?? 0) === 0 ||
+        r.paymentStatus === "paid" ||
+        Boolean(r.feeWaived) ||
+        Boolean(r.isSponsored);
+      return isFreeOrSettled;
+    });
+
+    const hasActiveStudentMembership = orgMembers.some(
+      (m) =>
+        m.role === "student" &&
+        m.status === "active" &&
+        matchesMemberUser(m) &&
+        (m.courseIds || []).some((cid) => existingCourseIds.has(cid)),
+    );
+
+    if (hasActiveLearningEnrollment || hasActiveStudentMembership) {
+      return {
+        eligible: false,
+        reason:
+          "Students with active courses they are learning cannot switch to an Instructor account.",
+      };
+    }
+
+    return { eligible: true, reason: null };
+  }
+
+  if (user.role === "instructor") {
+    const hasActiveAssignedCourse = courses.some(
+      (c) =>
+        c.instructorId === user.id ||
+        (Array.isArray(c.instructors) && c.instructors.includes(user.id)) ||
+        c.createdBy === user.id ||
+        (Boolean(nameLower) &&
+          Boolean(c.instructorName) &&
+          c.instructorName!.toLowerCase().trim() === nameLower),
+    );
+
+    const hasActiveInstructorMembership = orgMembers.some(
+      (m) =>
+        m.role === "instructor" &&
+        (m.status === "active" || !m.status) &&
+        matchesMemberUser(m) &&
+        (m.courseIds || []).some((cid) => existingCourseIds.has(cid)),
+    );
+
+    if (hasActiveAssignedCourse || hasActiveInstructorMembership) {
+      return {
+        eligible: false,
+        reason:
+          "Instructors with active courses they are teaching cannot switch to a Student account.",
+      };
+    }
+
+    return { eligible: true, reason: null };
+  }
+
+  return {
+    eligible: false,
+    reason: "Only Student and Instructor accounts can switch modes.",
+  };
+}
 
 interface AuthState {
   currentUser: User | null;
   firebaseUser: FirebaseUser | null;
   loading: boolean;
   updateCurrentUser: (updates: Partial<User>) => Promise<void>;
+  switchRole: (targetRole: "student" | "instructor") => Promise<void>;
   signup: (
     name: string,
     email: string,
@@ -39,6 +183,7 @@ const AuthContext = createContext<AuthState>({
   firebaseUser: null,
   loading: true,
   updateCurrentUser: async () => {},
+  switchRole: async () => {},
   signup: async () => {
     throw new Error("Not implemented");
   },
@@ -221,6 +366,74 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     });
   };
 
+  const switchRole = async (targetRole: "student" | "instructor") => {
+    if (!currentUser) {
+      throw new Error("Sign in required to switch account role.");
+    }
+    const cleanEmail = (currentUser.email || "").trim().toLowerCase();
+    if (
+      cleanEmail === "ekenehq@gmail.com" ||
+      (currentUser.role !== "student" && currentUser.role !== "instructor")
+    ) {
+      throw new Error("Only Student and Instructor accounts can switch between Student and Instructor modes.");
+    }
+    if (targetRole !== "student" && targetRole !== "instructor") {
+      throw new Error("Invalid target account role.");
+    }
+    if (currentUser.role === targetRole) return;
+
+    const localCooldown = getRoleSwitchCooldown(currentUser.lastRoleSwitchAt);
+    if (!localCooldown.canSwitch) {
+      throw new Error(localCooldown.message || "You must wait 3 months before switching account mode again.");
+    }
+
+    // Re-verify persisted cooldown and course-based eligibility from Firestore
+    const snap = await getDocs(collection(db, "backpack"));
+    const dbCourses: Course[] = [];
+    const dbMembers: OrgMember[] = [];
+    const dbEnrollments: EnrollmentRequest[] = [];
+
+    snap.docs.forEach((docSnap) => {
+      const data = docSnap.data();
+      const userObj = Array.isArray(data.user) ? data.user[0] : data.user;
+      if (!userObj) return;
+      if (docSnap.id === currentUser.id) {
+        const remoteLastSwitch = userObj?.personalInformation?.lastRoleSwitchAt as string | undefined;
+        const remoteCooldown = getRoleSwitchCooldown(remoteLastSwitch);
+        if (!remoteCooldown.canSwitch) {
+          throw new Error(remoteCooldown.message || "You must wait 3 months before switching account mode again.");
+        }
+      }
+      if (Array.isArray(userObj.enrollmentRequests)) {
+        dbEnrollments.push(...(userObj.enrollmentRequests as EnrollmentRequest[]));
+      }
+      const courseObj = userObj.course as Record<string, unknown> | undefined;
+      if (courseObj) {
+        if (Array.isArray(courseObj.courses)) {
+          dbCourses.push(...(courseObj.courses as Course[]));
+        }
+        if (Array.isArray(courseObj.orgMembers)) {
+          dbMembers.push(...(courseObj.orgMembers as OrgMember[]));
+        }
+      }
+    });
+
+    const dbEligibility = getRoleSwitchEligibility(currentUser, dbCourses, dbMembers, dbEnrollments);
+    if (!dbEligibility.eligible) {
+      throw new Error(
+        dbEligibility.reason ||
+          (currentUser.role === "student"
+            ? "Students with active courses they are learning cannot switch to an Instructor account."
+            : "Instructors with active courses they are teaching cannot switch to a Student account."),
+      );
+    }
+
+    await updateCurrentUser({
+      role: targetRole,
+      lastRoleSwitchAt: new Date().toISOString(),
+    });
+  };
+
   const updateCurrentUser = async (updates: Partial<User>) => {
     if (!currentUser) return;
     const docRef = doc(db, "backpack", currentUser.id);
@@ -238,6 +451,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         if (updates.name !== undefined)
           updatedPersonalInfo.fullname = updates.name;
         if (updates.role !== undefined) updatedPersonalInfo.role = updates.role;
+        if (updates.lastRoleSwitchAt !== undefined)
+          updatedPersonalInfo.lastRoleSwitchAt = updates.lastRoleSwitchAt;
         if (updates.email !== undefined)
           updatedPersonalInfo.email = updates.email;
         if (updates.headline !== undefined)
@@ -251,6 +466,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
           updatedPersonalInfo.kycVerified = updates.kycVerified;
         if (updates.userDocuments !== undefined)
           updatedPersonalInfo.userDocuments = updates.userDocuments;
+        if (updates.parentGuardian !== undefined)
+          updatedPersonalInfo.parentGuardian = updates.parentGuardian;
         if (updates.paystackSubaccount === null) {
           delete updatedPersonalInfo.paystackSubaccount;
         } else if (updates.paystackSubaccount !== undefined) {
@@ -374,12 +591,14 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                     role: isSuperAdminEmail ? "super_admin" : (personalInfo.role || "student"),
                     createdAt:
                       personalInfo.createdAt || new Date().toISOString(),
+                    lastRoleSwitchAt: personalInfo.lastRoleSwitchAt,
                     headline: personalInfo.headline,
                     bio: personalInfo.bio,
                     cvUrl: personalInfo.cvUrl,
                     kycDocumentUrl: personalInfo.kycDocumentUrl,
                     kycVerified: personalInfo.kycVerified,
                     userDocuments: personalInfo.userDocuments,
+                    parentGuardian: personalInfo.parentGuardian,
                     paystackSubaccount: personalInfo.paystackSubaccount,
                     description: personalInfo.description,
                     address: personalInfo.address,
@@ -433,6 +652,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         firebaseUser,
         loading,
         updateCurrentUser,
+        switchRole,
         signup,
         login,
         resetPassword,
