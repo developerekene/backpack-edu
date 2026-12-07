@@ -8,6 +8,7 @@ import { Course, Organization, OrgMember } from "../../types";
 import { EnrollmentModal } from "./EnrollmentModal";
 import { CourseJoinModal } from "./CourseJoinModal";
 import { CourseDonationModal } from "./CourseDonationModal";
+import { CustomAlert } from "./CustomAlert";
 import { getEffectivePrice, formatPriceWithDecimals } from "../../lib/price";
 import {
   getCourseApprovalStatus,
@@ -73,6 +74,12 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
   const [donatingCourse, setDonatingCourse] = useState<Course | null>(null);
   const [joiningInvite, setJoiningInvite] = useState<{ course: Course; invite: OrgMember } | null>(null);
   const [enrollingCourseId, setEnrollingCourseId] = useState<string | null>(null);
+  const [alertConfig, setAlertConfig] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: string;
+    type?: "info" | "warning" | "danger" | "success";
+  }>({ isOpen: false, title: "", message: "", type: "info" });
 
   const isDonationFundedVocational = (c: Course) => {
     const isVocationalOrg = orgData ? orgData.orgType === "vocational" : true;
@@ -226,6 +233,24 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
   ) => {
     if (!currentUser) {
       navigate('/login');
+      return;
+    }
+    if (currentUser.role === 'instructor') {
+      setAlertConfig({
+        isOpen: true,
+        title: "Instructor Account Restriction",
+        message: "Instructor accounts cannot apply or enroll in courses to learn. Switch to a Student account if eligible.",
+        type: "info",
+      });
+      return;
+    }
+    if (currentUser.role === 'organization') {
+      setAlertConfig({
+        isOpen: true,
+        title: "Organization Account Restriction",
+        message: "Organization accounts cannot apply or enroll in courses as students.",
+        type: "info",
+      });
       return;
     }
     if (!orgData) return;
@@ -787,6 +812,24 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
                                 navigate('/login');
                                 return;
                               }
+                              if (currentUser.role === 'instructor') {
+                                setAlertConfig({
+                                  isOpen: true,
+                                  title: "Instructor Account Restriction",
+                                  message: "Instructor accounts cannot apply or enroll in courses to learn. Switch to a Student account if eligible.",
+                                  type: "info",
+                                });
+                                return;
+                              }
+                              if (currentUser.role === 'organization') {
+                                setAlertConfig({
+                                  isOpen: true,
+                                  title: "Organization Account Restriction",
+                                  message: "Organization accounts cannot apply or enroll in courses as students.",
+                                  type: "info",
+                                });
+                                return;
+                              }
                               setEnrollModalCourse(course);
                             }}
                             disabled={isEnrolling}
@@ -812,6 +855,24 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
                           onClick={() => {
                             if (!currentUser) {
                               navigate('/login');
+                              return;
+                            }
+                            if (currentUser.role === 'instructor') {
+                              setAlertConfig({
+                                isOpen: true,
+                                title: "Instructor Account Restriction",
+                                message: "Instructor accounts cannot apply or enroll in courses to learn. Switch to a Student account if eligible.",
+                                type: "info",
+                              });
+                              return;
+                            }
+                            if (currentUser.role === 'organization') {
+                              setAlertConfig({
+                                isOpen: true,
+                                title: "Organization Account Restriction",
+                                message: "Organization accounts cannot apply or enroll in courses as students.",
+                                type: "info",
+                              });
                               return;
                             }
                             setEnrollModalCourse(course);
@@ -1071,6 +1132,15 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
           }}
         />
       )}
+
+      {/* Role Restriction Alert */}
+      <CustomAlert
+        isOpen={alertConfig.isOpen}
+        title={alertConfig.title}
+        message={alertConfig.message}
+        type={alertConfig.type}
+        onCancel={() => setAlertConfig((prev) => ({ ...prev, isOpen: false }))}
+      />
     </div>
   );
 };

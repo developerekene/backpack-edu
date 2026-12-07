@@ -8,7 +8,13 @@ import {
   useRef,
   ReactNode,
 } from "react";
-import { db, isFirestoreQuotaCooldownActive, isFirestoreQuotaError, triggerFirestoreQuotaCooldown } from "../lib/firebase";
+import {
+  db,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaError,
+  triggerFirestoreQuotaCooldown,
+  warnFirestoreQuotaOnce,
+} from "../lib/firebase";
 import { deactivateAndDeleteSubaccount } from "../lib/paystackGateway";
 import {
   collection,
@@ -526,15 +532,22 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           }
         });
 
-        const updatedUser = {
-          ...userObj,
-          personalInformation: updatedPersonalInfo,
-        };
+        if (
+          JSON.stringify(updatedPersonalInfo) === JSON.stringify(personalInfo)
+        ) {
+          return;
+        }
 
-        await updateDoc(docRef, { user: updatedUser });
+        await updateDoc(docRef, {
+          "user.personalInformation": updatedPersonalInfo,
+        });
       }
     } catch (err) {
-      if (isFirestoreQuotaError(err)) triggerFirestoreQuotaCooldown();
+      if (isFirestoreQuotaError(err)) {
+        triggerFirestoreQuotaCooldown();
+        warnFirestoreQuotaOnce(`backpack/${userId}.personalInformation`);
+        return;
+      }
       console.error(
         `updateBackpackPersonalInfo for user ${userId} failed:`,
         err,
@@ -571,12 +584,19 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         }
 
         const updatedList = updateFn(currentList);
+        if (JSON.stringify(updatedList) === JSON.stringify(currentList)) {
+          return;
+        }
 
         // Use Firestore dot notation to natively update the nested field without overwriting other map fields
         await updateDoc(docRef, { [`user.${field}`]: updatedList });
       }
     } catch (err) {
-      if (isFirestoreQuotaError(err)) triggerFirestoreQuotaCooldown();
+      if (isFirestoreQuotaError(err)) {
+        triggerFirestoreQuotaCooldown();
+        warnFirestoreQuotaOnce(`backpack/${userId}.${field}`);
+        return;
+      }
       console.error(`Error updating ${field} in backpack/${userId}:`, err);
     }
   };
@@ -594,6 +614,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       );
       updatedUids.add(targetUid);
     }
+    if (isFirestoreQuotaCooldownActive()) return;
     try {
       const snap = await getDocs(collection(db, "backpack"));
       const fieldParts = field.split(".");
@@ -2038,27 +2059,6 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
-  // Real-time stream for the signed-in user's own notifications (replies, appeals, approvals)
-  useEffect(() => {
-    if (!currentUser?.id) return;
-    const unsubscribeNotifs = onSnapshot(
-      doc(db, "backpack", currentUser.id),
-      (snap) => {
-        if (!snap.exists()) return;
-        const userObj = getUserData(snap.data() as Record<string, unknown>);
-        if (Array.isArray(userObj.notifications)) {
-          setNotifications(userObj.notifications as AppNotification[]);
-        }
-      },
-      (err) => {
-        console.warn("Notification stream notice:", err?.message || err);
-      },
-    );
-    return () => {
-      unsubscribeNotifs();
-    };
-  }, [currentUser?.id]);
-
   useEffect(() => {
     let unsubscribe: (() => void) | undefined;
     let deliveredInitial = false;
@@ -2068,6 +2068,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     // and immediately abort an in-flight Firestore WebChannel Listen connection.
     const startTimer = window.setTimeout(() => {
       if (disposed) return;
+      if (isFirestoreQuotaCooldownActive()) {
+        setIsLoadingApp(false);
+        return;
+      }
       try {
         unsubscribe = onSnapshot(
           collection(db, "backpack"),
@@ -2081,6 +2085,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             hasRealtimeCollectionSyncRef.current = false;
             if (isFirestoreQuotaError(err)) {
               triggerFirestoreQuotaCooldown();
+              warnFirestoreQuotaOnce("backpack.collection.onSnapshot");
+              setIsLoadingApp(false);
+              return;
             }
             console.warn("Backpack realtime listener notice:", err?.message || err);
             if (!deliveredInitial && !isFirestoreQuotaCooldownActive()) {
@@ -2090,7 +2097,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         );
       } catch (e) {
         console.warn("Could not bind backpack listener:", e);
-        loadAllBackpackData();
+        if (!isFirestoreQuotaCooldownActive()) {
+          loadAllBackpackData();
+        }
       }
     }, 50);
 
@@ -2645,6 +2654,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   // Enrollment Request Operations (stored in backpack/{userId}.user.enrollmentRequests & org's backpack)
   const addEnrollmentRequest = async (req: EnrollmentRequest) => {
+    if (currentUser?.role === "instructor") {
+      throw new Error("Instructor accounts cannot apply or enroll in courses to learn. Switch to a Student account if eligible.");
+    }
+    if (currentUser?.role === "organization") {
+      throw new Error("Organization accounts cannot apply for courses as students.");
+    }
+
     const existingReq = enrollmentRequests.find(
       (r) => r.userId === req.userId && r.courseId === req.courseId,
     );
@@ -3065,6 +3081,29 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   // Org Members (stored in backpack/{orgId}.user.orgMembers and orgMembers collection)
   const addOrgMember = async (member: OrgMember) => {
+    if (member.role === "instructor") {
+      const isStudentAccount = allPlatformUsers.some(
+        (u) =>
+          (u.id === member.userId ||
+            (member.email && u.email?.toLowerCase().trim() === member.email.toLowerCase().trim())) &&
+          u.role === "student"
+      );
+      if (isStudentAccount) {
+        throw new Error("Student accounts cannot be invited as instructors. Only registered instructor accounts can be appointed to teach.");
+      }
+    }
+    if (member.role === "student") {
+      const isInstructorAccount = allPlatformUsers.some(
+        (u) =>
+          (u.id === member.userId ||
+            (member.email && u.email?.toLowerCase().trim() === member.email.toLowerCase().trim())) &&
+          u.role === "instructor"
+      );
+      if (isInstructorAccount) {
+        throw new Error("Instructor accounts cannot be enrolled as students. Only registered student accounts can apply or enroll in courses.");
+      }
+    }
+
     const cleaned = sanitizeForFirestore(member);
     const targetUid = member.orgId?.startsWith("org_")
       ? member.orgId.replace("org_", "")
@@ -5301,7 +5340,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     if (isFirestoreQuotaCooldownActive()) return;
     const nowMs = Date.now();
     const lastPing = lastPresencePingAtRef.current.get(entry.id) || 0;
-    if (nowMs - lastPing < 60_000) return;
+    if (nowMs - lastPing < 300_000) return;
     lastPresencePingAtRef.current.set(entry.id, nowMs);
     const course = courses.find((c) => c.id === courseId);
     const targetUid = course?.orgId || currentUser?.id || "";

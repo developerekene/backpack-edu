@@ -10,6 +10,7 @@ import {
   MicOff,
   Save,
   Trash2,
+  Volume2,
 } from 'lucide-react';
 import { useAppContext } from '../../store/AppContext';
 
@@ -42,6 +43,7 @@ interface LiveClassTranscriptProps {
   translateToLang?: string;
   translatedTexts?: Record<string, string>;
   onRetrySpeechCapture?: () => void;
+  onPlayTranslatedText?: (text: string, key?: string) => void;
 }
 
 export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
@@ -64,6 +66,7 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
   translateToLang = 'off',
   translatedTexts = {},
   onRetrySpeechCapture,
+  onPlayTranslatedText,
 }) => {
   const { addMaterial } = useAppContext();
 
@@ -415,7 +418,7 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
         </div>
       </div>
 
-      {!speechSupported && (
+      {!speechSupported && !externalControlled && (
         <div className="p-2.5 bg-amber-500/10 border border-amber-500/20 rounded-xl text-amber-300 text-xs">
           Live speech capture requires Chrome or Edge. You can still read incoming live captions and transcripts from other speakers here.
         </div>
@@ -483,7 +486,20 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
                         {entry.role}
                       </span>
                     </div>
-                    <span>{entry.timestamp}</span>
+                    <div className="flex items-center space-x-1.5">
+                      <span>{entry.timestamp}</span>
+                      {onPlayTranslatedText && (
+                        <button
+                          type="button"
+                          onClick={() => onPlayTranslatedText(translated || entry.text, entry.id)}
+                          className="p-1 rounded bg-slate-900/80 hover:bg-indigo-600/40 text-slate-400 hover:text-indigo-200 transition cursor-pointer"
+                          title={translateToLang !== 'off' ? 'Speak translated line' : 'Speak line'}
+                          aria-label="Speak transcript line"
+                        >
+                          <Volume2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <p className="text-xs text-slate-100 leading-relaxed select-text">
                     {translated || entry.text}

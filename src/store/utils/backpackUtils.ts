@@ -1,6 +1,12 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { doc, updateDoc } from "firebase/firestore";
-import { db, isFirestoreQuotaCooldownActive, isFirestoreQuotaError, triggerFirestoreQuotaCooldown } from "../../lib/firebase";
+import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import {
+  db,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaError,
+  triggerFirestoreQuotaCooldown,
+  warnFirestoreQuotaOnce,
+} from "../../lib/firebase";
 
 export const sanitizeForFirestore = <T extends Record<string, any>>(
   record: T,
@@ -66,46 +72,51 @@ export const updateBackpackUserField = async <T extends { id?: string }>(
   if (!userId || isFirestoreQuotaCooldownActive()) return;
   const docRef = doc(db, "backpack", userId);
   try {
-    const { runTransaction } = await import("firebase/firestore");
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(docRef);
-      if (snap.exists()) {
-        const data = snap.data();
-        const userObj = getUserData(data);
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      const data = snap.data();
+      const userObj = getUserData(data);
 
-        if (field.includes(".")) {
-          const [parent, child] = field.split(".");
-          const parentObj = (userObj[parent] as Record<string, any>) || {};
-          const currentList: T[] = Array.isArray(parentObj[child])
-            ? (parentObj[child] as T[])
-            : [];
-          const updatedList = updater(currentList);
-          tx.update(docRef, { [`user.${parent}.${child}`]: updatedList });
-        } else {
-          const currentList: T[] = Array.isArray(userObj[field])
-            ? (userObj[field] as T[])
-            : [];
-          const updatedList = updater(currentList);
-          tx.update(docRef, { [`user.${field}`]: updatedList });
+      if (field.includes(".")) {
+        const [parent, child] = field.split(".");
+        const parentObj = (userObj[parent] as Record<string, any>) || {};
+        const currentList: T[] = Array.isArray(parentObj[child])
+          ? (parentObj[child] as T[])
+          : [];
+        const updatedList = updater(currentList);
+        if (JSON.stringify(updatedList) === JSON.stringify(currentList)) {
+          return;
         }
+        await updateDoc(docRef, { [`user.${parent}.${child}`]: updatedList });
       } else {
-        if (field.includes(".")) {
-          const [parent, child] = field.split(".");
-          const updatedList = updater([]);
-          tx.set(
-            docRef,
-            { user: { [parent]: { [child]: updatedList } } },
-            { merge: true },
-          );
-        } else {
-          const updatedList = updater([]);
-          tx.set(docRef, { user: { [field]: updatedList } }, { merge: true });
+        const currentList: T[] = Array.isArray(userObj[field])
+          ? (userObj[field] as T[])
+          : [];
+        const updatedList = updater(currentList);
+        if (JSON.stringify(updatedList) === JSON.stringify(currentList)) {
+          return;
         }
+        await updateDoc(docRef, { [`user.${field}`]: updatedList });
       }
-    });
+    } else {
+      const updatedList = updater([]);
+      if (updatedList.length === 0) return;
+      if (field.includes(".")) {
+        const [parent, child] = field.split(".");
+        await setDoc(
+          docRef,
+          { user: { [parent]: { [child]: updatedList } } },
+          { merge: true },
+        );
+      } else {
+        await setDoc(docRef, { user: { [field]: updatedList } }, { merge: true });
+      }
+    }
   } catch (err) {
     if (isFirestoreQuotaError(err)) {
       triggerFirestoreQuotaCooldown();
+      warnFirestoreQuotaOnce(`backpack/${userId}.${field}`);
+      return;
     }
     console.error(`Error updating ${field} in backpack/${userId}:`, err);
   }
@@ -119,7 +130,6 @@ export const updateBackpackPersonalInfo = async (
   if (!userId || isFirestoreQuotaCooldownActive()) return;
   const docRef = doc(db, "backpack", userId);
   try {
-    const { getDoc } = await import("firebase/firestore");
     const snap = await getDoc(docRef);
     if (snap.exists()) {
       const data = snap.data();
@@ -134,15 +144,18 @@ export const updateBackpackPersonalInfo = async (
           updatedPersonalInfo[k] = v;
         }
       });
-      const updatedUser = {
-        ...userObj,
-        personalInformation: updatedPersonalInfo,
-      };
-      await updateDoc(docRef, { user: updatedUser });
+      if (JSON.stringify(updatedPersonalInfo) === JSON.stringify(personalInfo)) {
+        return;
+      }
+      await updateDoc(docRef, {
+        "user.personalInformation": updatedPersonalInfo,
+      });
     }
   } catch (err) {
     if (isFirestoreQuotaError(err)) {
       triggerFirestoreQuotaCooldown();
+      warnFirestoreQuotaOnce(`backpack/${userId}.personalInformation`);
+      return;
     }
     console.error(
       `updateBackpackPersonalInfo for user ${userId} failed:`,

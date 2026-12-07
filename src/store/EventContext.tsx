@@ -6,7 +6,13 @@ import React, {
   useMemo,
 } from "react";
 import { collection, getDocs } from "firebase/firestore";
-import { db } from "../lib/firebase";
+import {
+  db,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaError,
+  triggerFirestoreQuotaCooldown,
+  warnFirestoreQuotaOnce,
+} from "../lib/firebase";
 import type {
   AppEvent,
   CourseReview,
@@ -28,6 +34,11 @@ import {
   sanitizeForFirestore,
   updateBackpackUserField,
 } from "./utils/backpackUtils";
+import {
+  requestServerWaitingRoom,
+  admitServerWaitingRoom,
+  rejectServerWaitingRoom,
+} from "../lib/webrtcSignaling";
 
 export type {
   AppEvent,
@@ -245,6 +256,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       mutator: (evt: AppEvent) => AppEvent,
     ): Promise<void> => {
       let targetUid = "";
+      let previousSnapshot: AppEvent | undefined;
       let updatedSnapshot: AppEvent | undefined;
 
       setAppEvents((prev) =>
@@ -256,10 +268,20 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
             evt.createdBy?.id ||
             currentUser?.id ||
             "";
+          previousSnapshot = evt;
           updatedSnapshot = mutator(evt);
           return updatedSnapshot;
         }),
       );
+
+      if (
+        previousSnapshot &&
+        updatedSnapshot &&
+        JSON.stringify(sanitizeForFirestore(previousSnapshot)) ===
+          JSON.stringify(sanitizeForFirestore(updatedSnapshot))
+      ) {
+        return;
+      }
 
       if (!targetUid) {
         const found = events.find((e) => e.id === eventId);
@@ -271,7 +293,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
           "";
       }
 
-      if (!targetUid) return;
+      if (!targetUid || isFirestoreQuotaCooldownActive()) return;
 
       try {
         await updateBackpackUserField<AppEvent>(
@@ -291,6 +313,11 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
           },
         );
       } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          triggerFirestoreQuotaCooldown();
+          warnFirestoreQuotaOnce(`events/${eventId}`);
+          return;
+        }
         console.error("Failed to sync event mutation to backend:", err);
       }
     },
@@ -504,25 +531,32 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       }
 
       // Sweep across backpack docs in case event lived under an alias org/owner doc
-      try {
-        const snap = await getDocs(collection(db, "backpack"));
-        for (const docSnap of snap.docs) {
-          if (targetUids.has(docSnap.id)) continue;
-          const userObj = getUserData(docSnap.data());
-          const courseObj = (userObj.course as Record<string, unknown>) || {};
-          if (
-            Array.isArray(courseObj.events) &&
-            courseObj.events.some((e: AppEvent) => e.id === id)
-          ) {
-            await updateBackpackUserField<AppEvent>(
-              docSnap.id,
-              "course.events",
-              (list) => list.filter((e) => e.id !== id),
-            );
+      if (!isFirestoreQuotaCooldownActive()) {
+        try {
+          const snap = await getDocs(collection(db, "backpack"));
+          for (const docSnap of snap.docs) {
+            if (targetUids.has(docSnap.id)) continue;
+            const userObj = getUserData(docSnap.data());
+            const courseObj = (userObj.course as Record<string, unknown>) || {};
+            if (
+              Array.isArray(courseObj.events) &&
+              courseObj.events.some((e: AppEvent) => e.id === id)
+            ) {
+              await updateBackpackUserField<AppEvent>(
+                docSnap.id,
+                "course.events",
+                (list) => list.filter((e) => e.id !== id),
+              );
+            }
+          }
+        } catch (err) {
+          if (isFirestoreQuotaError(err)) {
+            triggerFirestoreQuotaCooldown();
+            warnFirestoreQuotaOnce("deleteEvent.sweep");
+          } else {
+            console.warn("Sweep delete event notice:", err);
           }
         }
-      } catch (err) {
-        console.warn("Sweep delete event notice:", err);
       }
     },
     [events, currentUser?.id, setAppEvents],
@@ -608,6 +642,9 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       await mutateEventInBackend(eventId, (evt) => {
         if (evt.liveSessionActive && evt.liveSessionId) {
           resolvedSessionId = evt.liveSessionId;
+          if (!evt.liveEndedAt) {
+            return evt;
+          }
           return {
             ...evt,
             liveSessionActive: true,
@@ -669,6 +706,23 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
     ) => {
       const isSpeaker = isGuestSpeakerParticipant(participant);
       const forceRequest = Boolean(options?.forceRequest);
+      const targetEvent = events.find((e) => e.id === eventId);
+      const targetRoom = targetEvent?.roomName || `evt-${eventId}`;
+
+      // Immediately sync waiting request to real-time backend so hosts see it instantly without Firestore lag
+      requestServerWaitingRoom(
+        targetRoom,
+        {
+          userId: participant.id,
+          name: participant.name,
+          email: participant.email,
+          role: isSpeaker ? "guest_speaker" : participant.role,
+          isGuestSpeaker: isSpeaker,
+          forceRequest,
+        },
+        { eventId, courseId: targetEvent?.courseId },
+      ).catch(() => {});
+
       await mutateEventInBackend(eventId, (evt) => {
         const existingQueue = [...(evt.waitingRoom ?? [])];
         const idx = existingQueue.findIndex(
@@ -712,7 +766,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         };
       });
     },
-    [mutateEventInBackend],
+    [events, mutateEventInBackend],
   );
 
   const leaveWaitingRoom = useCallback(
@@ -731,6 +785,13 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
 
   const acceptWaitingRoomUser = useCallback(
     async (eventId: string, userId: string) => {
+      const targetEvent = events.find((e) => e.id === eventId);
+      const targetRoom = targetEvent?.roomName || `evt-${eventId}`;
+      admitServerWaitingRoom(targetRoom, userId, false, {
+        eventId,
+        courseId: targetEvent?.courseId,
+      }).catch(() => {});
+
       const now = new Date().toISOString();
       await mutateEventInBackend(eventId, (evt) => {
         const target = (evt.waitingRoom ?? []).find(
@@ -738,13 +799,26 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         );
         const sessionId = evt.liveSessionId || target?.sessionId;
         const targetIsSpeaker = isGuestSpeakerParticipant(target);
-        const updatedQueue: EventWaitingParticipant[] = (
-          evt.waitingRoom ?? []
-        ).map((w) =>
-          w.userId === userId
-            ? { ...w, status: "admitted", admittedAt: now, sessionId }
-            : w,
-        );
+        const existingQueue = evt.waitingRoom ?? [];
+        const hasExisting = existingQueue.some((w) => w.userId === userId);
+        const updatedQueue: EventWaitingParticipant[] = hasExisting
+          ? existingQueue.map((w) =>
+              w.userId === userId
+                ? { ...w, status: "admitted", admittedAt: now, sessionId }
+                : w,
+            )
+          : [
+              ...existingQueue,
+              {
+                userId,
+                name: "Participant",
+                role: "guest",
+                sessionId,
+                requestedAt: now,
+                admittedAt: now,
+                status: "admitted",
+              },
+            ];
 
         const attendees = [...(evt.attendees ?? [])];
         if (target) {
@@ -774,11 +848,18 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         };
       });
     },
-    [mutateEventInBackend],
+    [events, mutateEventInBackend],
   );
 
   const acceptAllWaitingRoom = useCallback(
     async (eventId: string) => {
+      const targetEvent = events.find((e) => e.id === eventId);
+      const targetRoom = targetEvent?.roomName || `evt-${eventId}`;
+      admitServerWaitingRoom(targetRoom, undefined, true, {
+        eventId,
+        courseId: targetEvent?.courseId,
+      }).catch(() => {});
+
       const now = new Date().toISOString();
       await mutateEventInBackend(eventId, (evt) => {
         const sessionId = evt.liveSessionId;
@@ -829,11 +910,18 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         };
       });
     },
-    [mutateEventInBackend],
+    [events, mutateEventInBackend],
   );
 
   const rejectWaitingRoomUser = useCallback(
     async (eventId: string, userId: string) => {
+      const targetEvent = events.find((e) => e.id === eventId);
+      const targetRoom = targetEvent?.roomName || `evt-${eventId}`;
+      rejectServerWaitingRoom(targetRoom, userId, {
+        eventId,
+        courseId: targetEvent?.courseId,
+      }).catch(() => {});
+
       await mutateEventInBackend(eventId, (evt) => ({
         ...evt,
         waitingRoom: (evt.waitingRoom ?? []).map((w) =>
@@ -843,7 +931,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         updatedAt: new Date().toISOString(),
       }));
     },
-    [mutateEventInBackend],
+    [events, mutateEventInBackend],
   );
 
   const getWaitingRoomStatus = useCallback(

@@ -454,6 +454,15 @@ const CourseUpload = () => {
     );
   });
 
+  const matchedStudentInSearch = orgMembers.find((m) => {
+    const q = instructorEmailSearch.trim().toLowerCase();
+    if (q.length < 2) return false;
+    return (
+      m.role === "student" &&
+      (m.email?.toLowerCase().includes(q) || m.name?.toLowerCase().includes(q))
+    );
+  });
+
   // If an instructor is logged in but has NO affiliated organization with permission, block individual upload
   if (currentUser.role === "instructor" && approvedOrgs.length === 0) {
     return (
@@ -1967,7 +1976,9 @@ const CourseUpload = () => {
                       <div className="pt-2">
                         {matchingPlatformInstructors.length === 0 ? (
                           <p className="text-xs text-slate-500 dark:text-slate-400 italic">
-                            No matching approved instructor found for "{instructorEmailSearch}". You can enter details manually below.
+                            {matchedStudentInSearch
+                              ? `"${matchedStudentInSearch.email || matchedStudentInSearch.name}" is registered as a Student account and cannot be assigned as a course instructor.`
+                              : `No matching approved instructor found for "${instructorEmailSearch}". You can enter details manually below.`}
                           </p>
                         ) : (
                           <div className="space-y-1.5 max-h-36 overflow-y-auto">

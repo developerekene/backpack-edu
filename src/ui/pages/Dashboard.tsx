@@ -1213,11 +1213,20 @@ const Dashboard = () => {
       (currentUser.id && m.id === currentUser.id),
   );
   let assignedCourseIds: string[] = [];
-  myOrgMemberRecords.forEach((record) => {
-    if (record.courseIds) {
-      assignedCourseIds = [...assignedCourseIds, ...record.courseIds];
-    }
-  });
+  if (currentUser.role === "instructor") {
+    myOrgMemberRecords.forEach((record) => {
+      if (
+        record.role === "instructor" &&
+        record.status !== "graduated" &&
+        record.status !== "completed" &&
+        record.status !== "ended" &&
+        record.status !== "removed" &&
+        record.courseIds
+      ) {
+        assignedCourseIds = [...assignedCourseIds, ...record.courseIds];
+      }
+    });
+  }
 
   const myCourses =
     currentUser.role === "organization" || currentUser.role === "org_admin"
@@ -1227,7 +1236,8 @@ const Dashboard = () => {
             c.orgId === `org_${currentUser.id}` ||
             (myOrg && (c.orgId === myOrg.id || c.orgId === myOrg.ownerId)),
         )
-      : courses.filter(
+      : currentUser.role === "instructor"
+      ? courses.filter(
           (c) =>
             assignedCourseIds.includes(c.id) ||
             c.instructorId === currentUser.id ||
@@ -1237,7 +1247,8 @@ const Dashboard = () => {
               currentUser.name &&
               c.instructorName.toLowerCase().trim() ===
                 currentUser.name.toLowerCase().trim()),
-        );
+        )
+      : [];
 
   const isPaidOrg = myOrg?.plan === "paid" || currentUser.plan === "paid";
   const orgCourseLimitReached =
@@ -1928,7 +1939,7 @@ const Dashboard = () => {
             sessionId,
             sessionName,
           ) => {
-            if (!currentUser) return;
+            if (!currentUser || currentUser.role !== "student") return;
             const course = courses.find((c) => c.id === reapplyReq.courseId)!;
             await addEnrollmentRequest({
               id: generateId("req"),

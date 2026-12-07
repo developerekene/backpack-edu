@@ -211,6 +211,18 @@ export const OrgUserOnboarding: React.FC<OrgUserOnboardingProps> = ({ courseId }
       return;
     }
 
+    if (activeTab === 'instructors' && matchedUser && matchedUser.role === 'student') {
+      setInviteError("Student accounts cannot be invited as instructors. Only registered instructor accounts can be appointed to teach.");
+      setIsSubmitting(false);
+      return;
+    }
+
+    if (activeTab === 'students' && matchedUser && matchedUser.role === 'instructor') {
+      setInviteError("Instructor accounts cannot be enrolled as students. Only registered student accounts can apply or enroll in courses.");
+      setIsSubmitting(false);
+      return;
+    }
+
     const resolvedUserId = selectedAppUserId || matchedUser?.id || undefined;
 
     const newMember: OrgMember = {
@@ -266,6 +278,9 @@ export const OrgUserOnboarding: React.FC<OrgUserOnboardingProps> = ({ courseId }
       setTimeout(() => setSuccessMsg(""), 4000);
     } catch (err) {
       console.error("Error inviting member:", err);
+      setInviteError(
+        err instanceof Error ? err.message : "Failed to send course invitation."
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -286,6 +301,7 @@ export const OrgUserOnboarding: React.FC<OrgUserOnboardingProps> = ({ courseId }
 
       const lines = text.split('\n').map(line => line.trim()).filter(line => line.length > 0);
       let count = 0;
+      let skippedIncompatible = 0;
       const targetCourseId = selectedCourseId || courseId || "";
 
       for (const line of lines) {
@@ -295,6 +311,22 @@ export const OrgUserOnboarding: React.FC<OrgUserOnboardingProps> = ({ courseId }
         if (parts.length >= 2) {
           const name = parts[0].trim();
           const email = parts[1].trim().toLowerCase();
+
+          const matchedUser = registeredUsers.find(u => u.email?.toLowerCase() === email);
+          if (matchedUser) {
+            if (activeTab === 'instructors' && matchedUser.role === 'student') {
+              skippedIncompatible++;
+              continue;
+            }
+            if (activeTab === 'students' && matchedUser.role === 'instructor') {
+              skippedIncompatible++;
+              continue;
+            }
+            if (matchedUser.role === 'organization' || matchedUser.role === 'super_admin') {
+              skippedIncompatible++;
+              continue;
+            }
+          }
 
           const newMember: OrgMember = {
             id: generateId('member'),
@@ -309,13 +341,21 @@ export const OrgUserOnboarding: React.FC<OrgUserOnboardingProps> = ({ courseId }
             requiresPayment: activeTab === 'students' ? requiresPayment : false,
             requiresDocuments: activeTab === 'students' ? requiresDocuments : false,
           };
-          await addOrgMember(newMember);
-          count++;
+          try {
+            await addOrgMember(newMember);
+            count++;
+          } catch {
+            skippedIncompatible++;
+          }
         }
       }
       setIsSubmitting(false);
-      setSuccessMsg(`Successfully imported and invited ${count} users!`);
-      setTimeout(() => setSuccessMsg(""), 4000);
+      setSuccessMsg(
+        skippedIncompatible > 0
+          ? `Imported ${count} user(s); skipped ${skippedIncompatible} incompatible account(s).`
+          : `Successfully imported and invited ${count} users!`
+      );
+      setTimeout(() => setSuccessMsg(""), 5000);
     };
     reader.onerror = () => {
       console.error("Error reading file");
@@ -517,14 +557,16 @@ export const OrgUserOnboarding: React.FC<OrgUserOnboardingProps> = ({ courseId }
                       <p className="font-bold text-slate-900 dark:text-white text-sm">{searchResult.user.name}</p>
                       <p className="text-slate-600 dark:text-slate-400 font-mono text-[11px]">{searchResult.user.email}</p>
                       {searchResult.user.role !== (activeTab === 'instructors' ? 'instructor' : 'student') && (
-                        <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-1 font-medium">
-                          ℹ️ Registered as a {searchResult.user.role}. You can appoint them as {activeTab === 'instructors' ? 'Staff Instructor' : 'Student'} in your organization.
+                        <p className="text-[11px] text-rose-700 dark:text-rose-400 mt-1 font-medium">
+                          {activeTab === 'instructors'
+                            ? "⚠️ Student accounts cannot be invited as instructors. Only registered instructor accounts can be appointed to teach."
+                            : "⚠️ Instructor accounts cannot be enrolled as students. Only registered student accounts can apply or enroll."}
                         </p>
                       )}
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      {searchResult.user.role !== (activeTab === 'instructors' ? 'instructor' : 'student') && (
+                      {searchResult.user.role !== (activeTab === 'instructors' ? 'instructor' : 'student') ? (
                         <button
                           type="button"
                           onClick={() => {
@@ -537,19 +579,19 @@ export const OrgUserOnboarding: React.FC<OrgUserOnboardingProps> = ({ courseId }
                         >
                           Switch to {searchResult.user.role === 'instructor' ? 'Staff' : 'Students'} Tab
                         </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setName(searchResult.user!.name || "");
+                            setEmail(searchResult.user!.email || "");
+                            setSelectedAppUserId(searchResult.user!.id);
+                          }}
+                          className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold transition flex items-center shadow-sm cursor-pointer"
+                        >
+                          Select & Auto-fill Form <ArrowRight className="w-3.5 h-3.5 ml-1.5" />
+                        </button>
                       )}
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setName(searchResult.user!.name || "");
-                          setEmail(searchResult.user!.email || "");
-                          setSelectedAppUserId(searchResult.user!.id);
-                        }}
-                        className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold transition flex items-center shadow-sm cursor-pointer"
-                      >
-                        Select & Auto-fill Form <ArrowRight className="w-3.5 h-3.5 ml-1.5" />
-                      </button>
                     </div>
                   </div>
                 </div>

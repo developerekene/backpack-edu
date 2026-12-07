@@ -170,7 +170,6 @@ const CourseDetails = () => {
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showReportModal, setShowReportModal] = useState(false);
   const [showReviewsModal, setShowReviewsModal] = useState(false);
-  const [showWriteReviewModal, setShowWriteReviewModal] = useState(false);
   const [showRoleSwitchModal, setShowRoleSwitchModal] = useState(false);
   const [roleSwitchConfig, setRoleSwitchConfig] = useState<{
     mode: "switch" | "restriction";
@@ -292,6 +291,10 @@ const CourseDetails = () => {
     (myOrgMemberRecords.some(
       (m) =>
         m.role === "instructor" &&
+        m.status !== "removed" &&
+        m.status !== "ended" &&
+        m.status !== "completed" &&
+        m.status !== "graduated" &&
         (m.courseIds?.includes(courseId as string) ||
           m.orgId === course?.orgId ||
           `org_${m.orgId}` === course?.orgId ||
@@ -574,7 +577,7 @@ const CourseDetails = () => {
       }
 
       const cleanRoom = normalizeLiveRoomName(roomName, courseId);
-      markWebRtcRoomActive(cleanRoom, { courseId }).catch(() => {});
+      markWebRtcRoomActive(cleanRoom, { courseId, isHost: true, role: "host" }).catch(() => {});
 
       // Synchronously lock the active call room name and open in-app call viewport on first click!
       setActiveCallRoomName(roomName);
@@ -1527,40 +1530,30 @@ const CourseDetails = () => {
             )}
 
             {hasAccess && (
-              <button
-                type="button"
-                onClick={() => setShowReviewsModal(true)}
-                className="flex items-center px-3 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-xl transition text-xs font-bold shadow-2xs cursor-pointer font-heading"
-                title="View course reviews"
-              >
-                <Star className="w-3.5 h-3.5 mr-1.5 text-amber-400 fill-amber-400" />
-                Reviews ({(course.reviews || []).length})
-              </button>
-            )}
-
-            {currentUser && isStudent && hasAccess && (
               <>
                 <button
                   type="button"
                   onClick={() => {
                     setReviewFeedback(null);
-                    setShowWriteReviewModal(true);
+                    setShowReviewsModal(true);
                   }}
                   className="flex items-center px-3 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-xl transition text-xs font-bold shadow-2xs cursor-pointer font-heading"
-                  title="Write a review for this course"
+                  title="Course reviews and feedback"
                 >
                   <Star className="w-3.5 h-3.5 mr-1.5 text-amber-400" />
                   Review
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setShowReportModal(true)}
-                  className="flex items-center px-3 py-2 bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 border border-slate-200 dark:border-slate-700 rounded-xl transition text-xs font-bold shadow-2xs cursor-pointer font-heading"
-                  title="Report fraud, abuse, or misuse"
-                >
-                  <Flag className="w-3.5 h-3.5 mr-1.5" />
-                  Report
-                </button>
+                {currentUser && isStudent && (
+                  <button
+                    type="button"
+                    onClick={() => setShowReportModal(true)}
+                    className="flex items-center px-3 py-2 bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 border border-slate-200 dark:border-slate-700 rounded-xl transition text-xs font-bold shadow-2xs cursor-pointer font-heading"
+                    title="Report fraud, abuse, or misuse"
+                  >
+                    <Flag className="w-3.5 h-3.5 mr-1.5" />
+                    Report
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -2479,24 +2472,61 @@ const CourseDetails = () => {
       {showReviewsModal && course && (
         <div
           onClick={(e) => {
-            if (e.target === e.currentTarget) setShowReviewsModal(false);
+            if (e.target === e.currentTarget && !submittingReview) setShowReviewsModal(false);
           }}
           className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in"
         >
-          <div className="bg-white dark:bg-[#0f2231] rounded-2xl max-w-lg w-full border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
-            <div className="p-4 sm:p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Star className="w-4 h-4 text-amber-400 fill-amber-400" />
-                  Course Reviews ({(course.reviews || []).length})
-                  {course.rating ? (
-                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      · {course.rating} / 5
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full border border-slate-200 dark:border-slate-700/80 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+            {/* Modal Header */}
+            <div className="flex justify-between items-start gap-4 p-5 sm:p-6 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md border border-[#0078d4]/25 bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] text-[10px] font-bold uppercase tracking-wider">
+                    <Star className="w-3 h-3 fill-current" />
+                    Course
+                  </span>
+                  {courseOrg?.name && (
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                      {courseOrg.name}
                     </span>
-                  ) : null}
-                </h4>
+                  )}
+                </div>
+                <h3 className="mt-2 text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-snug truncate">
+                  {course.title}
+                </h3>
+                {(course.subtitle || course.instructorName) && (
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {course.subtitle || `Instructor: ${course.instructorName}`}
+                  </p>
+                )}
+              </div>
 
-                <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowReviewsModal(false)}
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition shrink-0 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Body with Event-Identical Review Card */}
+            <div className="p-4 sm:p-6 overflow-y-auto flex-1 bg-slate-50/40 dark:bg-slate-950/30">
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-800/60 p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Star className="w-4 h-4 text-amber-400 fill-amber-400" />
+                      Course Reviews ({(course.reviews || []).length})
+                      {course.rating ? (
+                        <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                          · {course.rating} / 5
+                        </span>
+                      ) : null}
+                    </h4>
+                  </div>
+
                   {currentUser && (
                     <button
                       type="button"
@@ -2510,191 +2540,157 @@ const CourseDetails = () => {
                       <span>Report Course / Abuse</span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => setShowReviewsModal(false)}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
                 </div>
-              </div>
 
-              {(course.reviews || []).length > 0 ? (
-                <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
-                  {(course.reviews || []).map((rev) => (
-                    <div
-                      key={rev.id}
-                      className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/70 space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                            {rev.userName}
-                          </span>
-                          {rev.verified && (
-                            <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full">
-                              Enrolled
+                {(course.reviews || []).length > 0 ? (
+                  <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
+                    {(course.reviews || []).map((rev) => (
+                      <div
+                        key={rev.id}
+                        className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/70 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              {rev.userName}
                             </span>
-                          )}
+                            {rev.verified && (
+                              <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full">
+                                Enrolled
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex text-amber-400 shrink-0">
+                            {[...Array(5)].map((_, i) => (
+                              <Star
+                                key={i}
+                                className={`w-3 h-3 ${
+                                  i < Math.floor(rev.rating)
+                                    ? "fill-amber-400 text-amber-400"
+                                    : "text-slate-300 dark:text-slate-600"
+                                }`}
+                              />
+                            ))}
+                          </div>
                         </div>
-                        <div className="flex text-amber-400 shrink-0">
-                          {[...Array(5)].map((_, i) => (
-                            <Star
-                              key={i}
-                              className={`w-3 h-3 ${
-                                i < Math.floor(rev.rating)
-                                  ? "fill-amber-400 text-amber-400"
-                                  : "text-slate-300 dark:text-slate-600"
-                              }`}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                      {rev.title && (
-                        <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                          {rev.title}
+                        {rev.title && (
+                          <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                            {rev.title}
+                          </p>
+                        )}
+                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {rev.comment}
                         </p>
-                      )}
-                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                        {rev.comment}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  No course reviews submitted yet. Enrolled learners can leave feedback here.
-                </p>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    No course reviews submitted yet. Students who enroll in this course can leave feedback here.
+                  </p>
+                )}
 
-      {showWriteReviewModal && course && (
-        <div
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !submittingReview)
-              setShowWriteReviewModal(false);
-          }}
-          className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in"
-        >
-          <div className="bg-white dark:bg-[#0f2231] rounded-2xl max-w-md w-full border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (reviewComment.trim().length < 5) {
-                  setReviewFeedback({
-                    type: "err",
-                    text: "Please enter at least 5 characters for your review.",
-                  });
-                  return;
-                }
-                setSubmittingReview(true);
-                setReviewFeedback(null);
-                try {
-                  await addCourseReview(course.id, {
-                    rating: reviewRating,
-                    title: reviewTitle.trim(),
-                    comment: reviewComment.trim(),
-                    verified: true,
-                  });
-                  setReviewTitle("");
-                  setReviewComment("");
-                  setReviewFeedback({
-                    type: "ok",
-                    text: "Your course review has been saved.",
-                  });
-                } catch (err) {
-                  setReviewFeedback({
-                    type: "err",
-                    text:
-                      err instanceof Error
-                        ? err.message
-                        : "Failed to submit review.",
-                  });
-                } finally {
-                  setSubmittingReview(false);
-                }
-              }}
-              className="p-5 space-y-3"
-            >
-              <div className="flex items-center justify-between">
-                <p className="text-sm font-bold text-slate-900 dark:text-white">
-                  Rate &amp; Review This Course
-                </p>
-                <button
-                  type="button"
-                  disabled={submittingReview}
-                  onClick={() => setShowWriteReviewModal(false)}
-                  className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              {reviewFeedback && (
-                <div
-                  className={`p-2.5 rounded-xl text-xs font-medium border ${
-                    reviewFeedback.type === "ok"
-                      ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300"
-                      : "bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300"
-                  }`}
-                >
-                  {reviewFeedback.text}
-                </div>
-              )}
-              <div className="flex items-center gap-1">
-                {[1, 2, 3, 4, 5].map((star) => (
-                  <button
-                    key={star}
-                    type="button"
-                    onClick={() => setReviewRating(star)}
-                    className="p-0.5 cursor-pointer"
-                    aria-label={`Rate ${star} stars`}
+                {currentUser && isStudentAccount && isStudent && hasAccess && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (reviewComment.trim().length < 5) {
+                        setReviewFeedback({
+                          type: "err",
+                          text: "Please enter at least 5 characters for your review.",
+                        });
+                        return;
+                      }
+                      setSubmittingReview(true);
+                      setReviewFeedback(null);
+                      try {
+                        await addCourseReview(course.id, {
+                          rating: reviewRating,
+                          title: reviewTitle.trim(),
+                          comment: reviewComment.trim(),
+                          verified: true,
+                        });
+                        setReviewTitle("");
+                        setReviewComment("");
+                        setReviewFeedback({
+                          type: "ok",
+                          text: "Your course review has been saved.",
+                        });
+                      } catch (err) {
+                        setReviewFeedback({
+                          type: "err",
+                          text:
+                            err instanceof Error
+                              ? err.message
+                              : "Failed to submit review.",
+                        });
+                      } finally {
+                        setSubmittingReview(false);
+                      }
+                    }}
+                    className="pt-3 border-t border-slate-200 dark:border-slate-700/70 space-y-2.5"
                   >
-                    <Star
-                      className={`w-4 h-4 ${
-                        star <= reviewRating
-                          ? "fill-amber-400 text-amber-400"
-                          : "text-slate-300 dark:text-slate-600"
-                      }`}
+                    <p className="text-xs font-bold text-slate-900 dark:text-white">
+                      Rate &amp; Review This Course
+                    </p>
+                    {reviewFeedback && (
+                      <div
+                        className={`p-2.5 rounded-xl text-xs font-medium border ${
+                          reviewFeedback.type === "ok"
+                            ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300"
+                            : "bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300"
+                        }`}
+                      >
+                        {reviewFeedback.text}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-1">
+                      {[1, 2, 3, 4, 5].map((star) => (
+                        <button
+                          key={star}
+                          type="button"
+                          onClick={() => setReviewRating(star)}
+                          className="p-0.5 cursor-pointer"
+                          aria-label={`Rate ${star} stars`}
+                        >
+                          <Star
+                            className={`w-4 h-4 ${
+                              star <= reviewRating
+                                ? "fill-amber-400 text-amber-400"
+                                : "text-slate-300 dark:text-slate-600"
+                            }`}
+                          />
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="text"
+                      value={reviewTitle}
+                      onChange={(e) => setReviewTitle(e.target.value)}
+                      placeholder="Summary title (optional)"
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0078d4]"
                     />
-                  </button>
-                ))}
+                    <textarea
+                      rows={2}
+                      required
+                      value={reviewComment}
+                      onChange={(e) => setReviewComment(e.target.value)}
+                      placeholder="Share how this course went..."
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0078d4]"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={submittingReview}
+                        className="px-4 py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
+                      >
+                        {submittingReview ? "Submitting..." : "Post Review"}
+                      </button>
+                    </div>
+                  </form>
+                )}
               </div>
-              <input
-                type="text"
-                value={reviewTitle}
-                onChange={(e) => setReviewTitle(e.target.value)}
-                placeholder="Summary title (optional)"
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0078d4]"
-              />
-              <textarea
-                rows={3}
-                required
-                value={reviewComment}
-                onChange={(e) => setReviewComment(e.target.value)}
-                placeholder="Share how this course went..."
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0078d4]"
-              />
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowWriteReviewModal(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  Close
-                </button>
-                <button
-                  type="submit"
-                  disabled={submittingReview}
-                  className="px-4 py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
-                >
-                  {submittingReview ? "Submitting..." : "Post Review"}
-                </button>
-              </div>
-            </form>
+            </div>
           </div>
         </div>
       )}

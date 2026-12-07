@@ -451,6 +451,7 @@ export interface Course {
   applicationProcess?: string;
   instructorRequirements?: string;
   admissionStatus?: "open" | "closed"; // 'open' = accepting applications, 'closed' = admissions closed
+  status?: "active" | "completed" | "ended" | "archived";
   activeSessionId?: string;
   activeSessionName?: string;
   admissionSessions?: AdmissionSession[];
@@ -822,7 +823,7 @@ export interface OrgMember {
   courseIds?: string[];
   assignedCourses?: string[];
   joinedAt: string;
-  status: "active" | "invited" | "pending" | "graduated";
+  status: "active" | "invited" | "pending" | "graduated" | "completed" | "ended" | "removed";
   requiresPayment?: boolean;
   requiresDocuments?: boolean;
   requiredDocNames?: string[];

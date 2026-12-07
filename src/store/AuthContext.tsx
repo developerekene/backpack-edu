@@ -1,6 +1,13 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { auth, db } from "../lib/firebase";
+import {
+  auth,
+  db,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaError,
+  triggerFirestoreQuotaCooldown,
+  warnFirestoreQuotaOnce,
+} from "../lib/firebase";
 import {
   onAuthStateChanged,
   User as FirebaseUser,
@@ -83,30 +90,34 @@ export function getRoleSwitchEligibility(
   if (user.role === "student") {
     const graduatedCourseIds = new Set(
       orgMembers
-        .filter((m) => m.role === "student" && m.status === "graduated" && matchesMemberUser(m))
+        .filter(
+          (m) =>
+            m.role === "student" &&
+            (m.status === "graduated" || m.status === "completed") &&
+            matchesMemberUser(m),
+        )
         .flatMap((m) => m.courseIds || []),
     );
 
     const hasActiveLearningEnrollment = enrollmentRequests.some((r) => {
-      if (r.status !== "approved" || !existingCourseIds.has(r.courseId)) return false;
+      if (
+        (r.status !== "approved" && r.status !== "pending") ||
+        !existingCourseIds.has(r.courseId)
+      ) {
+        return false;
+      }
       if (graduatedCourseIds.has(r.courseId)) return false;
       const matchesUser =
         r.userId === user.id ||
         (Boolean(emailLower) && r.userEmail?.toLowerCase().trim() === emailLower);
-      if (!matchesUser) return false;
-      const course = courses.find((c) => c.id === r.courseId);
-      const isFreeOrSettled =
-        (course?.price ?? 0) === 0 ||
-        r.paymentStatus === "paid" ||
-        Boolean(r.feeWaived) ||
-        Boolean(r.isSponsored);
-      return isFreeOrSettled;
+      return Boolean(matchesUser);
     });
 
     const hasActiveStudentMembership = orgMembers.some(
       (m) =>
         m.role === "student" &&
-        m.status === "active" &&
+        m.status !== "graduated" &&
+        m.status !== "completed" &&
         matchesMemberUser(m) &&
         (m.courseIds || []).some((cid) => existingCourseIds.has(cid)),
     );
@@ -115,7 +126,7 @@ export function getRoleSwitchEligibility(
       return {
         eligible: false,
         reason:
-          "Students with active courses they are learning cannot switch to an Instructor account.",
+          "Student accounts with active courses they are learning cannot switch to an Instructor account until completed or graduated.",
       };
     }
 
@@ -125,18 +136,23 @@ export function getRoleSwitchEligibility(
   if (user.role === "instructor") {
     const hasActiveAssignedCourse = courses.some(
       (c) =>
-        c.instructorId === user.id ||
-        (Array.isArray(c.instructors) && c.instructors.includes(user.id)) ||
-        c.createdBy === user.id ||
-        (Boolean(nameLower) &&
-          Boolean(c.instructorName) &&
-          c.instructorName!.toLowerCase().trim() === nameLower),
+        (c.instructorId === user.id ||
+          (Array.isArray(c.instructors) && c.instructors.includes(user.id)) ||
+          c.createdBy === user.id ||
+          (Boolean(nameLower) &&
+            Boolean(c.instructorName) &&
+            c.instructorName!.toLowerCase().trim() === nameLower)) &&
+        c.status !== "completed" &&
+        c.status !== "ended" &&
+        c.status !== "archived",
     );
 
     const hasActiveInstructorMembership = orgMembers.some(
       (m) =>
         m.role === "instructor" &&
-        (m.status === "active" || !m.status) &&
+        m.status !== "completed" &&
+        m.status !== "ended" &&
+        m.status !== "removed" &&
         matchesMemberUser(m) &&
         (m.courseIds || []).some((cid) => existingCourseIds.has(cid)),
     );
@@ -145,7 +161,7 @@ export function getRoleSwitchEligibility(
       return {
         eligible: false,
         reason:
-          "Instructors with active courses they are teaching cannot switch to a Student account.",
+          "Instructor accounts with active courses they are teaching cannot switch to a Student account until ended, completed, or removed.",
       };
     }
 
@@ -436,6 +452,18 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
   const updateCurrentUser = async (updates: Partial<User>) => {
     if (!currentUser) return;
+
+    // Optimistic update first so UI stays responsive even if Firestore daily quota is reached
+    setCurrentUser((prev) => {
+      if (!prev) return null;
+      const next = { ...prev, ...updates };
+      if (updates.paystackSubaccount === null) {
+        delete next.paystackSubaccount;
+      }
+      return next;
+    });
+
+    if (isFirestoreQuotaCooldownActive()) return;
     const docRef = doc(db, "backpack", currentUser.id);
 
     try {
@@ -525,24 +553,20 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
           ),
         );
 
-        const updatedUser = {
-          ...userObj,
-          personalInformation: sanitizedPersonalInfo,
-        };
-
-        await updateDoc(docRef, { user: updatedUser });
-      }
-
-      // Optimistic update
-      setCurrentUser((prev) => {
-        if (!prev) return null;
-        const next = { ...prev, ...updates };
-        if (updates.paystackSubaccount === null) {
-          delete next.paystackSubaccount;
+        if (
+          JSON.stringify(sanitizedPersonalInfo) !== JSON.stringify(personalInfo)
+        ) {
+          await updateDoc(docRef, {
+            "user.personalInformation": sanitizedPersonalInfo,
+          });
         }
-        return next;
-      });
+      }
     } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        triggerFirestoreQuotaCooldown();
+        warnFirestoreQuotaOnce(`backpack/${currentUser.id}.updateCurrentUser`);
+        return;
+      }
       console.error("Error updating user", err);
     }
   };
@@ -628,7 +652,12 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
               setLoading(false);
             },
             (error: any) => {
-              console.warn("User data listener notice:", error?.message || error);
+              if (isFirestoreQuotaError(error)) {
+                triggerFirestoreQuotaCooldown();
+                warnFirestoreQuotaOnce(`backpack/${user.uid}.onSnapshot`);
+              } else {
+                console.warn("User data listener notice:", error?.message || error);
+              }
               setLoading(false);
             },
           );

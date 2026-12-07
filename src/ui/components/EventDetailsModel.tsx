@@ -189,7 +189,7 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data) return;
-        setServerRoomActive(data.status === "active");
+        setServerRoomActive(data.status === "active" && data.hostPresent !== false);
       })
       .catch(() => {});
 
@@ -208,9 +208,9 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
         try {
           const msg = JSON.parse(msgEvt.data);
           if (msg.type === "init") {
-            setServerRoomActive(msg.roomStatus === "active");
+            setServerRoomActive(msg.roomStatus === "active" && msg.hostPresent !== false);
           } else if (msg.type === "room-status") {
-            setServerRoomActive(msg.status === "active");
+            setServerRoomActive(msg.status === "active" && msg.hostPresent !== false);
           } else if (msg.type === "room-ended") {
             setServerRoomActive(false);
           }
@@ -226,7 +226,9 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     };
   }, [roomSlug, event.id, event.courseId]);
 
-  const isLiveSessionActive = Boolean(event.liveSessionActive) || serverRoomActive;
+  const isLiveSessionActive = isOrganizer || isSuperAdmin
+    ? Boolean(event.liveSessionActive) || serverRoomActive
+    : serverRoomActive;
 
   const eventAttendanceSessions = React.useMemo(() => {
     return attendanceRecords
@@ -335,6 +337,8 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
       await markWebRtcRoomActive(roomSlug, {
         eventId: event.id,
         courseId: event.courseId,
+        isHost: true,
+        role: "host",
       }).catch(() => {});
     }
     onClose();

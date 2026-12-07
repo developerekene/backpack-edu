@@ -200,7 +200,7 @@ export const CourseSchedule = ({
                                                                             /* ignore */
                                                                         }
                                                                     }
-                                                                    markWebRtcRoomActive(room, { courseId }).catch(() => {});
+                                                                    markWebRtcRoomActive(room, { courseId, isHost: true, role: 'host' }).catch(() => {});
                                                                     if (onStartLiveCall) {
                                                                         onStartLiveCall(room);
                                                                     } else {

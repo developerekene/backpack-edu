@@ -4,8 +4,12 @@ import crypto from "crypto";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { execFile } from "child_process";
+import { promisify } from "util";
 import { createServer as createViteServer } from "vite";
 import { AccessToken, RoomServiceClient, TrackType } from "livekit-server-sdk";
+
+const execFileAsync = promisify(execFile);
 
 const app = express();
 const PORT = 3000;
@@ -17,6 +21,7 @@ app.use(cors({
 }));
 app.use(
   express.json({
+    limit: "6mb",
     verify: (req, _res, buf) => {
       (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
     },
@@ -2479,11 +2484,18 @@ const isAuthorizedHostCaller = (
   role: string,
   isGuestSpeaker: boolean,
   explicitHostFlag?: boolean,
+  isEventRoom?: boolean,
 ): boolean => {
   if (isGuestSpeaker) return false;
   const lower = (role || "").trim().toLowerCase();
+  if (lower === "student" || lower === "guest" || lower === "attendee") return false;
+  if (isEventRoom) {
+    if (lower === "instructor" || lower === "teacher") {
+      return Boolean(explicitHostFlag);
+    }
+  }
   if (HOST_CALLER_ROLES.has(lower)) return true;
-  return Boolean(explicitHostFlag) && lower !== "student" && lower !== "guest" && lower !== "attendee";
+  return Boolean(explicitHostFlag);
 };
 
 app.post("/api/livekit/token", async (req, res) => {
@@ -2497,14 +2509,20 @@ app.post("/api/livekit/token", async (req, res) => {
     const explicitHost = req.body.isHost === true || req.body.isHost === "1";
     const courseId = req.body.courseId ? String(req.body.courseId).trim() : undefined;
     const eventId = req.body.eventId ? String(req.body.eventId).trim() : undefined;
-    const isHostCaller = isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost);
     const cleanRoom = sanitizeWebRtcRoom(requestedRoom) || "backpack-live-class";
     const canonicalEntityRoom = resolveCanonicalEntityRoom(cleanRoom, { courseId, eventId });
     const existingMeta = roomMetaMap.get(canonicalEntityRoom);
+    const isEventRoom = Boolean(eventId || canonicalEntityRoom.startsWith("evt-") || existingMeta?.isEventRoom);
+    const isHostCaller = isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost, isEventRoom);
 
+    const userIdParam = req.body.userId ? String(req.body.userId).trim() : undefined;
     if (isHostCaller) {
       await activateSingleEntityRoom(canonicalEntityRoom, { courseId, eventId });
-    } else if (!existingMeta || existingMeta.status !== "active") {
+    } else {
+      const hostPresent = hasActiveHostInRoom(canonicalEntityRoom, isEventRoom);
+      const isAdmittedInWaitingRoom =
+        isParticipantAdmittedOnServer(canonicalEntityRoom, userIdParam) ||
+        isParticipantAdmittedOnServer(canonicalEntityRoom, identity);
       if (existingMeta?.status === "ended") {
         return res.status(403).json({
           token: null,
@@ -2515,14 +2533,16 @@ app.post("/api/livekit/token", async (req, res) => {
           error: "This live session has been ended by the host.",
         });
       }
-      return res.status(403).json({
-        token: null,
-        wsUrl: null,
-        livekitUrl: null,
-        roomName: canonicalEntityRoom,
-        status: "INACTIVE_STUDENT_REJECTED",
-        error: "Session has not been started or restarted by the host yet.",
-      });
+      if (!isAdmittedInWaitingRoom && (!existingMeta || existingMeta.status !== "active" || (isEventRoom && !hostPresent))) {
+        return res.status(403).json({
+          token: null,
+          wsUrl: null,
+          livekitUrl: null,
+          roomName: canonicalEntityRoom,
+          status: "INACTIVE_STUDENT_REJECTED",
+          error: isEventRoom ? "Waiting for host to enter the event room." : "Session has not been started or restarted by the host yet.",
+        });
+      }
     }
 
     const payload = await resolveLiveKitTokenPayload({
@@ -2627,6 +2647,7 @@ interface PeerClient {
   joinedAt: number;
   lastSeen: number;
   watcherOnly?: boolean;
+  isHost?: boolean;
   res: express.Response;
 }
 
@@ -2640,9 +2661,103 @@ const sanitizeWebRtcRoom = (name: string): string => {
 };
 
 const webrtcRooms = new Map<string, Map<string, PeerClient>>();
-const roomMetaMap = new Map<string, { status: "active" | "ended" | "empty"; startedAt: number; endedAt?: number; updatedAt: number }>();
+const roomMetaMap = new Map<string, { status: "active" | "ended" | "empty"; startedAt: number; endedAt?: number; updatedAt: number; lastHostSeenAt?: number; isEventRoom?: boolean }>();
 const activeEntityRoomMap = new Map<string, string>();
 const liveKitActiveRooms = new Set<string>();
+
+interface ServerWaitingParticipant {
+  userId: string;
+  name: string;
+  email?: string;
+  role: string;
+  isGuestSpeaker?: boolean;
+  requestedAt: number;
+  status: "waiting" | "admitted" | "rejected";
+  admittedAt?: number;
+}
+
+const roomWaitingMap = new Map<string, Map<string, ServerWaitingParticipant>>();
+
+const isParticipantAdmittedOnServer = (room: string, userId?: string): boolean => {
+  if (!userId) return false;
+  const waiting = roomWaitingMap.get(room);
+  if (!waiting) return false;
+  const direct = waiting.get(userId);
+  if (direct?.status === "admitted") return true;
+  // Also match stripped identity prefix if LiveKit appended a session suffix
+  const cleanId = userId.replace(/\s+-\s+[a-z0-9]{4,9}$/i, "").trim();
+  for (const entry of waiting.values()) {
+    if (entry.status === "admitted" && (entry.userId === cleanId || userId.startsWith(`${entry.userId}_`) || userId.startsWith(`${entry.userId}-`))) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const getRoomWaitingList = (room: string): ServerWaitingParticipant[] => {
+  const waiting = roomWaitingMap.get(room);
+  if (!waiting) return [];
+  return Array.from(waiting.values())
+    .filter((w) => w.status === "waiting")
+    .sort((a, b) => a.requestedAt - b.requestedAt);
+};
+
+const getAllRoomWaitingEntries = (room: string): ServerWaitingParticipant[] => {
+  const waiting = roomWaitingMap.get(room);
+  if (!waiting) return [];
+  return Array.from(waiting.values()).sort((a, b) => a.requestedAt - b.requestedAt);
+};
+
+const broadcastRoomEvent = (room: string, payload: Record<string, unknown>) => {
+  const roomMap = webrtcRooms.get(room);
+  if (!roomMap) return;
+  for (const client of roomMap.values()) {
+    writeSseEvent(client.res, payload);
+  }
+};
+
+const hasActiveHostInRoom = (room: string, isEventRoom?: boolean): boolean => {
+  const roomMap = webrtcRooms.get(room);
+  if (roomMap) {
+    for (const client of roomMap.values()) {
+      if (client.isHost) return true;
+      const r = (client.role || "").toLowerCase();
+      if (isEventRoom) {
+        if (
+          r === "host" ||
+          r === "organizer" ||
+          r === "super_admin" ||
+          r === "org_admin" ||
+          r === "admin"
+        ) {
+          return true;
+        }
+      } else {
+        if (
+          r === "instructor" ||
+          r === "teacher" ||
+          r === "organization" ||
+          r === "org_admin" ||
+          r === "admin" ||
+          r === "host" ||
+          r === "organizer" ||
+          r === "super_admin"
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  const meta = roomMetaMap.get(room);
+  if (meta?.status === "ended") return false;
+  if (meta?.lastHostSeenAt && Date.now() - meta.lastHostSeenAt < 90_000) {
+    return true;
+  }
+  if (meta?.status === "active" && liveKitActiveRooms.has(room) && meta.lastHostSeenAt && Date.now() - meta.lastHostSeenAt < 300_000) {
+    return true;
+  }
+  return false;
+};
 
 interface PersistedChatMessage {
   id: string;
@@ -2762,6 +2877,8 @@ async function activateSingleEntityRoom(
 ) {
   const cleanRoom = sanitizeWebRtcRoom(room) || "backpack-live-class";
   const now = Date.now();
+  const prevMeta = roomMetaMap.get(cleanRoom);
+  const isEventRoom = Boolean(opts?.eventId || cleanRoom.startsWith("evt-") || prevMeta?.isEventRoom);
 
   const keys: string[] = [];
   if (opts?.eventId) keys.push(`event:${opts.eventId}`);
@@ -2781,13 +2898,15 @@ async function activateSingleEntityRoom(
     status: "active",
     startedAt: wasActive ? existingMeta.startedAt : now,
     updatedAt: now,
+    lastHostSeenAt: now,
+    isEventRoom,
   });
 
   if (!wasActive) {
     const roomMap = webrtcRooms.get(cleanRoom);
     if (roomMap) {
       for (const client of roomMap.values()) {
-        writeSseEvent(client.res, { type: "room-status", status: "active", startedAt: now });
+        writeSseEvent(client.res, { type: "room-status", status: "active", startedAt: now, hostPresent: true });
       }
     }
   }
@@ -2910,9 +3029,264 @@ app.post("/api/webrtc/start-room", async (req, res) => {
   const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
   const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
   const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const role = String(req.body?.role || "student").trim();
+  const isGuestSpeaker = Boolean(
+    req.body?.isGuestSpeaker || role === "guest_speaker" || role === "speaker",
+  );
+  const explicitHost = req.body?.isHost === true || req.body?.isHost === "1";
+  const existingMeta = roomMetaMap.get(room);
+  const isEventRoom = Boolean(eventId || room.startsWith("evt-") || existingMeta?.isEventRoom);
+  const isHostCaller = isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost, isEventRoom);
+
+  if (!isHostCaller) {
+    return res.status(403).json({
+      success: false,
+      error: isEventRoom
+        ? "Only an authorized host can start this event room."
+        : "Only an authorized host or instructor can start this live room.",
+    });
+  }
+
   await activateSingleEntityRoom(room, { courseId, eventId });
   const meta = roomMetaMap.get(room);
   return res.json({ success: true, room, status: "active", startedAt: meta?.startedAt || Date.now() });
+});
+
+app.post("/api/webrtc/heartbeat", (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  if (!rawRoom) {
+    return res.status(400).json({ success: false, error: "room is required" });
+  }
+  const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+  const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const role = String(req.body?.role || "host").trim();
+  const isGuestSpeaker = Boolean(req.body?.isGuestSpeaker || role === "guest_speaker" || role === "speaker");
+  const explicitHost = req.body?.isHost !== false;
+  const existingMeta = roomMetaMap.get(room);
+  const isEventRoom = Boolean(eventId || room.startsWith("evt-") || existingMeta?.isEventRoom);
+  const isHostCaller = isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost, isEventRoom);
+
+  if (!isHostCaller) {
+    return res.status(403).json({ success: false, error: "Host role required for heartbeat" });
+  }
+
+  const now = Date.now();
+  const wasActive = existingMeta?.status === "active";
+  roomMetaMap.set(room, {
+    status: "active",
+    startedAt: wasActive ? existingMeta.startedAt : now,
+    updatedAt: now,
+    lastHostSeenAt: now,
+    isEventRoom,
+  });
+  liveKitActiveRooms.add(room);
+
+  if (!wasActive) {
+    broadcastRoomEvent(room, { type: "room-status", status: "active", startedAt: now, hostPresent: true });
+  }
+  return res.json({ success: true, room, hostPresent: true, updatedAt: now });
+});
+
+app.get("/api/webrtc/waiting-room", (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.query.room || req.query.roomName || ""));
+  if (!rawRoom) {
+    return res.status(400).json({ success: false, error: "room is required" });
+  }
+  const courseId = req.query.courseId ? String(req.query.courseId).trim() : undefined;
+  const eventId = req.query.eventId ? String(req.query.eventId).trim() : undefined;
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  return res.json({
+    success: true,
+    room,
+    waiting: getRoomWaitingList(room),
+    all: getAllRoomWaitingEntries(room),
+  });
+});
+
+app.post("/api/webrtc/waiting-room/request", (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  const userId = String(req.body?.userId || "").trim();
+  const name = String(req.body?.name || "Participant").trim() || "Participant";
+  if (!rawRoom || !userId) {
+    return res.status(400).json({ success: false, error: "room and userId are required" });
+  }
+  const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+  const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const email = req.body?.email ? String(req.body.email).trim() : undefined;
+  const isGuestSpeaker = Boolean(req.body?.isGuestSpeaker || req.body?.role === "guest_speaker");
+  const role = isGuestSpeaker ? "guest_speaker" : String(req.body?.role || "attendee").trim();
+  const forceRequest = Boolean(req.body?.forceRequest);
+
+  let waitingMap = roomWaitingMap.get(room);
+  if (!waitingMap) {
+    waitingMap = new Map<string, ServerWaitingParticipant>();
+    roomWaitingMap.set(room, waitingMap);
+  }
+  const existing = waitingMap.get(userId);
+  if (existing && existing.status === "admitted" && !forceRequest) {
+    return res.json({
+      success: true,
+      room,
+      status: "admitted",
+      waiting: getRoomWaitingList(room),
+    });
+  }
+
+  const entry: ServerWaitingParticipant = {
+    userId,
+    name,
+    email,
+    role,
+    isGuestSpeaker,
+    requestedAt: existing?.status === "waiting" ? existing.requestedAt : Date.now(),
+    status: "waiting",
+  };
+  waitingMap.set(userId, entry);
+
+  const waitingList = getRoomWaitingList(room);
+  broadcastRoomEvent(room, {
+    type: "waiting-room-updated",
+    room,
+    waiting: waitingList,
+    totalWaiting: waitingList.length,
+    updatedAt: Date.now(),
+  });
+
+  return res.json({
+    success: true,
+    room,
+    status: "waiting",
+    entry,
+    waiting: waitingList,
+  });
+});
+
+app.post("/api/webrtc/waiting-room/admit", (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  if (!rawRoom) {
+    return res.status(400).json({ success: false, error: "room is required" });
+  }
+  const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+  const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const targetUserId = req.body?.userId ? String(req.body.userId).trim() : undefined;
+  const admitAll = Boolean(req.body?.all);
+
+  const now = Date.now();
+  // Refresh host active timestamp when host admits waiting participants
+  const existingMeta = roomMetaMap.get(room);
+  const isEventRoom = Boolean(eventId || room.startsWith("evt-") || existingMeta?.isEventRoom);
+  roomMetaMap.set(room, {
+    status: "active",
+    startedAt: existingMeta?.status === "active" ? existingMeta.startedAt : now,
+    updatedAt: now,
+    lastHostSeenAt: now,
+    isEventRoom,
+  });
+  liveKitActiveRooms.add(room);
+
+  let waitingMap = roomWaitingMap.get(room);
+  if (!waitingMap) {
+    waitingMap = new Map<string, ServerWaitingParticipant>();
+    roomWaitingMap.set(room, waitingMap);
+  }
+
+  const admittedUserIds: string[] = [];
+  if (admitAll) {
+    for (const [uid, entry] of waitingMap.entries()) {
+      if (entry.status === "waiting") {
+        waitingMap.set(uid, { ...entry, status: "admitted", admittedAt: now });
+        admittedUserIds.push(uid);
+      }
+    }
+  } else if (targetUserId) {
+    const existing = waitingMap.get(targetUserId);
+    if (existing) {
+      waitingMap.set(targetUserId, { ...existing, status: "admitted", admittedAt: now });
+    } else {
+      // Admit even if entry originally came only from Firestore so server token gate always unlocks
+      waitingMap.set(targetUserId, {
+        userId: targetUserId,
+        name: "Participant",
+        role: "attendee",
+        requestedAt: now,
+        status: "admitted",
+        admittedAt: now,
+      });
+    }
+    admittedUserIds.push(targetUserId);
+  }
+
+  const waitingList = getRoomWaitingList(room);
+  broadcastRoomEvent(room, {
+    type: "room-status",
+    status: "active",
+    hostPresent: true,
+    startedAt: roomMetaMap.get(room)?.startedAt || now,
+  });
+  broadcastRoomEvent(room, {
+    type: "waiting-room-admitted",
+    room,
+    userId: targetUserId,
+    admittedUserIds,
+    all: admitAll,
+    admittedAt: now,
+  });
+  broadcastRoomEvent(room, {
+    type: "waiting-room-updated",
+    room,
+    waiting: waitingList,
+    totalWaiting: waitingList.length,
+    updatedAt: now,
+  });
+
+  return res.json({
+    success: true,
+    room,
+    admittedUserIds,
+    waiting: waitingList,
+  });
+});
+
+app.post("/api/webrtc/waiting-room/reject", (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  const targetUserId = String(req.body?.userId || "").trim();
+  if (!rawRoom || !targetUserId) {
+    return res.status(400).json({ success: false, error: "room and userId are required" });
+  }
+  const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+  const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+
+  const waitingMap = roomWaitingMap.get(room);
+  if (waitingMap && waitingMap.has(targetUserId)) {
+    const prev = waitingMap.get(targetUserId)!;
+    waitingMap.set(targetUserId, { ...prev, status: "rejected" });
+  }
+
+  const waitingList = getRoomWaitingList(room);
+  broadcastRoomEvent(room, {
+    type: "waiting-room-rejected",
+    room,
+    userId: targetUserId,
+    updatedAt: Date.now(),
+  });
+  broadcastRoomEvent(room, {
+    type: "waiting-room-updated",
+    room,
+    waiting: waitingList,
+    totalWaiting: waitingList.length,
+    updatedAt: Date.now(),
+  });
+
+  return res.json({
+    success: true,
+    room,
+    rejectedUserId: targetUserId,
+    waiting: waitingList,
+  });
 });
 
 app.get("/api/webrtc/room-status", (req, res) => {
@@ -2923,15 +3297,34 @@ app.get("/api/webrtc/room-status", (req, res) => {
     return res.status(400).json({ error: "room is required" });
   }
   const room = resolveCanonicalEntityRoom(requestedRoom, { courseId, eventId });
+  const meta = roomMetaMap.get(room);
   const roomMap = webrtcRooms.get(room);
   const peerCount = getActivePeersList(roomMap).length;
-  const meta = roomMetaMap.get(room);
+  const isEventRoom = Boolean(eventId || room.startsWith("evt-") || meta?.isEventRoom);
+  const hostPresent = hasActiveHostInRoom(room, isEventRoom);
+
+  let effectiveStatus = meta?.status || "idle";
+  if (isEventRoom) {
+    if (!hostPresent) {
+      effectiveStatus = "empty";
+    } else {
+      effectiveStatus = meta?.status === "ended" ? "ended" : "active";
+    }
+  } else {
+    if (meta?.status) {
+      effectiveStatus = meta.status;
+    } else if (peerCount > 0) {
+      effectiveStatus = "active";
+    }
+  }
+
   return res.json({
     room,
-    status: meta?.status || (peerCount > 0 ? "active" : "idle"),
+    status: effectiveStatus,
     startedAt: meta?.startedAt || null,
     endedAt: meta?.endedAt || null,
     peerCount,
+    hostPresent,
   });
 });
 
@@ -3112,6 +3505,262 @@ app.post("/api/webrtc/caption", (req, res) => {
   return res.json({ success: true, delivered });
 });
 
+// --- Local Server-Side Speech-to-Text (ffmpeg + Whisper Tiny ONNX, zero external API keys) ---
+type WhisperSttPipeline = (
+  audio: Float32Array,
+  options?: { language?: string; task?: string },
+) => Promise<{ text?: string } | Array<{ text?: string }>>;
+
+let whisperPipelinePromise: Promise<WhisperSttPipeline> | null = null;
+let sttExecutionQueue: Promise<unknown> = Promise.resolve();
+
+const getWhisperPipeline = (): Promise<WhisperSttPipeline> => {
+  if (!whisperPipelinePromise) {
+    whisperPipelinePromise = (async () => {
+      const { pipeline, env } = await import("@huggingface/transformers");
+      env.cacheDir = path.join(os.tmpdir(), "bp_hf_cache");
+      const loaded = await pipeline("automatic-speech-recognition", "Xenova/whisper-tiny", {
+        dtype: "q8",
+        device: "cpu",
+      });
+      return loaded as unknown as WhisperSttPipeline;
+    })().catch((err) => {
+      whisperPipelinePromise = null;
+      throw err;
+    });
+  }
+  return whisperPipelinePromise;
+};
+
+// Warm up Whisper pipeline quietly in background after server boot
+setTimeout(() => {
+  getWhisperPipeline().catch(() => {
+    /* retry lazily on first transcription request */
+  });
+}, 2500);
+
+const WHISPER_LANG_MAP: Record<string, string> = {
+  en: "english",
+  es: "spanish",
+  fr: "french",
+  de: "german",
+  pt: "portuguese",
+  zh: "chinese",
+  hi: "hindi",
+  ar: "arabic",
+  it: "italian",
+  ja: "japanese",
+  ko: "korean",
+  ru: "russian",
+  nl: "dutch",
+  pl: "polish",
+  tr: "turkish",
+  id: "indonesian",
+  vi: "vietnamese",
+  th: "thai",
+  uk: "ukrainian",
+  bn: "bengali",
+  sw: "swahili",
+  yo: "yoruba",
+  ha: "hausa",
+};
+
+const MIME_TO_EXT_MAP: Record<string, string> = {
+  "audio/webm": ".webm",
+  "audio/ogg": ".ogg",
+  "audio/mp4": ".mp4",
+  "audio/aac": ".aac",
+  "audio/mpeg": ".mp3",
+  "audio/wav": ".wav",
+  "audio/x-wav": ".wav",
+  "video/webm": ".webm",
+};
+
+const isWhisperSilenceHallucination = (raw: string): boolean => {
+  const cleaned = raw.trim();
+  if (!cleaned) return true;
+  if (/^(\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪+)$/.test(cleaned)) return true;
+  const lower = cleaned.toLowerCase().replace(/[^a-z0-9\s]/g, "").trim();
+  if (!lower || lower.length < 2) return true;
+  const blocked = new Set([
+    "blank audio",
+    "silence",
+    "music",
+    "applause",
+    "laughter",
+    "noise",
+    "inaudible",
+    "you",
+    "thank you",
+    "thanks for watching",
+    "mbc",
+    "subtitles by",
+  ]);
+  return blocked.has(lower);
+};
+
+app.post("/api/webrtc/transcribe", async (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+  const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+  const rawAudio = typeof req.body?.audioBase64 === "string" ? req.body.audioBase64.trim() : "";
+  const mimeRaw = String(req.body?.mimeType || "audio/webm").split(";")[0].trim().toLowerCase();
+  const ext = MIME_TO_EXT_MAP[mimeRaw] || ".webm";
+
+  if (!rawRoom || !rawAudio) {
+    return res.status(400).json({ success: false, error: "room and audioBase64 are required" });
+  }
+
+  const base64Body = rawAudio.includes(",") ? rawAudio.slice(rawAudio.indexOf(",") + 1) : rawAudio;
+  const audioBuffer = Buffer.from(base64Body, "base64");
+  if (audioBuffer.length < 400 || audioBuffer.length > 4_500_000) {
+    return res.status(400).json({ success: false, error: "Audio chunk size out of bounds" });
+  }
+
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const senderId = req.body?.senderId ? String(req.body.senderId).trim() : undefined;
+  const speaker = String(req.body?.speaker || req.body?.senderName || "Participant").trim() || "Participant";
+  const role = String(req.body?.role || "Participant").trim() || "Participant";
+  const langRaw = String(req.body?.language || "en-US").trim();
+  const baseLang = langRaw.split("-")[0].toLowerCase();
+  const whisperLanguage = WHISPER_LANG_MAP[baseLang];
+  const persist = req.body?.persist !== false;
+  const broadcast = req.body?.broadcast !== false;
+
+  const jobId = crypto.randomUUID();
+  const tmpDir = os.tmpdir();
+  const inPath = path.join(tmpDir, `bp_stt_in_${jobId}${ext}`);
+  const outPath = path.join(tmpDir, `bp_stt_out_${jobId}.pcm`);
+
+  try {
+    await fs.promises.writeFile(inPath, audioBuffer);
+    await execFileAsync(
+      "/usr/bin/ffmpeg",
+      ["-y", "-i", inPath, "-f", "f32le", "-acodec", "pcm_f32le", "-ac", "1", "-ar", "16000", outPath],
+      { timeout: 10000 },
+    );
+
+    const pcmBuf = await fs.promises.readFile(outPath);
+    if (pcmBuf.byteLength < 12800) {
+      return res.json({ success: true, text: "", skipped: "too_short" });
+    }
+
+    const alignedAb = pcmBuf.buffer.slice(pcmBuf.byteOffset, pcmBuf.byteOffset + pcmBuf.byteLength);
+    const pcm = new Float32Array(alignedAb);
+
+    // Quick RMS energy gate so pure silence never triggers Whisper hallucinations,
+    // while gentle gain normalization ensures quiet mobile/laptop mics still transcribe accurately.
+    let sumSq = 0;
+    let maxAbs = 0;
+    const step = Math.max(1, Math.floor(pcm.length / 4000));
+    let count = 0;
+    for (let i = 0; i < pcm.length; i += step) {
+      const sample = pcm[i];
+      const abs = Math.abs(sample);
+      if (abs > maxAbs) maxAbs = abs;
+      sumSq += sample * sample;
+      count++;
+    }
+    const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+    if (rms < 0.0022 && maxAbs < 0.012) {
+      return res.json({ success: true, text: "", skipped: "silence" });
+    }
+    if (maxAbs > 0 && maxAbs < 0.25) {
+      const gain = Math.min(8, 0.5 / maxAbs);
+      for (let i = 0; i < pcm.length; i++) {
+        pcm[i] = Math.max(-1, Math.min(1, pcm[i] * gain));
+      }
+    }
+
+    const sttResult = await (sttExecutionQueue = sttExecutionQueue
+      .catch(() => {})
+      .then(async () => {
+        const stt = await getWhisperPipeline();
+        return stt(pcm, {
+          ...(whisperLanguage ? { language: whisperLanguage } : {}),
+          task: "transcribe",
+        });
+      })) as { text?: string } | Array<{ text?: string }>;
+
+    const rawText = Array.isArray(sttResult)
+      ? sttResult.map((s) => s?.text || "").join(" ").trim()
+      : String(sttResult?.text || "").trim();
+
+    if (!rawText || isWhisperSilenceHallucination(rawText)) {
+      return res.json({ success: true, text: "", skipped: "noise" });
+    }
+
+    const createdAt = Number(req.body?.createdAt || Date.now());
+    const timestamp =
+      String(req.body?.timestamp || "").trim() ||
+      new Date(createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const entryId = String(req.body?.id || `tr_${createdAt}_${Math.random().toString(36).slice(2, 6)}`);
+    const entry: PersistedTranscriptEntry = {
+      id: entryId,
+      speaker,
+      role,
+      text: rawText.slice(0, 1200),
+      timestamp,
+      createdAt,
+      isFinal: true,
+    };
+
+    if (persist) {
+      const existing = roomTranscriptEntriesMap.get(room) || [];
+      roomTranscriptEntriesMap.set(room, [...existing, entry].slice(-2000));
+      scheduleTranscriptFlush();
+    }
+
+    if (broadcast) {
+      const roomMap = webrtcRooms.get(room);
+      if (roomMap) {
+        const captionPayload = {
+          type: "caption",
+          room,
+          senderId: senderId || "speaker",
+          senderName: speaker,
+          senderRole: role,
+          role,
+          id: entryId,
+          text: entry.text,
+          isFinal: true,
+          timestamp,
+          data: {
+            id: entryId,
+            text: entry.text,
+            isFinal: true,
+            time: timestamp,
+            timestamp,
+            role,
+          },
+          createdAt,
+        };
+        const transcriptPayload = {
+          type: "transcript-entry",
+          room,
+          senderId: senderId || null,
+          entry,
+          createdAt,
+        };
+        for (const [peerId, client] of roomMap.entries()) {
+          if (senderId && peerId === senderId) continue;
+          writeSseEvent(client.res, captionPayload);
+          if (persist) {
+            writeSseEvent(client.res, transcriptPayload);
+          }
+        }
+      }
+    }
+
+    return res.json({ success: true, text: entry.text, entry });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: String(err) });
+  } finally {
+    fs.promises.unlink(inPath).catch(() => {});
+    fs.promises.unlink(outPath).catch(() => {});
+  }
+});
+
 app.post("/api/livekit/mute-participant", async (req, res) => {
   try {
     const rawRoom = String(req.body?.roomName || req.body?.room || "").trim();
@@ -3237,14 +3886,18 @@ app.get("/api/webrtc/events", (req, res) => {
 
   const roleLower = role.toLowerCase();
   const isSpeakerRole = roleLower === "guest_speaker" || roleLower === "speaker";
-  const isHostCaller = isAuthorizedHostCaller(role, isSpeakerRole, isHost);
   const existingMeta = roomMetaMap.get(room);
+  const isEventRoom = Boolean(eventId || room.startsWith("evt-") || existingMeta?.isEventRoom);
+  const isHostCaller = isAuthorizedHostCaller(role, isSpeakerRole, isHost, isEventRoom);
+  const hostPresent = hasActiveHostInRoom(room, isEventRoom);
 
-  if (!watcherOnly && !isHostCaller && (!existingMeta || existingMeta.status !== "active")) {
-    return res.status(403).json({
-      error: existingMeta?.status === "ended" ? "ENDED" : "INACTIVE_STUDENT_REJECTED",
-      message: "Session has not been started or restarted by the host yet.",
-    });
+  if (!watcherOnly && !isHostCaller) {
+    if (!existingMeta || existingMeta.status !== "active" || (isEventRoom && !hostPresent)) {
+      return res.status(403).json({
+        error: existingMeta?.status === "ended" ? "ENDED" : "INACTIVE_STUDENT_REJECTED",
+        message: isEventRoom ? "Waiting for host to enter the event room." : "Session has not been started or restarted by the host yet.",
+      });
+    }
   }
 
   req.setTimeout(0);
@@ -3284,6 +3937,7 @@ app.get("/api/webrtc/events", (req, res) => {
     joinedAt: now,
     lastSeen: now,
     watcherOnly,
+    isHost: isHostCaller,
     res,
   };
   roomMap.set(userId, client);
@@ -3292,11 +3946,17 @@ app.get("/api/webrtc/events", (req, res) => {
   const existingPeers = watcherOnly ? [] : getActivePeersList(roomMap, userId);
   const initialSnapshotPeers = watcherOnly ? [] : selectScaledPeersSnapshot(existingPeers);
 
+  let initialRoomStatus = metaNow?.status || "empty";
+  if (isEventRoom && initialRoomStatus === "active" && !hostPresent && !isHostCaller) {
+    initialRoomStatus = "empty";
+  }
+
   writeSseEvent(res, {
     type: "init",
     peers: initialSnapshotPeers,
     totalPeerCount: watcherOnly ? 0 : existingPeers.length + 1,
-    roomStatus: metaNow?.status || "active",
+    roomStatus: initialRoomStatus,
+    hostPresent: isHostCaller || hostPresent,
     startedAt: metaNow?.startedAt || null,
     endedAt: metaNow?.endedAt || null,
   });
@@ -3314,8 +3974,24 @@ app.get("/api/webrtc/events", (req, res) => {
     if (roomMap.size === 0) {
       webrtcRooms.delete(room);
     }
-    // Never mark an active room "empty" on transient SSE/network disconnects;
-    // explicit termination uses /api/livekit/end-room or /api/webrtc/end-room.
+    if (client.isHost) {
+      const remainingHost = hasActiveHostInRoom(room, isEventRoom);
+      if (!remainingHost) {
+        const m = roomMetaMap.get(room);
+        if (m) {
+          m.lastHostSeenAt = undefined;
+          if (isEventRoom && m.status === "active") {
+            m.status = "empty";
+            const rMap = webrtcRooms.get(room);
+            if (rMap) {
+              for (const w of rMap.values()) {
+                writeSseEvent(w.res, { type: "room-status", status: "empty", hostPresent: false });
+              }
+            }
+          }
+        }
+      }
+    }
     if (!watcherOnly && remaining > 0) {
       broadcastPeersSnapshot(room);
     }
@@ -3394,10 +4070,14 @@ app.post("/api/webrtc/state", (req, res) => {
 app.post("/api/webrtc/leave", (req, res) => {
   const room = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
   const userId = String(req.body?.userId || "").trim();
+  const isHostParam = Boolean(req.body?.isHost);
   if (!room) {
     return res.json({ isRoomNowEmpty: false, remainingCount: 0 });
   }
   const roomMap = webrtcRooms.get(room);
+  const leavingClient = roomMap?.get(userId);
+  const wasHost = isHostParam || Boolean(leavingClient?.isHost);
+
   if (roomMap && userId) {
     roomMap.delete(userId);
   }
@@ -3405,7 +4085,25 @@ app.post("/api/webrtc/leave", (req, res) => {
   if (roomMap && roomMap.size === 0) {
     webrtcRooms.delete(room);
   }
-  // Keep LiveKit Cloud rooms "active" even if local WebRTC peers map hits 0
+
+  const meta = roomMetaMap.get(room);
+  const isEventRoom = Boolean(room.startsWith("evt-") || meta?.isEventRoom);
+  if (wasHost) {
+    const anyHostRemaining = hasActiveHostInRoom(room, isEventRoom);
+    if (!anyHostRemaining && meta) {
+      meta.lastHostSeenAt = undefined;
+      if (isEventRoom && meta.status === "active") {
+        meta.status = "empty";
+        if (roomMap) {
+          for (const watcher of roomMap.values()) {
+            writeSseEvent(watcher.res, { type: "room-status", status: "empty", hostPresent: false });
+          }
+        }
+      }
+    }
+  }
+
+  // Keep LiveKit Cloud rooms "active" even if local WebRTC peers map hits 0, unless empty or host left
   if (remainingCount === 0 && !liveKitActiveRooms.has(room)) {
     const now = Date.now();
     const cur = roomMetaMap.get(room);
@@ -3426,6 +4124,7 @@ function closeWebRtcRoom(room: string, senderId?: string) {
   const now = Date.now();
   const prev = roomMetaMap.get(room);
   liveKitActiveRooms.delete(room);
+  roomWaitingMap.delete(room);
   for (const [k, v] of activeEntityRoomMap.entries()) {
     if (v === room) activeEntityRoomMap.delete(k);
   }
@@ -3492,7 +4191,7 @@ app.post("/api/livekit/end-room", async (req, res) => {
   });
 });
 
-// Free Non-AI Live Translation Proxy (Google Translate GTX + MyMemory fallback, LRU cached)
+// Free Non-AI Live Translation Proxy (Google Translate GTX + dict-chrome-ex + MyMemory fallback, LRU cached)
 const liveTranslationCache = new Map<string, string>();
 const MAX_SERVER_TRANSLATION_CACHE = 2000;
 
@@ -3513,6 +4212,10 @@ app.post("/api/translate", async (req, res) => {
     }
 
     const boundedText = text.slice(0, 1500);
+    if (sourceLang !== "auto" && sourceLang.split("-")[0].toLowerCase() === targetLang.split("-")[0].toLowerCase()) {
+      return res.json({ success: true, translatedText: boundedText, detectedSourceLang: sourceLang, cached: false });
+    }
+
     const cacheKey = `${sourceLang}::${targetLang}::${boundedText}`;
     const cached = liveTranslationCache.get(cacheKey);
     if (cached) {
@@ -3522,7 +4225,7 @@ app.post("/api/translate", async (req, res) => {
     let translatedText = "";
     let detectedSourceLang = sourceLang;
 
-    // Primary: Free unauthenticated Google Translate GTX endpoint (non-AI NMT)
+    // Primary: Free Google Translate GTX endpoint (non-AI NMT)
     try {
       const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
         sourceLang,
@@ -3531,7 +4234,7 @@ app.post("/api/translate", async (req, res) => {
       const timeoutId = setTimeout(() => controller.abort(), 5000);
       const gtxRes = await fetch(gtxUrl, {
         signal: controller.signal,
-        headers: { Accept: "application/json" },
+        headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" },
       });
       clearTimeout(timeoutId);
 
@@ -3551,7 +4254,36 @@ app.post("/api/translate", async (req, res) => {
       /* fallback below */
     }
 
-    // Fallback: Free MyMemory Translation API (non-AI)
+    // Fallback #1: Google Translate clients5 dict-chrome-ex endpoint (non-AI NMT)
+    if (!translatedText) {
+      try {
+        const c5Url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(
+          sourceLang,
+        )}&tl=${encodeURIComponent(targetLang)}&q=${encodeURIComponent(boundedText)}`;
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
+        const c5Res = await fetch(c5Url, {
+          signal: controller.signal,
+          headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" },
+        });
+        clearTimeout(timeoutId);
+        if (c5Res.ok) {
+          const c5Json = (await c5Res.json()) as unknown;
+          if (Array.isArray(c5Json)) {
+            if (Array.isArray(c5Json[0]) && typeof c5Json[0][0] === "string") {
+              translatedText = String(c5Json[0][0]).trim();
+              if (typeof c5Json[0][1] === "string") detectedSourceLang = c5Json[0][1];
+            } else if (typeof c5Json[0] === "string") {
+              translatedText = String(c5Json[0]).trim();
+            }
+          }
+        }
+      } catch {
+        /* fallback below */
+      }
+    }
+
+    // Fallback #2: Free MyMemory Translation API (non-AI)
     if (!translatedText) {
       try {
         const pairSource = sourceLang === "auto" ? "en" : sourceLang.split("-")[0];
@@ -3596,6 +4328,116 @@ app.post("/api/translate", async (req, res) => {
       detectedSourceLang,
       cached: false,
     });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: String(err) });
+  }
+});
+
+// Free Non-AI Text-to-Speech Audio Proxy (ensures audible translated voice on all languages & devices)
+const ttsAudioCache = new Map<string, Buffer>();
+const MAX_TTS_AUDIO_CACHE = 300;
+
+const splitTtsChunks = (text: string, maxLen = 180): string[] => {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (!cleaned) return [];
+  if (cleaned.length <= maxLen) return [cleaned];
+  const words = cleaned.split(" ");
+  const chunks: string[] = [];
+  let current = "";
+  for (const w of words) {
+    if (current && current.length + 1 + w.length > maxLen) {
+      chunks.push(current);
+      current = w.slice(0, maxLen);
+    } else {
+      current = current ? `${current} ${w}` : w.slice(0, maxLen);
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks.slice(0, 3);
+};
+
+app.get("/api/tts", async (req, res) => {
+  try {
+    const rawText = String(req.query?.text || "").trim();
+    const rawLang = String(req.query?.lang || "en").trim();
+
+    if (!rawText) {
+      return res.status(400).json({ success: false, error: "text is required" });
+    }
+    if (!/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,4})?$/.test(rawLang)) {
+      return res.status(400).json({ success: false, error: "valid lang is required" });
+    }
+
+    const boundedText = rawText.slice(0, 450);
+    const cacheKey = `${rawLang}::${boundedText}`;
+    const cachedBuf = ttsAudioCache.get(cacheKey);
+    if (cachedBuf) {
+      res.setHeader("Content-Type", "audio/mpeg");
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      return res.send(cachedBuf);
+    }
+
+    const baseLang = rawLang.split("-")[0].toLowerCase();
+    // Google translate_tts directly voices most languages; for ig/yo where tl=ig returns 400, en-NG provides clear West African pronunciation
+    const langCandidates = Array.from(
+      new Set([
+        rawLang,
+        baseLang,
+        ...(baseLang === "ig" || baseLang === "yo" ? ["en-NG"] : []),
+        "en",
+      ]),
+    );
+
+    const chunks = splitTtsChunks(boundedText, 180);
+    const mp3Parts: Buffer[] = [];
+
+    for (const chunk of chunks) {
+      let chunkBuf: Buffer | null = null;
+      for (const candidateLang of langCandidates) {
+        try {
+          const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(
+            chunk,
+          )}&tl=${encodeURIComponent(candidateLang)}&client=tw-ob`;
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 5000);
+          const ttsRes = await fetch(ttsUrl, {
+            signal: controller.signal,
+            headers: {
+              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+              Accept: "audio/mpeg, audio/*;q=0.9, */*;q=0.8",
+            },
+          });
+          clearTimeout(timeoutId);
+          if (ttsRes.ok) {
+            const arr = await ttsRes.arrayBuffer();
+            if (arr.byteLength > 100) {
+              chunkBuf = Buffer.from(arr);
+              break;
+            }
+          }
+        } catch {
+          /* try next lang candidate */
+        }
+      }
+      if (chunkBuf) {
+        mp3Parts.push(chunkBuf);
+      }
+    }
+
+    if (mp3Parts.length === 0) {
+      return res.status(502).json({ success: false, error: "TTS service temporarily unavailable" });
+    }
+
+    const finalBuffer = mp3Parts.length === 1 ? mp3Parts[0] : Buffer.concat(mp3Parts);
+    if (ttsAudioCache.size >= MAX_TTS_AUDIO_CACHE) {
+      const oldest = ttsAudioCache.keys().next().value;
+      if (oldest) ttsAudioCache.delete(oldest);
+    }
+    ttsAudioCache.set(cacheKey, finalBuffer);
+
+    res.setHeader("Content-Type", "audio/mpeg");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    return res.send(finalBuffer);
   } catch (err) {
     return res.status(500).json({ success: false, error: String(err) });
   }
