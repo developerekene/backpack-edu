@@ -28,6 +28,7 @@ import AboutUs from "../pages/AboutUs";
 import Policy from "../pages/Policy";
 import Blog from "../pages/Blog";
 import BlogEditorPage from "../pages/BlogEditorPage";
+import BlogManagePage from "../pages/BlogManagePage";
 import { LiveRoomPage } from "../pages/LiveRoomPage";
 import { ShortLiveRedirectPage } from "../pages/ShortLiveRedirectPage";
 import { IncomingLiveClassCallModal } from "./IncomingLiveClassCallModal";
@@ -191,6 +192,14 @@ const AppShell: React.FC = () => {
           />
           <Route path="/events" element={<PageWrapper><Events /></PageWrapper>} />
           <Route path="/blog" element={<PageWrapper><Blog /></PageWrapper>} />
+          <Route
+            path="/blog/manage"
+            element={
+              <ProtectedRoute>
+                <PageWrapper><BlogManagePage /></PageWrapper>
+              </ProtectedRoute>
+            }
+          />
           <Route
             path="/blog/create"
             element={
