@@ -862,3 +862,134 @@ export async function sendHostHeartbeat(
     role: scope?.role || 'host',
   }).catch(() => {});
 }
+
+export type BrowserPermissionState = 'granted' | 'denied' | 'prompt' | 'unknown';
+
+export type MediaAccessErrorKind =
+  | 'denied'
+  | 'not_found'
+  | 'in_use'
+  | 'unsupported'
+  | 'iframe_blocked'
+  | 'error';
+
+export function isEmbeddedIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export async function queryBrowserPermission(
+  name: 'microphone' | 'camera'
+): Promise<BrowserPermissionState> {
+  if (typeof navigator === 'undefined' || !navigator.permissions?.query) {
+    return 'unknown';
+  }
+  try {
+    const status = await navigator.permissions.query({
+      name: name as PermissionName,
+    });
+    if (status.state === 'granted' || status.state === 'denied' || status.state === 'prompt') {
+      return status.state;
+    }
+  } catch {
+    // Safari / Firefox throw TypeError for camera/microphone in permissions.query
+  }
+  return 'unknown';
+}
+
+export function classifyMediaAccessError(err: unknown): {
+  kind: MediaAccessErrorKind;
+  message: string;
+} {
+  const domName =
+    err && typeof err === 'object' && 'name' in err
+      ? String((err as { name?: unknown }).name || '')
+      : '';
+  const rawMsg =
+    err && typeof err === 'object' && 'message' in err
+      ? String((err as { message?: unknown }).message || '')
+      : '';
+  const lowerMsg = rawMsg.toLowerCase();
+
+  if (
+    lowerMsg.includes('permissions policy') ||
+    lowerMsg.includes('disallowed') ||
+    (isEmbeddedIframe() && (domName === 'NotAllowedError' || domName === 'SecurityError') && lowerMsg.includes('display'))
+  ) {
+    return {
+      kind: 'iframe_blocked',
+      message: 'Browser frame policy blocked capture. Open in a standalone tab to grant permission.',
+    };
+  }
+
+  if (domName === 'NotAllowedError' || domName === 'PermissionDeniedError' || domName === 'SecurityError' || lowerMsg.includes('permission') || lowerMsg.includes('denied')) {
+    return {
+      kind: 'denied',
+      message: 'Permission was dismissed or blocked. Allow access in your browser site settings and tap Retry.',
+    };
+  }
+
+  if (domName === 'NotFoundError' || domName === 'DevicesNotFoundError' || lowerMsg.includes('not found') || lowerMsg.includes('requested device not found')) {
+    return {
+      kind: 'not_found',
+      message: 'No working hardware device was detected.',
+    };
+  }
+
+  if (domName === 'NotReadableError' || domName === 'TrackStartError' || domName === 'AbortError' || lowerMsg.includes('could not start')) {
+    return {
+      kind: 'in_use',
+      message: 'Device is currently busy in another app or tab.',
+    };
+  }
+
+  return {
+    kind: 'error',
+    message: rawMsg || 'Could not access device hardware.',
+  };
+}
+
+/**
+ * Triggers a native OS/browser permission dialog inside a user gesture by calling
+ * navigator.mediaDevices.getUserMedia with safe fallback constraints for mobile & desktop.
+ */
+export async function requestUserMediaPermission(
+  constraints: MediaStreamConstraints
+): Promise<
+  | { ok: true; stream: MediaStream }
+  | { ok: false; kind: MediaAccessErrorKind; message: string }
+> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.getUserMedia !== 'function'
+  ) {
+    return {
+      ok: false,
+      kind: 'unsupported',
+      message: 'Media capture requires a modern HTTPS browser.',
+    };
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    return { ok: true, stream };
+  } catch (err) {
+    const classified = classifyMediaAccessError(err);
+    if (classified.kind === 'in_use') {
+      await new Promise((resolve) => setTimeout(resolve, 220));
+      try {
+        const retryStream = await navigator.mediaDevices.getUserMedia(constraints);
+        return { ok: true, stream: retryStream };
+      } catch (retryErr) {
+        return { ok: false, ...classifyMediaAccessError(retryErr) };
+      }
+    }
+    return { ok: false, ...classified };
+  }
+}
+

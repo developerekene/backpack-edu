@@ -77,6 +77,7 @@ import {
   postLiveRoomCaption,
   transcribeLiveRoomAudio,
   sendHostHeartbeat,
+  requestUserMediaPermission,
   WEBRTC_ICE_SERVERS,
   type PersistedRoomChatMessage,
 } from '../../lib/webrtcSignaling';
@@ -93,7 +94,6 @@ import { useAppContext } from '../../store/AppContext';
 import { useEventContext } from '../../store/EventContext';
 import { useAuth } from '../../store/AuthContext';
 import { getStoredGuestIdentity } from '../../lib/eventEligibility';
-import { requestUserMediaPermission } from '../../lib/mediaPermissions';
 import type { EventWaitingParticipant } from '../../types';
 
 interface LiveKitCallProps {

@@ -36,6 +36,7 @@ import {
   admitServerWaitingRoom,
   rejectServerWaitingRoom,
   requestServerWaitingRoom,
+  requestUserMediaPermission,
 } from "../../lib/webrtcSignaling";
 import { centralApiClient } from "../../lib/centralApiClient";
 import {
@@ -43,7 +44,6 @@ import {
   isEventOrganizer,
   saveGuestIdentity,
 } from "../../lib/eventEligibility";
-import { requestUserMediaPermission } from "../../lib/mediaPermissions";
 import type { EventWaitingParticipant } from "../../types";
 
 export const LiveRoomPage: React.FC = () => {
