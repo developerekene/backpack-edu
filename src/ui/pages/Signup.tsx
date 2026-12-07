@@ -612,7 +612,7 @@ const Signup = () => {
 
           {/* App Version Tag */}
           <div className="pt-2 text-center text-xs font-semibold text-slate-400 dark:text-slate-500 font-heading tracking-wider">
-            v0.2.6
+            v0.2.7
           </div>
         </div>
       </div>
