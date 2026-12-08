@@ -8,7 +8,13 @@ import {
   useRef,
   ReactNode,
 } from "react";
-import { db, isFirestoreQuotaCooldownActive, isFirestoreQuotaError, triggerFirestoreQuotaCooldown } from "../lib/firebase";
+import {
+  db,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaError,
+  triggerFirestoreQuotaCooldown,
+  warnFirestoreQuotaOnce,
+} from "../lib/firebase";
 import { deactivateAndDeleteSubaccount } from "../lib/paystackGateway";
 import {
   collection,
@@ -57,6 +63,10 @@ import {
   AppEvent,
   User,
   Role,
+  AbuseReport,
+  AbuseReportStatus,
+  CourseReview,
+  ParentGuardianInfo,
 } from "../types";
 import { useAuth } from "./AuthContext";
 import { sendPushNotification } from "../lib/pushNotifications";
@@ -109,9 +119,25 @@ interface AppState {
   deleteOrganization: (id: string) => Promise<void>;
   addCourse: (course: Course) => Promise<void>;
   updateCourse: (courseId: string, updates: Partial<Course>) => Promise<void>;
+  addCourseReview: (
+    courseId: string,
+    review: { rating: number; title: string; comment: string; verified?: boolean },
+  ) => Promise<void>;
   deleteCourse: (courseId: string) => Promise<void>;
   approveCourse: (courseId: string) => Promise<void>;
   rejectCourse: (courseId: string, reason?: string) => Promise<void>;
+  abuseReports: AbuseReport[];
+  submitAbuseReport: (
+    input: Omit<
+      AbuseReport,
+      "id" | "status" | "createdAt" | "updatedAt" | "reporterId" | "reporterName" | "reporterEmail" | "reporterRole"
+    >,
+  ) => Promise<AbuseReport>;
+  updateAbuseReportStatus: (
+    reportId: string,
+    status: AbuseReportStatus,
+    adminNote?: string,
+  ) => Promise<void>;
   addCourseDonation: (donation: CourseDonation) => Promise<void>;
   getCourseAdmissionGate: (courseId: string) => AdmissionGateStatus;
   addEnrollmentRequest: (req: EnrollmentRequest) => Promise<void>;
@@ -285,6 +311,7 @@ interface AppState {
   fetchAllUsersFromBackend: () => Promise<User[]>;
   suspendUser: (userId: string, reason?: string) => Promise<void>;
   reactivateUser: (userId: string) => Promise<void>;
+  verifyOrganizationKyc: (userId: string, verified: boolean) => Promise<void>;
   deleteUserAccount: (userId: string) => Promise<void>;
   notifySuperAdmins: (
     notif: Omit<AppNotification, "id" | "createdAt" | "read">,
@@ -476,6 +503,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [payrollPayslips, setPayrollPayslips] = useState<PayrollPayslip[]>(() =>
     loadCache("school.payrollPayslips", []),
   );
+  const [abuseReports, setAbuseReports] = useState<AbuseReport[]>(() =>
+    loadCache("abuseReports", []),
+  );
 
   // Helper to update personalInformation within the user object of a backpack document
   const updateBackpackPersonalInfo = async (
@@ -502,15 +532,22 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           }
         });
 
-        const updatedUser = {
-          ...userObj,
-          personalInformation: updatedPersonalInfo,
-        };
+        if (
+          JSON.stringify(updatedPersonalInfo) === JSON.stringify(personalInfo)
+        ) {
+          return;
+        }
 
-        await updateDoc(docRef, { user: updatedUser });
+        await updateDoc(docRef, {
+          "user.personalInformation": updatedPersonalInfo,
+        });
       }
     } catch (err) {
-      if (isFirestoreQuotaError(err)) triggerFirestoreQuotaCooldown();
+      if (isFirestoreQuotaError(err)) {
+        triggerFirestoreQuotaCooldown();
+        warnFirestoreQuotaOnce(`backpack/${userId}.personalInformation`);
+        return;
+      }
       console.error(
         `updateBackpackPersonalInfo for user ${userId} failed:`,
         err,
@@ -547,12 +584,19 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         }
 
         const updatedList = updateFn(currentList);
+        if (JSON.stringify(updatedList) === JSON.stringify(currentList)) {
+          return;
+        }
 
         // Use Firestore dot notation to natively update the nested field without overwriting other map fields
         await updateDoc(docRef, { [`user.${field}`]: updatedList });
       }
     } catch (err) {
-      if (isFirestoreQuotaError(err)) triggerFirestoreQuotaCooldown();
+      if (isFirestoreQuotaError(err)) {
+        triggerFirestoreQuotaCooldown();
+        warnFirestoreQuotaOnce(`backpack/${userId}.${field}`);
+        return;
+      }
       console.error(`Error updating ${field} in backpack/${userId}:`, err);
     }
   };
@@ -570,6 +614,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       );
       updatedUids.add(targetUid);
     }
+    if (isFirestoreQuotaCooldownActive()) return;
     try {
       const snap = await getDocs(collection(db, "backpack"));
       const fieldParts = field.split(".");
@@ -724,6 +769,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       const allPayrollSplitGroups: PayrollSplitGroup[] = [];
       const allPayrollDisbursements: PayrollDisbursement[] = [];
       const allPayrollPayslips: PayrollPayslip[] = [];
+      const allAbuseReports: AbuseReport[] = [];
 
       backpackSnap.docs.forEach((docSnap: any) => {
         const data = docSnap.data();
@@ -773,6 +819,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             kycVerified: (personalInfo.kycVerified as boolean) ?? false,
             kycDocumentUrl: personalInfo.kycDocumentUrl as string | undefined,
             userDocuments: personalInfo.userDocuments as User["userDocuments"],
+            parentGuardian: personalInfo.parentGuardian as ParentGuardianInfo | undefined,
             paystackSubaccount:
               personalInfo.paystackSubaccount as User["paystackSubaccount"],
             isSuspended: (personalInfo.isSuspended as boolean) ?? false,
@@ -876,6 +923,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             ...(userObj.courseDonations as CourseDonation[]),
           );
         }
+        if (Array.isArray(userObj.abuseReports)) {
+          allAbuseReports.push(
+            ...(userObj.abuseReports as AbuseReport[]),
+          );
+        }
 
         const courseObj = userObj.course as Record<string, unknown> | undefined;
         if (courseObj) {
@@ -966,6 +1018,24 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         return Array.from(map.values());
       };
 
+      const dedupeEventsByRecency = (arr: AppEvent[]): AppEvent[] => {
+        const map = new Map<string, AppEvent>();
+        arr.forEach((item) => {
+          if (!item?.id) return;
+          const prev = map.get(item.id);
+          if (!prev) {
+            map.set(item.id, item);
+            return;
+          }
+          const prevTime = Date.parse(String(prev.updatedAt || prev.createdAt || "")) || 0;
+          const nextTime = Date.parse(String(item.updatedAt || item.createdAt || "")) || 0;
+          if (nextTime >= prevTime) {
+            map.set(item.id, item);
+          }
+        });
+        return Array.from(map.values());
+      };
+
       const mergeAttendanceRecords = (records: AttendanceRecord[]): AttendanceRecord[] => {
         const map = new Map<string, AttendanceRecord>();
         records.forEach((rec) => {
@@ -1040,7 +1110,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         setOrganizations,
       );
       updateAndCache("courses", dedupeById(allCourses), setCourses);
-      updateAndCache("events", dedupeById(allAppEvents), setAppEvents);
+      updateAndCache("events", dedupeEventsByRecency(allAppEvents), setAppEvents);
       updateAndCache(
         "enrollmentRequests",
         dedupeById(allEnrollmentRequests),
@@ -1105,6 +1175,24 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         "school.payrollPayslips",
         dedupeById(allPayrollPayslips),
         setPayrollPayslips,
+      );
+      try {
+        const repRes = await fetch("/api/reports");
+        if (repRes.ok) {
+          const repJson = await repRes.json();
+          if (Array.isArray(repJson?.reports)) {
+            allAbuseReports.push(...(repJson.reports as AbuseReport[]));
+          }
+        }
+      } catch {
+        /* offline fallback */
+      }
+      updateAndCache(
+        "abuseReports",
+        dedupeById(allAbuseReports).sort(
+          (a, b) => Date.parse(b.createdAt || "") - Date.parse(a.createdAt || ""),
+        ),
+        setAbuseReports,
       );
       updateAndCache(
         "teacher.duty",
@@ -1338,6 +1426,38 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       );
     setAllUsers(applyReactivate);
     setAllPlatformUsers(applyReactivate);
+  };
+
+  const verifyOrganizationKyc = async (userId: string, verified: boolean) => {
+    const existingOrg = organizations.find(
+      (o) => o.id === userId || o.ownerId === userId,
+    );
+    const targetUid =
+      existingOrg?.ownerId ||
+      existingOrg?.id ||
+      (userId.startsWith("org_") ? userId.replace("org_", "") : userId);
+
+    if (targetUid) {
+      await updateBackpackPersonalInfo(targetUid, {
+        kycVerified: verified,
+      });
+    }
+
+    setOrganizations((prev) =>
+      prev.map((o) =>
+        o.id === userId || o.ownerId === userId || o.id === targetUid
+          ? { ...o, kycVerified: verified }
+          : o,
+      ),
+    );
+    const applyKyc = (list: User[]) =>
+      list.map((u) =>
+        u.id === userId || u.id === targetUid
+          ? { ...u, kycVerified: verified }
+          : u,
+      );
+    setAllUsers(applyKyc);
+    setAllPlatformUsers(applyKyc);
   };
 
   const deleteUserAccount = async (userId: string) => {
@@ -1939,27 +2059,6 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
-  // Real-time stream for the signed-in user's own notifications (replies, appeals, approvals)
-  useEffect(() => {
-    if (!currentUser?.id) return;
-    const unsubscribeNotifs = onSnapshot(
-      doc(db, "backpack", currentUser.id),
-      (snap) => {
-        if (!snap.exists()) return;
-        const userObj = getUserData(snap.data() as Record<string, unknown>);
-        if (Array.isArray(userObj.notifications)) {
-          setNotifications(userObj.notifications as AppNotification[]);
-        }
-      },
-      (err) => {
-        console.warn("Notification stream notice:", err?.message || err);
-      },
-    );
-    return () => {
-      unsubscribeNotifs();
-    };
-  }, [currentUser?.id]);
-
   useEffect(() => {
     let unsubscribe: (() => void) | undefined;
     let deliveredInitial = false;
@@ -1969,6 +2068,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     // and immediately abort an in-flight Firestore WebChannel Listen connection.
     const startTimer = window.setTimeout(() => {
       if (disposed) return;
+      if (isFirestoreQuotaCooldownActive()) {
+        setIsLoadingApp(false);
+        return;
+      }
       try {
         unsubscribe = onSnapshot(
           collection(db, "backpack"),
@@ -1982,6 +2085,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             hasRealtimeCollectionSyncRef.current = false;
             if (isFirestoreQuotaError(err)) {
               triggerFirestoreQuotaCooldown();
+              warnFirestoreQuotaOnce("backpack.collection.onSnapshot");
+              setIsLoadingApp(false);
+              return;
             }
             console.warn("Backpack realtime listener notice:", err?.message || err);
             if (!deliveredInitial && !isFirestoreQuotaCooldownActive()) {
@@ -1991,7 +2097,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         );
       } catch (e) {
         console.warn("Could not bind backpack listener:", e);
-        loadAllBackpackData();
+        if (!isFirestoreQuotaCooldownActive()) {
+          loadAllBackpackData();
+        }
       }
     }, 50);
 
@@ -2176,6 +2284,164 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setCourses((prev) =>
       prev.map((c) => (c.id === courseId ? { ...c, ...cleaned } : c)),
     );
+  };
+
+  const addCourseReview = async (
+    courseId: string,
+    reviewInput: { rating: number; title: string; comment: string; verified?: boolean },
+  ) => {
+    if (!currentUser) return;
+    const existingCourse = courses.find((c) => c.id === courseId);
+    if (!existingCourse) return;
+    const clampedRating = Math.min(5, Math.max(1, Math.round(reviewInput.rating || 5)));
+    const newReview: CourseReview = {
+      id: generateId("crev"),
+      userId: currentUser.id,
+      userName: currentUser.name || currentUser.email || "Learner",
+      userAvatar: currentUser.logoUrl,
+      rating: clampedRating,
+      date: new Date().toISOString(),
+      title: reviewInput.title.trim() || "Course Review",
+      comment: reviewInput.comment.trim(),
+      verified: Boolean(reviewInput.verified ?? true),
+      role: currentUser.role,
+    };
+    const existingReviews = existingCourse.reviews || [];
+    const withoutPrev = existingReviews.filter(
+      (r) => !(r.userId && r.userId === currentUser.id),
+    );
+    const nextReviews = [newReview, ...withoutPrev];
+    const avg =
+      nextReviews.reduce((acc, r) => acc + Number(r.rating || 0), 0) /
+      nextReviews.length;
+    await updateCourse(courseId, {
+      reviews: nextReviews,
+      reviewCount: nextReviews.length,
+      rating: Number(avg.toFixed(1)),
+    });
+  };
+
+  const submitAbuseReport = async (
+    input: Omit<
+      AbuseReport,
+      "id" | "status" | "createdAt" | "updatedAt" | "reporterId" | "reporterName" | "reporterEmail" | "reporterRole"
+    >,
+  ): Promise<AbuseReport> => {
+    const nowIso = new Date().toISOString();
+    const report: AbuseReport = {
+      ...input,
+      id: generateId("rep"),
+      reporterId: currentUser?.id || "anonymous",
+      reporterName: currentUser?.name || currentUser?.email || "Backpack Member",
+      reporterEmail: currentUser?.email,
+      reporterRole: currentUser?.role,
+      status: "open",
+      severity:
+        input.severity ||
+        (input.category === "fraud" || input.category === "scam_payment"
+          ? "high"
+          : "medium"),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const cleaned = sanitizeForFirestore(report);
+    setAbuseReports((prev) => {
+      const next = [cleaned, ...prev.filter((r) => r.id !== cleaned.id)];
+      try {
+        localStorage.setItem("bp_cache_abuseReports", JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+    if (currentUser?.id) {
+      await updateBackpackUserField<AbuseReport>(
+        currentUser.id,
+        "abuseReports",
+        (list) => [cleaned, ...list.filter((r) => r.id !== cleaned.id)],
+      );
+    }
+    try {
+      await fetch("/api/reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(cleaned),
+      });
+    } catch {
+      /* ignore offline */
+    }
+    await notifySuperAdmins({
+      title: `New ${report.targetType === "course" ? "Course" : report.targetType === "event" ? "Event" : "Safety"} Report: ${report.targetTitle}`,
+      message: `${report.reporterName} reported (${report.category.replace(/_/g, " ")}): ${report.description.slice(0, 140)}`,
+      type: "info",
+      linkUrl: "/admin?tab=reports",
+    }).catch(() => {});
+    return cleaned;
+  };
+
+  const updateAbuseReportStatus = async (
+    reportId: string,
+    status: AbuseReportStatus,
+    adminNote?: string,
+  ) => {
+    const existing = abuseReports.find((r) => r.id === reportId);
+    const nowIso = new Date().toISOString();
+    const reviewedBy = currentUser?.name || currentUser?.email || "Super Admin";
+    setAbuseReports((prev) => {
+      const next = prev.map((r) =>
+        r.id === reportId
+          ? {
+              ...r,
+              status,
+              adminNote: adminNote !== undefined ? adminNote : r.adminNote,
+              reviewedBy,
+              reviewedAt: nowIso,
+              updatedAt: nowIso,
+            }
+          : r,
+      );
+      try {
+        localStorage.setItem("bp_cache_abuseReports", JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+    const reporterUid = existing?.reporterId;
+    if (reporterUid && reporterUid !== "anonymous") {
+      await updateBackpackUserField<AbuseReport>(
+        reporterUid,
+        "abuseReports",
+        (list) =>
+          list.map((r) =>
+            r.id === reportId
+              ? {
+                  ...r,
+                  status,
+                  adminNote: adminNote !== undefined ? adminNote : r.adminNote,
+                  reviewedBy,
+                  reviewedAt: nowIso,
+                  updatedAt: nowIso,
+                }
+              : r,
+          ),
+      ).catch(() => {});
+    }
+    try {
+      await fetch(`/api/reports/${encodeURIComponent(reportId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status,
+          adminNote,
+          role: currentUser?.role,
+          email: currentUser?.email,
+          reviewedBy,
+        }),
+      });
+    } catch {
+      /* ignore offline */
+    }
   };
 
   const approveCourse = async (courseId: string) => {
@@ -2388,6 +2654,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   // Enrollment Request Operations (stored in backpack/{userId}.user.enrollmentRequests & org's backpack)
   const addEnrollmentRequest = async (req: EnrollmentRequest) => {
+    if (currentUser?.role === "instructor") {
+      throw new Error("Instructor accounts cannot apply or enroll in courses to learn. Switch to a Student account if eligible.");
+    }
+    if (currentUser?.role === "organization") {
+      throw new Error("Organization accounts cannot apply for courses as students.");
+    }
+
     const existingReq = enrollmentRequests.find(
       (r) => r.userId === req.userId && r.courseId === req.courseId,
     );
@@ -2451,10 +2724,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     status?: "approved" | "rejected" | "cancelled" | "pending",
     paymentStatus?: "unpaid" | "paid",
     rejectionReason?: string,
+    extraUpdates?: Partial<EnrollmentRequest>,
   ) => {
     const req = enrollmentRequests.find((r) => r.id === id);
     if (!req) return;
-    const updates: Partial<EnrollmentRequest> = {};
+    const updates: Partial<EnrollmentRequest> = { ...(extraUpdates || {}) };
     if (status) updates.status = status;
     if (paymentStatus) updates.paymentStatus = paymentStatus;
     if (status === "rejected") {
@@ -2807,6 +3081,29 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   // Org Members (stored in backpack/{orgId}.user.orgMembers and orgMembers collection)
   const addOrgMember = async (member: OrgMember) => {
+    if (member.role === "instructor") {
+      const isStudentAccount = allPlatformUsers.some(
+        (u) =>
+          (u.id === member.userId ||
+            (member.email && u.email?.toLowerCase().trim() === member.email.toLowerCase().trim())) &&
+          u.role === "student"
+      );
+      if (isStudentAccount) {
+        throw new Error("Student accounts cannot be invited as instructors. Only registered instructor accounts can be appointed to teach.");
+      }
+    }
+    if (member.role === "student") {
+      const isInstructorAccount = allPlatformUsers.some(
+        (u) =>
+          (u.id === member.userId ||
+            (member.email && u.email?.toLowerCase().trim() === member.email.toLowerCase().trim())) &&
+          u.role === "instructor"
+      );
+      if (isInstructorAccount) {
+        throw new Error("Instructor accounts cannot be enrolled as students. Only registered student accounts can apply or enroll in courses.");
+      }
+    }
+
     const cleaned = sanitizeForFirestore(member);
     const targetUid = member.orgId?.startsWith("org_")
       ? member.orgId.replace("org_", "")
@@ -5043,7 +5340,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     if (isFirestoreQuotaCooldownActive()) return;
     const nowMs = Date.now();
     const lastPing = lastPresencePingAtRef.current.get(entry.id) || 0;
-    if (nowMs - lastPing < 60_000) return;
+    if (nowMs - lastPing < 300_000) return;
     lastPresencePingAtRef.current.set(entry.id, nowMs);
     const course = courses.find((c) => c.id === courseId);
     const targetUid = course?.orgId || currentUser?.id || "";
@@ -5135,9 +5432,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         deleteOrganization,
         addCourse,
         updateCourse,
+        addCourseReview,
         deleteCourse,
         approveCourse,
         rejectCourse,
+        abuseReports,
+        submitAbuseReport,
+        updateAbuseReportStatus,
         addCourseDonation,
         getCourseAdmissionGate,
         addEnrollmentRequest,
@@ -5206,6 +5507,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         fetchAllUsersFromBackend,
         suspendUser,
         reactivateUser,
+        verifyOrganizationKyc,
         deleteUserAccount,
         notifySuperAdmins,
         submitSuspensionQuery,

@@ -20,7 +20,6 @@ import {
   GraduationCap,
   UserCheck,
   AlertCircle,
-  Sparkles,
   Copy,
   Check,
 } from "lucide-react";
@@ -448,11 +447,10 @@ const Signup = () => {
                     <button
                       type="button"
                       onClick={handleSuggestPassword}
-                      className="text-[11px] font-semibold text-[#0078d4] dark:text-[#04a4ec] hover:underline flex items-center gap-1 cursor-pointer"
+                      className="text-[11px] font-semibold text-[#0078d4] dark:text-[#04a4ec] hover:underline cursor-pointer"
                       title="Generate and apply a strong password"
                     >
-                      <Sparkles className="w-3 h-3 text-amber-500" />
-                      <span>Generate strong password</span>
+                      Generate strong password
                     </button>
                   </div>
                   <div className="relative rounded-xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-[#f8fafd] dark:bg-[#132838] focus-within:ring-2 focus-within:ring-[#0078d4]/30 focus-within:border-[#0078d4] transition-all">
@@ -568,8 +566,8 @@ const Signup = () => {
                   <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                     <span>{strength.tip}</span>
                     {suggestedNotice && (
-                      <span className="text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">
-                        <Sparkles className="w-3 h-3 text-amber-500" /> Auto-suggested
+                      <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                        Generated
                       </span>
                     )}
                   </div>
@@ -614,7 +612,7 @@ const Signup = () => {
 
           {/* App Version Tag */}
           <div className="pt-2 text-center text-xs font-semibold text-slate-400 dark:text-slate-500 font-heading tracking-wider">
-            v0.2.1
+            v0.2.7
           </div>
         </div>
       </div>

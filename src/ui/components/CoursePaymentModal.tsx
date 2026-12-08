@@ -17,7 +17,11 @@ interface CoursePaymentModalProps {
   course: Course;
   request: EnrollmentRequest;
   onClose: () => void;
-  onPaymentSuccess: () => void;
+  onPaymentSuccess: (paymentDetails?: {
+    paidAmount: number;
+    paymentMethod: "one-time" | "installment";
+    paymentReference?: string;
+  }) => void;
 }
 
 export const CoursePaymentModal: React.FC<CoursePaymentModalProps> = ({
@@ -83,9 +87,13 @@ export const CoursePaymentModal: React.FC<CoursePaymentModalProps> = ({
   const providerAmount = baseTuitionAmount; // Organization receives 100% of their set fee
   const platformFeeAmount = platform15Addition; // Platform receives the 15% fee added to transaction
 
-  const handleSuccess = () => {
+  const handleSuccess = (reference?: string) => {
     setLoading(true);
-    onPaymentSuccess();
+    onPaymentSuccess({
+      paidAmount: providerAmount,
+      paymentMethod: selectedMethod,
+      paymentReference: reference,
+    });
   };
 
   return (
@@ -284,7 +292,7 @@ export const CoursePaymentModal: React.FC<CoursePaymentModalProps> = ({
             courseTitle={course.title}
             studentName={currentUser.name}
             label={`Pay ${course.currency} ${formatPriceWithDecimals(paymentAmount)} Now`}
-            onSuccess={handleSuccess}
+            onSuccess={(ref) => handleSuccess(ref)}
             disabled={loading || !isDisclosureAcknowledged}
           />
         </div>

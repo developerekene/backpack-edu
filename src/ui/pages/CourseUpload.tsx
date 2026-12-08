@@ -2,13 +2,13 @@
 import { useState, useEffect } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useAppContext } from "../../store/AppContext";
-import { useAuth } from "../../store/AuthContext";
+import { useAuth, getRoleSwitchCooldown, getRoleSwitchEligibility } from "../../store/AuthContext";
 import { CourseModule, CourseModuleItem, CourseSection, CourseFAQ } from "../../types";
-import { KnowledgeCityBanner } from "../components/instructor/KnowledgeCityBanner";
 import { PaystackSubaccountOnboarding } from "../components/PaystackSubaccountOnboarding";
 import { SpeechToTextButton } from "../components/SpeechToTextButton";
 import { FileUpload } from "../components/FileUpload";
 import { CustomAlert } from "../components/CustomAlert";
+import { RoleSwitchModal } from "../components/RoleSwitchModal";
 import { generateId } from "../../lib/id";
 import { isSuperAdminUser } from "../../lib/approval";
 import {
@@ -18,6 +18,7 @@ import {
   Building2,
   ShieldAlert,
   ArrowLeft,
+  ArrowLeftRight,
   RotateCcw,
   Check,
   HeartHandshake,
@@ -53,9 +54,10 @@ const getCourseUploadDraft = () => {
 
 const CourseUpload = () => {
   const navigate = useNavigate();
-  const { addCourse, orgMembers, organizations, courses, updateOrgMember, notifySuperAdmins } = useAppContext();
+  const { addCourse, orgMembers, organizations, courses, enrollmentRequests, updateOrgMember, notifySuperAdmins } = useAppContext();
   const { currentUser } = useAuth();
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const [showRoleSwitchModal, setShowRoleSwitchModal] = useState(false);
 
   const initialDraft = getCourseUploadDraft();
 
@@ -313,22 +315,72 @@ const CourseUpload = () => {
       currentUser.role !== "instructor" &&
       !isSuperAdmin)
   ) {
+    const switchCooldown = getRoleSwitchCooldown(currentUser?.lastRoleSwitchAt);
+    const switchEligibility = getRoleSwitchEligibility(
+      currentUser,
+      courses,
+      orgMembers,
+      enrollmentRequests,
+    );
+    const isStudentAccount = currentUser?.role === "student";
+    const canSwitchToInstructor =
+      isStudentAccount && switchCooldown.canSwitch && switchEligibility.eligible;
+
     return (
       <div className="w-full min-h-[70vh] flex items-center justify-center p-4 font-body">
-        <div className="max-w-xl text-center space-y-6">
-          <div className="w-20 h-20 bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 rounded-3xl flex items-center justify-center mx-auto border border-amber-200 dark:border-amber-800/60 shadow-xs">
-            <ShieldAlert className="w-10 h-10" />
+        <div className="max-w-lg w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl p-6 sm:p-8 text-center space-y-5 shadow-sm">
+          <div className="w-14 h-14 bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 rounded-2xl flex items-center justify-center mx-auto border border-amber-200 dark:border-amber-800/60">
+            <ShieldAlert className="w-7 h-7" />
           </div>
-          <h2 className="text-2xl font-bold text-slate-900 dark:text-white font-heading">
-            Individual Uploads Restricted
-          </h2>
-          <p className="text-slate-600 dark:text-slate-400 text-sm max-w-md mx-auto">
-            Backpack is an institutional learning platform. Only verified partner
-            organizations and affiliated instructors with organizational
-            permission can upload courses.
-          </p>
-          <KnowledgeCityBanner variant="instructor" />
+          <div className="space-y-2">
+            <h2 className="text-xl font-bold text-slate-900 dark:text-white font-heading">
+              {isStudentAccount ? "Instructor Account Required" : "Course Creation Restricted"}
+            </h2>
+            <p className="text-slate-600 dark:text-slate-300 text-xs sm:text-sm leading-relaxed">
+              {isStudentAccount
+                ? "Student accounts cannot create, teach, or manage courses. Switch to an Instructor account to create and teach courses."
+                : "Sign in with an organization or instructor account to create courses."}
+            </p>
+          </div>
+
+          {isStudentAccount && !canSwitchToInstructor && (
+            <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-200 text-left">
+              {!switchEligibility.eligible
+                ? switchEligibility.reason
+                : switchCooldown.message}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            {isStudentAccount && (
+              <button
+                type="button"
+                onClick={() => setShowRoleSwitchModal(true)}
+                className="px-5 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs font-bold transition inline-flex items-center gap-2 cursor-pointer font-heading"
+              >
+                <ArrowLeftRight className="w-4 h-4" />
+                <span>
+                  {canSwitchToInstructor ? "Switch to Instructor" : "View Switch Status"}
+                </span>
+              </button>
+            )}
+            <Link
+              to="/explore"
+              className="px-5 py-2.5 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 rounded-xl text-xs font-bold transition font-heading"
+            >
+              Browse Courses
+            </Link>
+          </div>
         </div>
+
+        <RoleSwitchModal
+          isOpen={showRoleSwitchModal}
+          onClose={() => setShowRoleSwitchModal(false)}
+          mode="restriction"
+          targetRole="instructor"
+          restrictionTitle="Instructor Account Required"
+          restrictionMessage="Student accounts cannot teach or create courses."
+        />
       </div>
     );
   }
@@ -402,6 +454,15 @@ const CourseUpload = () => {
     );
   });
 
+  const matchedStudentInSearch = orgMembers.find((m) => {
+    const q = instructorEmailSearch.trim().toLowerCase();
+    if (q.length < 2) return false;
+    return (
+      m.role === "student" &&
+      (m.email?.toLowerCase().includes(q) || m.name?.toLowerCase().includes(q))
+    );
+  });
+
   // If an instructor is logged in but has NO affiliated organization with permission, block individual upload
   if (currentUser.role === "instructor" && approvedOrgs.length === 0) {
     return (
@@ -436,7 +497,6 @@ const CourseUpload = () => {
             </Link>
           </div>
         </div>
-        <KnowledgeCityBanner variant="instructor" />
       </div>
     );
   }
@@ -1916,7 +1976,9 @@ const CourseUpload = () => {
                       <div className="pt-2">
                         {matchingPlatformInstructors.length === 0 ? (
                           <p className="text-xs text-slate-500 dark:text-slate-400 italic">
-                            No matching approved instructor found for "{instructorEmailSearch}". You can enter details manually below.
+                            {matchedStudentInSearch
+                              ? `"${matchedStudentInSearch.email || matchedStudentInSearch.name}" is registered as a Student account and cannot be assigned as a course instructor.`
+                              : `No matching approved instructor found for "${instructorEmailSearch}". You can enter details manually below.`}
                           </p>
                         ) : (
                           <div className="space-y-1.5 max-h-36 overflow-y-auto">
@@ -2579,6 +2641,12 @@ const CourseUpload = () => {
                       <X className="w-4 h-4" />
                     </button>
                   </div>
+                )}
+
+                {!isSuperAdminUser(currentUser) && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Note: Submitted courses require Super Admin approval before being published.
+                  </p>
                 )}
 
                 <div className="flex gap-3 pt-6 mt-4 border-t border-slate-200 dark:border-slate-700">

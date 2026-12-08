@@ -475,6 +475,9 @@ const ExploreOrgs = () => {
       navigate("/login");
       return;
     }
+    if (currentUser.role !== "student") {
+      return;
+    }
     await addEnrollmentRequest({
       id: generateId("req"),
       userId: currentUser.id,
@@ -878,12 +881,22 @@ const ExploreOrgs = () => {
                                   navigate("/login");
                                   return;
                                 }
+                                if (currentUser.role === "instructor") {
+                                  setAlertConfig({
+                                    isOpen: true,
+                                    title: "Instructor Account Restriction",
+                                    message:
+                                      "Instructor accounts cannot apply or enroll in courses to learn. Switch to a Student account if eligible.",
+                                    type: "info",
+                                  });
+                                  return;
+                                }
                                 if (currentUser.role === "organization") {
                                   setAlertConfig({
                                     isOpen: true,
-                                    title: "Role Restriction",
+                                    title: "Organization Account Restriction",
                                     message:
-                                      "Only student and instructor accounts can apply for courses.",
+                                      "Organization accounts cannot apply for courses as students.",
                                     type: "info",
                                   });
                                   return;

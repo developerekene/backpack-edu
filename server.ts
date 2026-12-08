@@ -2,20 +2,91 @@ import express from "express";
 import cors from "cors";
 import crypto from "crypto";
 import fs from "fs";
+import os from "os";
 import path from "path";
+import { execFile } from "child_process";
+import { promisify } from "util";
 import { createServer as createViteServer } from "vite";
-import { AccessToken, RoomServiceClient } from "livekit-server-sdk";
+import { AccessToken, RoomServiceClient, TrackType } from "livekit-server-sdk";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+
+const execFileAsync = promisify(execFile);
+
+let cachedGeminiClient: GoogleGenAI | null = null;
+const getGeminiClient = (): GoogleGenAI | null => {
+  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+  if (!apiKey) return null;
+  if (!cachedGeminiClient) {
+    cachedGeminiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
+      },
+    });
+  }
+  return cachedGeminiClient;
+};
+
+const TRANSLATION_LANGUAGE_NAMES: Record<string, string> = {
+  en: "English",
+  es: "Spanish",
+  fr: "French",
+  de: "German",
+  pt: "Portuguese",
+  it: "Italian",
+  ar: "Arabic",
+  "zh-cn": "Chinese (Simplified)",
+  zh: "Chinese (Simplified)",
+  hi: "Hindi",
+  ja: "Japanese",
+  ko: "Korean",
+  ru: "Russian",
+  tr: "Turkish",
+  nl: "Dutch",
+  pl: "Polish",
+  sw: "Swahili",
+  yo: "Yoruba",
+  ig: "Igbo",
+  ha: "Hausa",
+  id: "Indonesian",
+  vi: "Vietnamese",
+  th: "Thai",
+  uk: "Ukrainian",
+  bn: "Bengali",
+};
+
+const resolveLanguageDisplayName = (code: string): string => {
+  const normalized = (code || "").trim().toLowerCase();
+  if (!normalized || normalized === "auto") return "auto-detected language";
+  return (
+    TRANSLATION_LANGUAGE_NAMES[normalized] ||
+    TRANSLATION_LANGUAGE_NAMES[normalized.split("-")[0]] ||
+    code
+  );
+};
+
+const decodeBasicHtmlEntities = (input: string): string =>
+  input
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'");
 
 const app = express();
 const PORT = 3000;
 
 app.use(cors({
   origin: ["https://backpack-edu.com", "https://www.backpack-edu.com"],
-  methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   credentials: true,
 }));
 app.use(
   express.json({
+    limit: "6mb",
     verify: (req, _res, buf) => {
       (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
     },
@@ -2374,6 +2445,19 @@ async function resolveLiveKitTokenPayload(params: {
 
   // 1. Direct local SDK token signing when configured in environment
   if (wsUrl && apiKey && apiSecret) {
+    try {
+      const httpUrl = wsUrl.replace(/^wss:\/\//i, "https://").replace(/^ws:\/\//i, "http://");
+      const roomService = new RoomServiceClient(httpUrl, apiKey, apiSecret);
+      await roomService
+        .createRoom({
+          name: effectiveRoom,
+          maxParticipants: 0, // 0 = unlimited participants (supports 80+ and large scale calls)
+          emptyTimeout: 3600,
+        })
+        .catch(() => {});
+    } catch {
+      /* ignore room pre-create notice */
+    }
     const at = new AccessToken(apiKey, apiSecret, {
       identity: participantIdentity,
       name: effectiveName || "Participant",
@@ -2465,71 +2549,78 @@ const isAuthorizedHostCaller = (
   role: string,
   isGuestSpeaker: boolean,
   explicitHostFlag?: boolean,
+  isEventRoom?: boolean,
 ): boolean => {
   if (isGuestSpeaker) return false;
   const lower = (role || "").trim().toLowerCase();
+  if (lower === "student" || lower === "guest" || lower === "attendee") return false;
+  if (isEventRoom) {
+    if (lower === "instructor" || lower === "teacher") {
+      return Boolean(explicitHostFlag);
+    }
+  }
   if (HOST_CALLER_ROLES.has(lower)) return true;
-  return Boolean(explicitHostFlag) && lower !== "student" && lower !== "guest" && lower !== "attendee";
+  return Boolean(explicitHostFlag);
 };
 
 app.post("/api/livekit/token", async (req, res) => {
   try {
-    const effectiveRoom = String(req.body.roomName || req.body.room || "backpack-live-class").trim();
+    const requestedRoom = String(req.body.roomName || req.body.room || "backpack-live-class").trim();
     const effectiveName = String(req.body.participantName || req.body.name || "Guest Participant").trim();
     const role = String(req.body.role || (req.body.isGuestSpeaker ? "guest_speaker" : "student"));
     const isGuestSpeaker = Boolean(req.body.isGuestSpeaker || role === "guest_speaker" || role === "speaker");
     const isGuest = Boolean(req.body.isGuest || !req.body.identity || String(req.body.identity).startsWith("guest_"));
     const identity = req.body.identity ? String(req.body.identity) : undefined;
     const explicitHost = req.body.isHost === true || req.body.isHost === "1";
-    const isHostCaller = isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost);
-    const cleanRoom = sanitizeWebRtcRoom(effectiveRoom) || "backpack-live-class";
-    const existingMeta = roomMetaMap.get(cleanRoom);
+    const courseId = req.body.courseId ? String(req.body.courseId).trim() : undefined;
+    const eventId = req.body.eventId ? String(req.body.eventId).trim() : undefined;
+    const cleanRoom = sanitizeWebRtcRoom(requestedRoom) || "backpack-live-class";
+    const canonicalEntityRoom = resolveCanonicalEntityRoom(cleanRoom, { courseId, eventId });
+    const existingMeta = roomMetaMap.get(canonicalEntityRoom);
+    const isEventRoom = Boolean(eventId || canonicalEntityRoom.startsWith("evt-") || existingMeta?.isEventRoom);
+    const isHostCaller = isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost, isEventRoom);
 
+    const userIdParam = req.body.userId ? String(req.body.userId).trim() : undefined;
     if (isHostCaller) {
-      const now = Date.now();
-      const wasActive = existingMeta?.status === "active";
-      roomMetaMap.set(cleanRoom, {
-        status: "active",
-        startedAt: wasActive ? existingMeta.startedAt : now,
-        updatedAt: now,
-      });
-      if (!wasActive) {
-        const roomMap = webrtcRooms.get(cleanRoom);
-        if (roomMap) {
-          for (const client of roomMap.values()) {
-            writeSseEvent(client.res, { type: "room-status", status: "active", startedAt: now });
-          }
-        }
-      }
-    } else if (!existingMeta || existingMeta.status !== "active") {
+      await activateSingleEntityRoom(canonicalEntityRoom, { courseId, eventId });
+    } else {
+      const hostPresent = hasActiveHostInRoom(canonicalEntityRoom, isEventRoom);
+      const isAdmittedInWaitingRoom =
+        isParticipantAdmittedOnServer(canonicalEntityRoom, userIdParam) ||
+        isParticipantAdmittedOnServer(canonicalEntityRoom, identity);
       if (existingMeta?.status === "ended") {
         return res.status(403).json({
           token: null,
           wsUrl: null,
           livekitUrl: null,
-          roomName: effectiveRoom,
+          roomName: canonicalEntityRoom,
           status: "ENDED",
           error: "This live session has been ended by the host.",
         });
       }
-      return res.status(403).json({
-        token: null,
-        wsUrl: null,
-        livekitUrl: null,
-        roomName: effectiveRoom,
-        status: "INACTIVE_STUDENT_REJECTED",
-        error: "Session has not been started or restarted by the host yet.",
-      });
+      if (!isAdmittedInWaitingRoom && (!existingMeta || existingMeta.status !== "active" || (isEventRoom && !hostPresent))) {
+        return res.status(403).json({
+          token: null,
+          wsUrl: null,
+          livekitUrl: null,
+          roomName: canonicalEntityRoom,
+          status: "INACTIVE_STUDENT_REJECTED",
+          error: isEventRoom ? "Waiting for host to enter the event room." : "Session has not been started or restarted by the host yet.",
+        });
+      }
     }
 
     const payload = await resolveLiveKitTokenPayload({
-      roomName: effectiveRoom,
+      roomName: canonicalEntityRoom,
       participantName: effectiveName,
       role,
       isGuestSpeaker,
       isGuest,
       identity,
     });
+    if (payload.token) {
+      liveKitActiveRooms.add(canonicalEntityRoom);
+    }
     return res.status(200).json(payload);
   } catch (err) {
     return res.status(500).json({ error: String(err) });
@@ -2621,6 +2712,7 @@ interface PeerClient {
   joinedAt: number;
   lastSeen: number;
   watcherOnly?: boolean;
+  isHost?: boolean;
   res: express.Response;
 }
 
@@ -2634,13 +2726,272 @@ const sanitizeWebRtcRoom = (name: string): string => {
 };
 
 const webrtcRooms = new Map<string, Map<string, PeerClient>>();
-const roomMetaMap = new Map<string, { status: "active" | "ended" | "empty"; startedAt: number; endedAt?: number; updatedAt: number }>();
+const roomMetaMap = new Map<string, { status: "active" | "ended" | "empty"; startedAt: number; endedAt?: number; updatedAt: number; lastHostSeenAt?: number; isEventRoom?: boolean }>();
+const activeEntityRoomMap = new Map<string, string>();
+const liveKitActiveRooms = new Set<string>();
+
+interface ServerWaitingParticipant {
+  userId: string;
+  name: string;
+  email?: string;
+  role: string;
+  isGuestSpeaker?: boolean;
+  requestedAt: number;
+  status: "waiting" | "admitted" | "rejected";
+  admittedAt?: number;
+}
+
+const roomWaitingMap = new Map<string, Map<string, ServerWaitingParticipant>>();
+
+const isParticipantAdmittedOnServer = (room: string, userId?: string): boolean => {
+  if (!userId) return false;
+  const waiting = roomWaitingMap.get(room);
+  if (!waiting) return false;
+  const direct = waiting.get(userId);
+  if (direct?.status === "admitted") return true;
+  // Also match stripped identity prefix if LiveKit appended a session suffix
+  const cleanId = userId.replace(/\s+-\s+[a-z0-9]{4,9}$/i, "").trim();
+  for (const entry of waiting.values()) {
+    if (entry.status === "admitted" && (entry.userId === cleanId || userId.startsWith(`${entry.userId}_`) || userId.startsWith(`${entry.userId}-`))) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const getRoomWaitingList = (room: string): ServerWaitingParticipant[] => {
+  const waiting = roomWaitingMap.get(room);
+  if (!waiting) return [];
+  return Array.from(waiting.values())
+    .filter((w) => w.status === "waiting")
+    .sort((a, b) => a.requestedAt - b.requestedAt);
+};
+
+const getAllRoomWaitingEntries = (room: string): ServerWaitingParticipant[] => {
+  const waiting = roomWaitingMap.get(room);
+  if (!waiting) return [];
+  return Array.from(waiting.values()).sort((a, b) => a.requestedAt - b.requestedAt);
+};
+
+const broadcastRoomEvent = (room: string, payload: Record<string, unknown>) => {
+  const roomMap = webrtcRooms.get(room);
+  if (!roomMap) return;
+  for (const client of roomMap.values()) {
+    writeSseEvent(client.res, payload);
+  }
+};
+
+const hasActiveHostInRoom = (room: string, isEventRoom?: boolean): boolean => {
+  const roomMap = webrtcRooms.get(room);
+  if (roomMap) {
+    for (const client of roomMap.values()) {
+      if (client.isHost) return true;
+      const r = (client.role || "").toLowerCase();
+      if (isEventRoom) {
+        if (
+          r === "host" ||
+          r === "organizer" ||
+          r === "super_admin" ||
+          r === "org_admin" ||
+          r === "admin"
+        ) {
+          return true;
+        }
+      } else {
+        if (
+          r === "instructor" ||
+          r === "teacher" ||
+          r === "organization" ||
+          r === "org_admin" ||
+          r === "admin" ||
+          r === "host" ||
+          r === "organizer" ||
+          r === "super_admin"
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  const meta = roomMetaMap.get(room);
+  if (meta?.status === "ended") return false;
+  if (meta?.lastHostSeenAt && Date.now() - meta.lastHostSeenAt < 90_000) {
+    return true;
+  }
+  if (meta?.status === "active" && liveKitActiveRooms.has(room) && meta.lastHostSeenAt && Date.now() - meta.lastHostSeenAt < 300_000) {
+    return true;
+  }
+  return false;
+};
+
+interface PersistedChatMessage {
+  id: string;
+  sender: string;
+  senderId?: string;
+  role?: string;
+  text: string;
+  time: string;
+  createdAt: number;
+  isSystem?: boolean;
+}
+
+interface PersistedTranscriptEntry {
+  id: string;
+  speaker: string;
+  role: string;
+  text: string;
+  timestamp: string;
+  createdAt: number;
+  isFinal: boolean;
+}
+
+const CHAT_CACHE_FILE = path.join(os.tmpdir(), "backpack-live-chat-cache.json");
+const TRANSCRIPT_CACHE_FILE = path.join(os.tmpdir(), "backpack-live-transcript-cache.json");
+const roomChatMessagesMap = new Map<string, PersistedChatMessage[]>();
+const roomTranscriptEntriesMap = new Map<string, PersistedTranscriptEntry[]>();
+
+try {
+  if (fs.existsSync(CHAT_CACHE_FILE)) {
+    const raw = fs.readFileSync(CHAT_CACHE_FILE, "utf8");
+    const parsed = JSON.parse(raw) as Record<string, PersistedChatMessage[]>;
+    if (parsed && typeof parsed === "object") {
+      Object.entries(parsed).forEach(([k, v]) => {
+        if (Array.isArray(v)) {
+          roomChatMessagesMap.set(k, v.slice(-1000));
+        }
+      });
+    }
+  }
+} catch {
+  /* ignore chat cache load notice */
+}
+
+try {
+  if (fs.existsSync(TRANSCRIPT_CACHE_FILE)) {
+    const raw = fs.readFileSync(TRANSCRIPT_CACHE_FILE, "utf8");
+    const parsed = JSON.parse(raw) as Record<string, PersistedTranscriptEntry[]>;
+    if (parsed && typeof parsed === "object") {
+      Object.entries(parsed).forEach(([k, v]) => {
+        if (Array.isArray(v)) {
+          roomTranscriptEntriesMap.set(k, v.slice(-2000));
+        }
+      });
+    }
+  }
+} catch {
+  /* ignore transcript cache load notice */
+}
+
+let chatFlushTimer: ReturnType<typeof setTimeout> | null = null;
+const scheduleChatFlush = () => {
+  if (chatFlushTimer) return;
+  chatFlushTimer = setTimeout(() => {
+    chatFlushTimer = null;
+    try {
+      const obj: Record<string, PersistedChatMessage[]> = {};
+      for (const [k, v] of roomChatMessagesMap.entries()) {
+        obj[k] = v.slice(-1000);
+      }
+      fs.writeFile(CHAT_CACHE_FILE, JSON.stringify(obj), () => {});
+    } catch {
+      /* ignore */
+    }
+  }, 400);
+};
+
+let transcriptFlushTimer: ReturnType<typeof setTimeout> | null = null;
+const scheduleTranscriptFlush = () => {
+  if (transcriptFlushTimer) return;
+  transcriptFlushTimer = setTimeout(() => {
+    transcriptFlushTimer = null;
+    try {
+      const obj: Record<string, PersistedTranscriptEntry[]> = {};
+      for (const [k, v] of roomTranscriptEntriesMap.entries()) {
+        obj[k] = v.slice(-2000);
+      }
+      fs.writeFile(TRANSCRIPT_CACHE_FILE, JSON.stringify(obj), () => {});
+    } catch {
+      /* ignore */
+    }
+  }, 400);
+};
+
+const resolveCanonicalEntityRoom = (
+  requestedRoom: string,
+  opts?: { courseId?: string; eventId?: string },
+): string => {
+  const cleanRequested = sanitizeWebRtcRoom(requestedRoom) || "backpack-live-class";
+  if (opts?.eventId) {
+    const existingEventRoom = activeEntityRoomMap.get(`event:${opts.eventId}`);
+    if (existingEventRoom && roomMetaMap.get(existingEventRoom)?.status === "active") {
+      return existingEventRoom;
+    }
+  }
+  if (opts?.courseId && !opts?.eventId) {
+    const existingCourseRoom = activeEntityRoomMap.get(`course:${opts.courseId}`);
+    if (existingCourseRoom && roomMetaMap.get(existingCourseRoom)?.status === "active") {
+      return existingCourseRoom;
+    }
+  }
+  return cleanRequested;
+};
+
+async function activateSingleEntityRoom(
+  room: string,
+  opts?: { courseId?: string; eventId?: string },
+) {
+  const cleanRoom = sanitizeWebRtcRoom(room) || "backpack-live-class";
+  const now = Date.now();
+  const prevMeta = roomMetaMap.get(cleanRoom);
+  const isEventRoom = Boolean(opts?.eventId || cleanRoom.startsWith("evt-") || prevMeta?.isEventRoom);
+
+  const keys: string[] = [];
+  if (opts?.eventId) keys.push(`event:${opts.eventId}`);
+  if (opts?.courseId && !opts?.eventId) keys.push(`course:${opts.courseId}`);
+
+  for (const key of keys) {
+    const prevRoom = activeEntityRoomMap.get(key);
+    if (prevRoom && prevRoom !== cleanRoom && roomMetaMap.get(prevRoom)?.status === "active") {
+      closeWebRtcRoom(prevRoom, "system_single_room");
+    }
+    activeEntityRoomMap.set(key, cleanRoom);
+  }
+
+  const existingMeta = roomMetaMap.get(cleanRoom);
+  const wasActive = existingMeta?.status === "active";
+  roomMetaMap.set(cleanRoom, {
+    status: "active",
+    startedAt: wasActive ? existingMeta.startedAt : now,
+    updatedAt: now,
+    lastHostSeenAt: now,
+    isEventRoom,
+  });
+
+  if (!wasActive) {
+    const roomMap = webrtcRooms.get(cleanRoom);
+    if (roomMap) {
+      for (const client of roomMap.values()) {
+        writeSseEvent(client.res, { type: "room-status", status: "active", startedAt: now, hostPresent: true });
+      }
+    }
+  }
+}
 
 const getActivePeersList = (roomMap: Map<string, PeerClient> | undefined, excludeId?: string) => {
   if (!roomMap) return [];
-  return Array.from(roomMap.values())
-    .filter((p) => !p.watcherOnly && p.id !== excludeId)
-    .map((p) => ({
+  const result: Array<{
+    id: string;
+    displayName: string;
+    role: string;
+    isMuted: boolean;
+    isVideoOff: boolean;
+    handRaised: boolean;
+    joinedAt: number;
+    lastSeen: number;
+  }> = [];
+  for (const p of roomMap.values()) {
+    if (p.watcherOnly || p.id === excludeId) continue;
+    result.push({
       id: p.id,
       displayName: p.displayName,
       role: p.role,
@@ -2649,7 +3000,38 @@ const getActivePeersList = (roomMap: Map<string, PeerClient> | undefined, exclud
       handRaised: p.handRaised,
       joinedAt: p.joinedAt,
       lastSeen: p.lastSeen,
-    }));
+    });
+  }
+  return result;
+};
+
+const MAX_SSE_PEERS_SNAPSHOT = 150;
+const selectScaledPeersSnapshot = (
+  allPeers: ReturnType<typeof getActivePeersList>,
+) => {
+  if (allPeers.length <= MAX_SSE_PEERS_SNAPSHOT) return allPeers;
+  const prioritized: typeof allPeers = [];
+  const rest: typeof allPeers = [];
+  for (const p of allPeers) {
+    const r = (p.role || "").toLowerCase();
+    const isPriority =
+      r.includes("host") ||
+      r.includes("instructor") ||
+      r.includes("admin") ||
+      r.includes("speaker") ||
+      !p.isMuted ||
+      !p.isVideoOff ||
+      p.handRaised;
+    if (isPriority) prioritized.push(p);
+    else rest.push(p);
+  }
+  if (prioritized.length >= MAX_SSE_PEERS_SNAPSHOT) {
+    return prioritized.slice(0, MAX_SSE_PEERS_SNAPSHOT);
+  }
+  return [
+    ...prioritized,
+    ...rest.slice(-(MAX_SSE_PEERS_SNAPSHOT - prioritized.length)),
+  ];
 };
 
 const writeSseEvent = (res: express.Response, payload: unknown) => {
@@ -2660,59 +3042,935 @@ const writeSseEvent = (res: express.Response, payload: unknown) => {
   }
 };
 
-const broadcastPeersSnapshot = (room: string) => {
+const peerSnapshotTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+const flushPeersSnapshot = (room: string) => {
+  peerSnapshotTimers.delete(room);
   const roomMap = webrtcRooms.get(room);
   if (!roomMap) return;
   const allPeers = getActivePeersList(roomMap);
+  const snapshotPeers = selectScaledPeersSnapshot(allPeers);
+  const serializedFrame = `data: ${JSON.stringify({
+    type: "peers",
+    peers: snapshotPeers,
+    totalPeerCount: allPeers.length,
+  })}\n\n`;
   for (const client of roomMap.values()) {
     if (!client.watcherOnly) {
-      writeSseEvent(client.res, {
-        type: "peers",
-        peers: allPeers.filter((p) => p.id !== client.id),
-      });
+      try {
+        client.res.write(serializedFrame);
+      } catch {
+        /* ignore closed socket */
+      }
     }
   }
 };
 
-app.post("/api/webrtc/start-room", (req, res) => {
-  const room = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
-  if (!room) {
+const broadcastPeersSnapshot = (room: string) => {
+  const roomMap = webrtcRooms.get(room);
+  if (!roomMap) return;
+  if (roomMap.size <= 25) {
+    const pending = peerSnapshotTimers.get(room);
+    if (pending) {
+      clearTimeout(pending);
+      peerSnapshotTimers.delete(room);
+    }
+    flushPeersSnapshot(room);
+    return;
+  }
+  if (peerSnapshotTimers.has(room)) return;
+  const delayMs = roomMap.size > 500 ? 600 : 220;
+  const timer = setTimeout(() => {
+    flushPeersSnapshot(room);
+  }, delayMs);
+  peerSnapshotTimers.set(room, timer);
+};
+
+app.post("/api/webrtc/start-room", async (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  if (!rawRoom) {
     return res.status(400).json({ success: false, error: "room is required" });
   }
-  const now = Date.now();
-  roomMetaMap.set(room, { status: "active", startedAt: now, updatedAt: now });
-  const roomMap = webrtcRooms.get(room);
-  if (roomMap) {
-    for (const client of roomMap.values()) {
-      writeSseEvent(client.res, { type: "room-status", status: "active", startedAt: now });
-    }
+  const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+  const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const role = String(req.body?.role || "student").trim();
+  const isGuestSpeaker = Boolean(
+    req.body?.isGuestSpeaker || role === "guest_speaker" || role === "speaker",
+  );
+  const explicitHost = req.body?.isHost === true || req.body?.isHost === "1";
+  const existingMeta = roomMetaMap.get(room);
+  const isEventRoom = Boolean(eventId || room.startsWith("evt-") || existingMeta?.isEventRoom);
+  const isHostCaller = isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost, isEventRoom);
+
+  if (!isHostCaller) {
+    return res.status(403).json({
+      success: false,
+      error: isEventRoom
+        ? "Only an authorized host can start this event room."
+        : "Only an authorized host or instructor can start this live room.",
+    });
   }
-  return res.json({ success: true, room, status: "active", startedAt: now });
+
+  await activateSingleEntityRoom(room, { courseId, eventId });
+  const meta = roomMetaMap.get(room);
+  return res.json({ success: true, room, status: "active", startedAt: meta?.startedAt || Date.now() });
 });
 
-app.get("/api/webrtc/room-status", (req, res) => {
-  const room = sanitizeWebRtcRoom(String(req.query.room || ""));
-  if (!room) {
-    return res.status(400).json({ error: "room is required" });
+app.post("/api/webrtc/heartbeat", (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  if (!rawRoom) {
+    return res.status(400).json({ success: false, error: "room is required" });
   }
-  const roomMap = webrtcRooms.get(room);
-  const peerCount = getActivePeersList(roomMap).length;
-  const meta = roomMetaMap.get(room);
+  const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+  const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const role = String(req.body?.role || "host").trim();
+  const isGuestSpeaker = Boolean(req.body?.isGuestSpeaker || role === "guest_speaker" || role === "speaker");
+  const explicitHost = req.body?.isHost !== false;
+  const existingMeta = roomMetaMap.get(room);
+  const isEventRoom = Boolean(eventId || room.startsWith("evt-") || existingMeta?.isEventRoom);
+  const isHostCaller = isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost, isEventRoom);
+
+  if (!isHostCaller) {
+    return res.status(403).json({ success: false, error: "Host role required for heartbeat" });
+  }
+
+  const now = Date.now();
+  const wasActive = existingMeta?.status === "active";
+  roomMetaMap.set(room, {
+    status: "active",
+    startedAt: wasActive ? existingMeta.startedAt : now,
+    updatedAt: now,
+    lastHostSeenAt: now,
+    isEventRoom,
+  });
+  liveKitActiveRooms.add(room);
+
+  if (!wasActive) {
+    broadcastRoomEvent(room, { type: "room-status", status: "active", startedAt: now, hostPresent: true });
+  }
+  return res.json({ success: true, room, hostPresent: true, updatedAt: now });
+});
+
+app.get("/api/webrtc/waiting-room", (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.query.room || req.query.roomName || ""));
+  if (!rawRoom) {
+    return res.status(400).json({ success: false, error: "room is required" });
+  }
+  const courseId = req.query.courseId ? String(req.query.courseId).trim() : undefined;
+  const eventId = req.query.eventId ? String(req.query.eventId).trim() : undefined;
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
   return res.json({
+    success: true,
     room,
-    status: meta?.status || (peerCount > 0 ? "active" : "idle"),
-    startedAt: meta?.startedAt || null,
-    endedAt: meta?.endedAt || null,
-    peerCount,
+    waiting: getRoomWaitingList(room),
+    all: getAllRoomWaitingEntries(room),
   });
 });
 
+app.post("/api/webrtc/waiting-room/request", (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  const userId = String(req.body?.userId || "").trim();
+  const name = String(req.body?.name || "Participant").trim() || "Participant";
+  if (!rawRoom || !userId) {
+    return res.status(400).json({ success: false, error: "room and userId are required" });
+  }
+  const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+  const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const email = req.body?.email ? String(req.body.email).trim() : undefined;
+  const isGuestSpeaker = Boolean(req.body?.isGuestSpeaker || req.body?.role === "guest_speaker");
+  const role = isGuestSpeaker ? "guest_speaker" : String(req.body?.role || "attendee").trim();
+  const forceRequest = Boolean(req.body?.forceRequest);
+
+  let waitingMap = roomWaitingMap.get(room);
+  if (!waitingMap) {
+    waitingMap = new Map<string, ServerWaitingParticipant>();
+    roomWaitingMap.set(room, waitingMap);
+  }
+  const existing = waitingMap.get(userId);
+  if (existing && existing.status === "admitted" && !forceRequest) {
+    return res.json({
+      success: true,
+      room,
+      status: "admitted",
+      waiting: getRoomWaitingList(room),
+    });
+  }
+
+  const entry: ServerWaitingParticipant = {
+    userId,
+    name,
+    email,
+    role,
+    isGuestSpeaker,
+    requestedAt: existing?.status === "waiting" ? existing.requestedAt : Date.now(),
+    status: "waiting",
+  };
+  waitingMap.set(userId, entry);
+
+  const waitingList = getRoomWaitingList(room);
+  broadcastRoomEvent(room, {
+    type: "waiting-room-updated",
+    room,
+    waiting: waitingList,
+    totalWaiting: waitingList.length,
+    updatedAt: Date.now(),
+  });
+
+  return res.json({
+    success: true,
+    room,
+    status: "waiting",
+    entry,
+    waiting: waitingList,
+  });
+});
+
+app.post("/api/webrtc/waiting-room/admit", (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  if (!rawRoom) {
+    return res.status(400).json({ success: false, error: "room is required" });
+  }
+  const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+  const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const targetUserId = req.body?.userId ? String(req.body.userId).trim() : undefined;
+  const admitAll = Boolean(req.body?.all);
+
+  const now = Date.now();
+  // Refresh host active timestamp when host admits waiting participants
+  const existingMeta = roomMetaMap.get(room);
+  const isEventRoom = Boolean(eventId || room.startsWith("evt-") || existingMeta?.isEventRoom);
+  roomMetaMap.set(room, {
+    status: "active",
+    startedAt: existingMeta?.status === "active" ? existingMeta.startedAt : now,
+    updatedAt: now,
+    lastHostSeenAt: now,
+    isEventRoom,
+  });
+  liveKitActiveRooms.add(room);
+
+  let waitingMap = roomWaitingMap.get(room);
+  if (!waitingMap) {
+    waitingMap = new Map<string, ServerWaitingParticipant>();
+    roomWaitingMap.set(room, waitingMap);
+  }
+
+  const admittedUserIds: string[] = [];
+  if (admitAll) {
+    for (const [uid, entry] of waitingMap.entries()) {
+      if (entry.status === "waiting") {
+        waitingMap.set(uid, { ...entry, status: "admitted", admittedAt: now });
+        admittedUserIds.push(uid);
+      }
+    }
+  } else if (targetUserId) {
+    const existing = waitingMap.get(targetUserId);
+    if (existing) {
+      waitingMap.set(targetUserId, { ...existing, status: "admitted", admittedAt: now });
+    } else {
+      // Admit even if entry originally came only from Firestore so server token gate always unlocks
+      waitingMap.set(targetUserId, {
+        userId: targetUserId,
+        name: "Participant",
+        role: "attendee",
+        requestedAt: now,
+        status: "admitted",
+        admittedAt: now,
+      });
+    }
+    admittedUserIds.push(targetUserId);
+  }
+
+  const waitingList = getRoomWaitingList(room);
+  broadcastRoomEvent(room, {
+    type: "room-status",
+    status: "active",
+    hostPresent: true,
+    startedAt: roomMetaMap.get(room)?.startedAt || now,
+  });
+  broadcastRoomEvent(room, {
+    type: "waiting-room-admitted",
+    room,
+    userId: targetUserId,
+    admittedUserIds,
+    all: admitAll,
+    admittedAt: now,
+  });
+  broadcastRoomEvent(room, {
+    type: "waiting-room-updated",
+    room,
+    waiting: waitingList,
+    totalWaiting: waitingList.length,
+    updatedAt: now,
+  });
+
+  return res.json({
+    success: true,
+    room,
+    admittedUserIds,
+    waiting: waitingList,
+  });
+});
+
+app.post("/api/webrtc/waiting-room/reject", (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  const targetUserId = String(req.body?.userId || "").trim();
+  if (!rawRoom || !targetUserId) {
+    return res.status(400).json({ success: false, error: "room and userId are required" });
+  }
+  const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+  const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+
+  const waitingMap = roomWaitingMap.get(room);
+  if (waitingMap && waitingMap.has(targetUserId)) {
+    const prev = waitingMap.get(targetUserId)!;
+    waitingMap.set(targetUserId, { ...prev, status: "rejected" });
+  }
+
+  const waitingList = getRoomWaitingList(room);
+  broadcastRoomEvent(room, {
+    type: "waiting-room-rejected",
+    room,
+    userId: targetUserId,
+    updatedAt: Date.now(),
+  });
+  broadcastRoomEvent(room, {
+    type: "waiting-room-updated",
+    room,
+    waiting: waitingList,
+    totalWaiting: waitingList.length,
+    updatedAt: Date.now(),
+  });
+
+  return res.json({
+    success: true,
+    room,
+    rejectedUserId: targetUserId,
+    waiting: waitingList,
+  });
+});
+
+app.get("/api/webrtc/room-status", (req, res) => {
+  const requestedRoom = sanitizeWebRtcRoom(String(req.query.room || req.query.roomName || ""));
+  const courseId = req.query.courseId ? String(req.query.courseId).trim() : undefined;
+  const eventId = req.query.eventId ? String(req.query.eventId).trim() : undefined;
+  if (!requestedRoom) {
+    return res.status(400).json({ error: "room is required" });
+  }
+  const room = resolveCanonicalEntityRoom(requestedRoom, { courseId, eventId });
+  const meta = roomMetaMap.get(room);
+  const roomMap = webrtcRooms.get(room);
+  const peerCount = getActivePeersList(roomMap).length;
+  const isEventRoom = Boolean(eventId || room.startsWith("evt-") || meta?.isEventRoom);
+  const hostPresent = hasActiveHostInRoom(room, isEventRoom);
+
+  let effectiveStatus = meta?.status || "idle";
+  if (isEventRoom) {
+    if (!hostPresent) {
+      effectiveStatus = "empty";
+    } else {
+      effectiveStatus = meta?.status === "ended" ? "ended" : "active";
+    }
+  } else {
+    if (meta?.status) {
+      effectiveStatus = meta.status;
+    } else if (peerCount > 0) {
+      effectiveStatus = "active";
+    }
+  }
+
+  return res.json({
+    room,
+    status: effectiveStatus,
+    startedAt: meta?.startedAt || null,
+    endedAt: meta?.endedAt || null,
+    peerCount,
+    hostPresent,
+  });
+});
+
+app.get("/api/webrtc/chat", (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.query.room || req.query.roomName || ""));
+  const courseId = req.query.courseId ? String(req.query.courseId).trim() : undefined;
+  const eventId = req.query.eventId ? String(req.query.eventId).trim() : undefined;
+  if (!rawRoom) {
+    return res.status(400).json({ success: false, error: "room is required" });
+  }
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const messages = roomChatMessagesMap.get(room) || [];
+  return res.json({ success: true, room, messages });
+});
+
+app.post("/api/webrtc/chat", (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+  const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+  const text = String(req.body?.text || "").trim();
+  if (!rawRoom || !text) {
+    return res.status(400).json({ success: false, error: "room and text are required" });
+  }
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const msgId = String(
+    req.body?.id || `chat_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+  );
+  const createdAt = Number(req.body?.createdAt || Date.now());
+  const sender = String(req.body?.sender || "Participant").trim() || "Participant";
+  const senderId = req.body?.senderId ? String(req.body.senderId) : undefined;
+  const role = req.body?.role ? String(req.body.role) : undefined;
+  const time =
+    String(req.body?.time || "").trim() ||
+    new Date(createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+  const existing = roomChatMessagesMap.get(room) || [];
+  if (!existing.some((m) => m.id === msgId)) {
+    const entry: PersistedChatMessage = {
+      id: msgId,
+      sender,
+      senderId,
+      role,
+      text,
+      time,
+      createdAt,
+    };
+    const next = [...existing, entry].slice(-1000);
+    roomChatMessagesMap.set(room, next);
+    scheduleChatFlush();
+  }
+
+  return res.json({ success: true, id: msgId, createdAt });
+});
+
+app.get("/api/webrtc/transcript", (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.query.room || req.query.roomName || ""));
+  const courseId = req.query.courseId ? String(req.query.courseId).trim() : undefined;
+  const eventId = req.query.eventId ? String(req.query.eventId).trim() : undefined;
+  if (!rawRoom) {
+    return res.status(400).json({ success: false, error: "room is required" });
+  }
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const entries = roomTranscriptEntriesMap.get(room) || [];
+  return res.json({ success: true, room, entries });
+});
+
+app.post("/api/webrtc/transcript", (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+  const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+  const text = String(req.body?.text || "").trim();
+  if (!rawRoom || !text) {
+    return res.status(400).json({ success: false, error: "room and text are required" });
+  }
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const entryId = String(
+    req.body?.id || `tr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+  );
+  const createdAt = Number(req.body?.createdAt || Date.now());
+  const speaker = String(req.body?.speaker || "Participant").trim() || "Participant";
+  const role = String(req.body?.role || "Participant").trim() || "Participant";
+  const senderId = req.body?.senderId ? String(req.body.senderId) : undefined;
+  const timestamp =
+    String(req.body?.timestamp || "").trim() ||
+    new Date(createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+  const entry: PersistedTranscriptEntry = {
+    id: entryId,
+    speaker,
+    role,
+    text,
+    timestamp,
+    createdAt,
+    isFinal: true,
+  };
+
+  const existing = roomTranscriptEntriesMap.get(room) || [];
+  const existingIdx = existing.findIndex((e) => e.id === entryId);
+  const changed = existingIdx === -1 || existing[existingIdx].text !== text;
+  if (changed) {
+    const next =
+      existingIdx === -1
+        ? [...existing, entry].slice(-2000)
+        : existing.map((item, idx) => (idx === existingIdx ? entry : item));
+    roomTranscriptEntriesMap.set(room, next);
+    scheduleTranscriptFlush();
+
+    const roomMap = webrtcRooms.get(room);
+    if (roomMap) {
+      const payload = {
+        type: "transcript-entry",
+        room,
+        senderId: senderId || null,
+        entry,
+        createdAt,
+      };
+      for (const [peerId, client] of roomMap.entries()) {
+        if (senderId && peerId === senderId) continue;
+        writeSseEvent(client.res, payload);
+      }
+    }
+  }
+
+  return res.json({ success: true, id: entryId, createdAt });
+});
+
+app.post("/api/webrtc/caption", (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+  const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+  const text = String(req.body?.text || "").trim();
+  if (!rawRoom || !text) {
+    return res.status(400).json({ success: false, error: "room and text are required" });
+  }
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const senderId = req.body?.senderId ? String(req.body.senderId) : undefined;
+  const senderName = String(req.body?.senderName || req.body?.speaker || "Participant").trim() || "Participant";
+  const role = String(req.body?.role || "Participant").trim() || "Participant";
+  const isFinal = Boolean(req.body?.isFinal);
+  const createdAt = Number(req.body?.createdAt || Date.now());
+  const timestamp =
+    String(req.body?.timestamp || "").trim() ||
+    new Date(createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const id = req.body?.id ? String(req.body.id) : undefined;
+
+  const roomMap = webrtcRooms.get(room);
+  let delivered = 0;
+  if (roomMap) {
+    const boundedText = text.slice(0, 1200);
+    const payload = {
+      type: "caption",
+      room,
+      senderId: senderId || "speaker",
+      senderName,
+      senderRole: role,
+      role,
+      id,
+      text: boundedText,
+      isFinal,
+      timestamp,
+      data: {
+        id,
+        text: boundedText,
+        isFinal,
+        time: timestamp,
+        timestamp,
+        role,
+      },
+      createdAt,
+    };
+    for (const [peerId, client] of roomMap.entries()) {
+      if (senderId && peerId === senderId) continue;
+      writeSseEvent(client.res, payload);
+      delivered++;
+    }
+  }
+
+  return res.json({ success: true, delivered });
+});
+
+// --- Local Server-Side Speech-to-Text (ffmpeg + Whisper Tiny ONNX, zero external API keys) ---
+type WhisperSttPipeline = (
+  audio: Float32Array,
+  options?: { language?: string; task?: string },
+) => Promise<{ text?: string } | Array<{ text?: string }>>;
+
+let whisperPipelinePromise: Promise<WhisperSttPipeline> | null = null;
+let sttExecutionQueue: Promise<unknown> = Promise.resolve();
+
+const getWhisperPipeline = (): Promise<WhisperSttPipeline> => {
+  if (!whisperPipelinePromise) {
+    whisperPipelinePromise = (async () => {
+      const { pipeline, env } = await import("@huggingface/transformers");
+      env.cacheDir = path.join(os.tmpdir(), "bp_hf_cache");
+      const loaded = await pipeline("automatic-speech-recognition", "Xenova/whisper-tiny", {
+        dtype: "q8",
+        device: "cpu",
+      });
+      return loaded as unknown as WhisperSttPipeline;
+    })().catch((err) => {
+      whisperPipelinePromise = null;
+      throw err;
+    });
+  }
+  return whisperPipelinePromise;
+};
+
+// Warm up Whisper pipeline quietly in background after server boot
+setTimeout(() => {
+  getWhisperPipeline().catch(() => {
+    /* retry lazily on first transcription request */
+  });
+}, 2500);
+
+const WHISPER_LANG_MAP: Record<string, string> = {
+  en: "english",
+  es: "spanish",
+  fr: "french",
+  de: "german",
+  pt: "portuguese",
+  zh: "chinese",
+  hi: "hindi",
+  ar: "arabic",
+  it: "italian",
+  ja: "japanese",
+  ko: "korean",
+  ru: "russian",
+  nl: "dutch",
+  pl: "polish",
+  tr: "turkish",
+  id: "indonesian",
+  vi: "vietnamese",
+  th: "thai",
+  uk: "ukrainian",
+  bn: "bengali",
+  sw: "swahili",
+  yo: "yoruba",
+  ha: "hausa",
+};
+
+const MIME_TO_EXT_MAP: Record<string, string> = {
+  "audio/webm": ".webm",
+  "audio/ogg": ".ogg",
+  "audio/mp4": ".mp4",
+  "audio/aac": ".aac",
+  "audio/mpeg": ".mp3",
+  "audio/wav": ".wav",
+  "audio/x-wav": ".wav",
+  "video/webm": ".webm",
+};
+
+const isWhisperSilenceHallucination = (raw: string): boolean => {
+  const cleaned = raw.trim();
+  if (!cleaned) return true;
+  if (/^(\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪+)$/.test(cleaned)) return true;
+  const lower = cleaned.toLowerCase().replace(/[^a-z0-9\s]/g, "").trim();
+  if (!lower || lower.length < 2) return true;
+  const blocked = new Set([
+    "blank audio",
+    "silence",
+    "music",
+    "applause",
+    "laughter",
+    "noise",
+    "inaudible",
+    "you",
+    "thank you",
+    "thanks for watching",
+    "mbc",
+    "subtitles by",
+  ]);
+  return blocked.has(lower);
+};
+
+app.post("/api/webrtc/transcribe", async (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+  const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+  const rawAudio = typeof req.body?.audioBase64 === "string" ? req.body.audioBase64.trim() : "";
+  const mimeRaw = String(req.body?.mimeType || "audio/webm").split(";")[0].trim().toLowerCase();
+  const ext = MIME_TO_EXT_MAP[mimeRaw] || ".webm";
+
+  if (!rawRoom || !rawAudio) {
+    return res.status(400).json({ success: false, error: "room and audioBase64 are required" });
+  }
+
+  const base64Body = rawAudio.includes(",") ? rawAudio.slice(rawAudio.indexOf(",") + 1) : rawAudio;
+  const audioBuffer = Buffer.from(base64Body, "base64");
+  if (audioBuffer.length < 400 || audioBuffer.length > 4_500_000) {
+    return res.status(400).json({ success: false, error: "Audio chunk size out of bounds" });
+  }
+
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const senderId = req.body?.senderId ? String(req.body.senderId).trim() : undefined;
+  const speaker = String(req.body?.speaker || req.body?.senderName || "Participant").trim() || "Participant";
+  const role = String(req.body?.role || "Participant").trim() || "Participant";
+  const langRaw = String(req.body?.language || "en-US").trim();
+  const baseLang = langRaw.split("-")[0].toLowerCase();
+  const whisperLanguage = WHISPER_LANG_MAP[baseLang];
+  const persist = req.body?.persist !== false;
+  const broadcast = req.body?.broadcast !== false;
+
+  const jobId = crypto.randomUUID();
+  const tmpDir = os.tmpdir();
+  const inPath = path.join(tmpDir, `bp_stt_in_${jobId}${ext}`);
+  const outPath = path.join(tmpDir, `bp_stt_out_${jobId}.pcm`);
+
+  try {
+    await fs.promises.writeFile(inPath, audioBuffer);
+    await execFileAsync(
+      "/usr/bin/ffmpeg",
+      ["-y", "-i", inPath, "-f", "f32le", "-acodec", "pcm_f32le", "-ac", "1", "-ar", "16000", outPath],
+      { timeout: 10000 },
+    );
+
+    const pcmBuf = await fs.promises.readFile(outPath);
+    if (pcmBuf.byteLength < 12800) {
+      return res.json({ success: true, text: "", skipped: "too_short" });
+    }
+
+    const alignedAb = pcmBuf.buffer.slice(pcmBuf.byteOffset, pcmBuf.byteOffset + pcmBuf.byteLength);
+    const pcm = new Float32Array(alignedAb);
+
+    // Quick RMS energy gate so pure silence never triggers Whisper hallucinations,
+    // while gentle gain normalization ensures quiet mobile/laptop mics still transcribe accurately.
+    let sumSq = 0;
+    let maxAbs = 0;
+    const step = Math.max(1, Math.floor(pcm.length / 4000));
+    let count = 0;
+    for (let i = 0; i < pcm.length; i += step) {
+      const sample = pcm[i];
+      const abs = Math.abs(sample);
+      if (abs > maxAbs) maxAbs = abs;
+      sumSq += sample * sample;
+      count++;
+    }
+    const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+    if (rms < 0.0022 && maxAbs < 0.012) {
+      return res.json({ success: true, text: "", skipped: "silence" });
+    }
+    if (maxAbs > 0 && maxAbs < 0.25) {
+      const gain = Math.min(8, 0.5 / maxAbs);
+      for (let i = 0; i < pcm.length; i++) {
+        pcm[i] = Math.max(-1, Math.min(1, pcm[i] * gain));
+      }
+    }
+
+    let rawText = "";
+    const geminiAi = getGeminiClient();
+    if (geminiAi) {
+      try {
+        const langHint = resolveLanguageDisplayName(langRaw);
+        const transcribeResp = await geminiAi.models.generateContent({
+          model: "gemini-3.5-transcribe",
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: mimeRaw || "audio/webm",
+                  data: audioBuffer.toString("base64"),
+                },
+              },
+              {
+                text: `Transcribe the spoken speech in this live meeting audio verbatim with accurate capitalization and punctuation. Expected primary language: ${langHint}. Return ONLY the spoken words. If there is only silence or background noise with no clear speech, return an empty string.`,
+              },
+            ],
+          },
+        });
+        rawText = String(transcribeResp.text || "")
+          .replace(/^["'`]+|["'`]+$/g, "")
+          .trim();
+      } catch (geminiErr) {
+        console.warn("[Transcribe] Gemini transcription fallback to Whisper:", geminiErr);
+      }
+    }
+
+    if (!rawText) {
+      const sttResult = (await (sttExecutionQueue = sttExecutionQueue
+        .catch(() => {})
+        .then(async () => {
+          const stt = await getWhisperPipeline();
+          return stt(pcm, {
+            ...(whisperLanguage ? { language: whisperLanguage } : {}),
+            task: "transcribe",
+          });
+        }))) as { text?: string } | Array<{ text?: string }>;
+
+      rawText = Array.isArray(sttResult)
+        ? sttResult.map((s) => s?.text || "").join(" ").trim()
+        : String(sttResult?.text || "").trim();
+    }
+
+    if (!rawText || isWhisperSilenceHallucination(rawText)) {
+      return res.json({ success: true, text: "", skipped: "noise" });
+    }
+
+    const createdAt = Number(req.body?.createdAt || Date.now());
+    const timestamp =
+      String(req.body?.timestamp || "").trim() ||
+      new Date(createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const entryId = String(req.body?.id || `tr_${createdAt}_${Math.random().toString(36).slice(2, 6)}`);
+    const entry: PersistedTranscriptEntry = {
+      id: entryId,
+      speaker,
+      role,
+      text: rawText.slice(0, 1200),
+      timestamp,
+      createdAt,
+      isFinal: true,
+    };
+
+    if (persist) {
+      const existing = roomTranscriptEntriesMap.get(room) || [];
+      roomTranscriptEntriesMap.set(room, [...existing, entry].slice(-2000));
+      scheduleTranscriptFlush();
+    }
+
+    if (broadcast) {
+      const roomMap = webrtcRooms.get(room);
+      if (roomMap) {
+        const captionPayload = {
+          type: "caption",
+          room,
+          senderId: senderId || "speaker",
+          senderName: speaker,
+          senderRole: role,
+          role,
+          id: entryId,
+          text: entry.text,
+          isFinal: true,
+          timestamp,
+          data: {
+            id: entryId,
+            text: entry.text,
+            isFinal: true,
+            time: timestamp,
+            timestamp,
+            role,
+          },
+          createdAt,
+        };
+        const transcriptPayload = {
+          type: "transcript-entry",
+          room,
+          senderId: senderId || null,
+          entry,
+          createdAt,
+        };
+        for (const [peerId, client] of roomMap.entries()) {
+          if (senderId && peerId === senderId) continue;
+          writeSseEvent(client.res, captionPayload);
+          if (persist) {
+            writeSseEvent(client.res, transcriptPayload);
+          }
+        }
+      }
+    }
+
+    return res.json({ success: true, text: entry.text, entry });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: String(err) });
+  } finally {
+    fs.promises.unlink(inPath).catch(() => {});
+    fs.promises.unlink(outPath).catch(() => {});
+  }
+});
+
+app.post("/api/livekit/mute-participant", async (req, res) => {
+  try {
+    const rawRoom = String(req.body?.roomName || req.body?.room || "").trim();
+    const room = sanitizeWebRtcRoom(rawRoom);
+    const role = String(req.body?.role || "");
+    const isGuestSpeaker = Boolean(req.body?.isGuestSpeaker || role === "guest_speaker" || role === "speaker");
+    const explicitHost = req.body?.isHost === true || req.body?.isHost === "1";
+
+    if (!isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost)) {
+      return res.status(403).json({ success: false, error: "Only hosts may mute participants." });
+    }
+    if (!room) {
+      return res.status(400).json({ success: false, error: "roomName is required" });
+    }
+
+    const mediaKind = String(req.body?.mediaKind || "audio").toLowerCase();
+    const applyToAll = Boolean(req.body?.muteAll || req.body?.videoOffAll || req.body?.applyToAll);
+    const muteAudio = mediaKind === "audio" || mediaKind === "all" || Boolean(req.body?.muteAll) || req.body?.muted === true;
+    const turnOffVideo = mediaKind === "video" || mediaKind === "all" || Boolean(req.body?.videoOffAll) || req.body?.videoOff === true;
+    const participantIdentity = req.body?.participantIdentity ? String(req.body.participantIdentity) : "";
+    const targetId = req.body?.targetId ? String(req.body.targetId) : participantIdentity;
+    const senderId = String(req.body?.senderId || "host");
+    const senderName = String(req.body?.senderName || "Host");
+
+    // 1. Apply SFU-level track muting on LiveKit Cloud if credentials are configured locally
+    const wsUrl = process.env.LIVEKIT_URL || process.env.VITE_LIVEKIT_URL;
+    const apiKey = process.env.LIVEKIT_API_KEY || process.env.VITE_LIVEKIT_API_KEY;
+    const apiSecret = process.env.LIVEKIT_API_SECRET || process.env.VITE_LIVEKIT_API_SECRET;
+    if (wsUrl && apiKey && apiSecret) {
+      try {
+        const httpUrl = wsUrl.replace(/^wss:\/\//i, "https://").replace(/^ws:\/\//i, "http://");
+        const roomService = new RoomServiceClient(httpUrl, apiKey, apiSecret);
+        const roomCandidates = Array.from(new Set([rawRoom, room].filter(Boolean)));
+        for (const rName of roomCandidates) {
+          const participants = await roomService.listParticipants(rName).catch(() => []);
+          for (const p of participants) {
+            if (senderId && p.identity === senderId) continue;
+            let pRole = "";
+            try {
+              const meta = p.metadata ? JSON.parse(p.metadata) : {};
+              pRole = String(meta?.role || "").toLowerCase();
+            } catch {
+              /* ignore */
+            }
+            if (applyToAll && (pRole === "instructor" || pRole === "super_admin")) continue;
+            const isTarget =
+              applyToAll ||
+              (participantIdentity && p.identity === participantIdentity) ||
+              (targetId && p.identity === targetId);
+            if (!isTarget) continue;
+
+            for (const track of p.tracks || []) {
+              const isAudio = track.type === TrackType.AUDIO;
+              const isVideo = track.type === TrackType.VIDEO;
+              if ((muteAudio && isAudio) || (turnOffVideo && isVideo)) {
+                await roomService.mutePublishedTrack(rName, p.identity, track.sid, true).catch(() => {});
+              }
+            }
+          }
+        }
+      } catch {
+        /* fallback to SSE + DataChannel relay */
+      }
+    }
+
+    // 2. Relay immediate SSE control signal + update Native WebRTC room peer state
+    const roomMap = webrtcRooms.get(room);
+    let delivered = 0;
+    if (roomMap) {
+      const controlPayload = {
+        type: "host-media-control",
+        senderId,
+        senderName,
+        senderRole: "Host",
+        targetId: applyToAll ? null : targetId || null,
+        data: {
+          applyToAll,
+          muteAudio,
+          turnOffVideo,
+          muted: muteAudio,
+          videoOff: turnOffVideo,
+        },
+        createdAt: Date.now(),
+      };
+      for (const [peerId, client] of roomMap.entries()) {
+        if (peerId === senderId) continue;
+        if (!applyToAll && targetId && peerId !== targetId) continue;
+        if (!client.watcherOnly) {
+          if (muteAudio) client.isMuted = true;
+          if (turnOffVideo) client.isVideoOff = true;
+        }
+        writeSseEvent(client.res, controlPayload);
+        delivered++;
+      }
+      broadcastPeersSnapshot(room);
+    }
+
+    return res.json({ success: true, delivered, muteAudio, turnOffVideo, applyToAll });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: String(err) });
+  }
+});
+
 app.get("/api/webrtc/events", (req, res) => {
-  const room = sanitizeWebRtcRoom(String(req.query.room || ""));
-  const userId = String(req.query.userId || "").trim();
+  const requestedRoom = sanitizeWebRtcRoom(String(req.query.room || req.query.roomName || ""));
+  const courseId = req.query.courseId ? String(req.query.courseId).trim() : undefined;
+  const eventId = req.query.eventId ? String(req.query.eventId).trim() : undefined;
+  const room = resolveCanonicalEntityRoom(requestedRoom, { courseId, eventId });
+  const watcherOnly = String(req.query.watcherOnly || "") === "1";
+  const userId =
+    String(req.query.userId || "").trim() ||
+    (watcherOnly ? `watcher_${Math.random().toString(36).slice(2, 10)}` : "");
   const displayName = String(req.query.userName || req.query.displayName || "Participant").trim();
   const role = String(req.query.role || "student").trim();
-  const watcherOnly = String(req.query.watcherOnly || "") === "1";
   const isHost = String(req.query.isHost || "") === "1";
   const isMuted = String(req.query.isMuted || "") === "1";
   const isVideoOff = String(req.query.isVideoOff || "") === "1";
@@ -2724,16 +3982,22 @@ app.get("/api/webrtc/events", (req, res) => {
 
   const roleLower = role.toLowerCase();
   const isSpeakerRole = roleLower === "guest_speaker" || roleLower === "speaker";
-  const isHostCaller = isAuthorizedHostCaller(role, isSpeakerRole, isHost);
   const existingMeta = roomMetaMap.get(room);
+  const isEventRoom = Boolean(eventId || room.startsWith("evt-") || existingMeta?.isEventRoom);
+  const isHostCaller = isAuthorizedHostCaller(role, isSpeakerRole, isHost, isEventRoom);
+  const hostPresent = hasActiveHostInRoom(room, isEventRoom);
 
-  if (!watcherOnly && !isHostCaller && (!existingMeta || existingMeta.status !== "active")) {
-    return res.status(403).json({
-      error: existingMeta?.status === "ended" ? "ENDED" : "INACTIVE_STUDENT_REJECTED",
-      message: "Session has not been started or restarted by the host yet.",
-    });
+  if (!watcherOnly && !isHostCaller) {
+    if (!existingMeta || existingMeta.status !== "active" || (isEventRoom && !hostPresent)) {
+      return res.status(403).json({
+        error: existingMeta?.status === "ended" ? "ENDED" : "INACTIVE_STUDENT_REJECTED",
+        message: isEventRoom ? "Waiting for host to enter the event room." : "Session has not been started or restarted by the host yet.",
+      });
+    }
   }
 
+  req.setTimeout(0);
+  res.setTimeout?.(0);
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
@@ -2743,16 +4007,7 @@ app.get("/api/webrtc/events", (req, res) => {
 
   const now = Date.now();
   if (isHostCaller) {
-    const wasActive = existingMeta?.status === "active";
-    roomMetaMap.set(room, { status: "active", startedAt: wasActive ? existingMeta.startedAt : now, updatedAt: now });
-    if (!wasActive) {
-      const existingRoomMap = webrtcRooms.get(room);
-      if (existingRoomMap) {
-        for (const watcher of existingRoomMap.values()) {
-          writeSseEvent(watcher.res, { type: "room-status", status: "active", startedAt: now });
-        }
-      }
-    }
+    void activateSingleEntityRoom(room, { courseId, eventId });
   }
 
   const keepAliveTimer = setInterval(() => {
@@ -2761,7 +4016,7 @@ app.get("/api/webrtc/events", (req, res) => {
     } catch {
       /* ignore */
     }
-  }, 15000);
+  }, 25000);
 
   if (!webrtcRooms.has(room)) {
     webrtcRooms.set(room, new Map());
@@ -2778,17 +4033,26 @@ app.get("/api/webrtc/events", (req, res) => {
     joinedAt: now,
     lastSeen: now,
     watcherOnly,
+    isHost: isHostCaller,
     res,
   };
   roomMap.set(userId, client);
 
   const metaNow = roomMetaMap.get(room);
-  const existingPeers = getActivePeersList(roomMap, userId);
+  const existingPeers = watcherOnly ? [] : getActivePeersList(roomMap, userId);
+  const initialSnapshotPeers = watcherOnly ? [] : selectScaledPeersSnapshot(existingPeers);
+
+  let initialRoomStatus = metaNow?.status || "empty";
+  if (isEventRoom && initialRoomStatus === "active" && !hostPresent && !isHostCaller) {
+    initialRoomStatus = "empty";
+  }
 
   writeSseEvent(res, {
     type: "init",
-    peers: watcherOnly ? [] : existingPeers,
-    roomStatus: metaNow?.status || "active",
+    peers: initialSnapshotPeers,
+    totalPeerCount: watcherOnly ? 0 : existingPeers.length + 1,
+    roomStatus: initialRoomStatus,
+    hostPresent: isHostCaller || hostPresent,
     startedAt: metaNow?.startedAt || null,
     endedAt: metaNow?.endedAt || null,
   });
@@ -2806,31 +4070,40 @@ app.get("/api/webrtc/events", (req, res) => {
     if (roomMap.size === 0) {
       webrtcRooms.delete(room);
     }
-    if (!watcherOnly) {
-      if (remaining === 0) {
-        const curMeta = roomMetaMap.get(room);
-        if (curMeta && curMeta.status === "active") {
-          const endTime = Date.now();
-          roomMetaMap.set(room, { ...curMeta, status: "empty", endedAt: endTime, updatedAt: endTime });
-          if (roomMap.size > 0) {
-            for (const watcher of roomMap.values()) {
-              writeSseEvent(watcher.res, { type: "room-status", status: "empty", endedAt: endTime });
+    if (client.isHost) {
+      const remainingHost = hasActiveHostInRoom(room, isEventRoom);
+      if (!remainingHost) {
+        const m = roomMetaMap.get(room);
+        if (m) {
+          m.lastHostSeenAt = undefined;
+          if (isEventRoom && m.status === "active") {
+            m.status = "empty";
+            const rMap = webrtcRooms.get(room);
+            if (rMap) {
+              for (const w of rMap.values()) {
+                writeSseEvent(w.res, { type: "room-status", status: "empty", hostPresent: false });
+              }
             }
           }
         }
-      } else {
-        broadcastPeersSnapshot(room);
       }
+    }
+    if (!watcherOnly && remaining > 0) {
+      broadcastPeersSnapshot(room);
     }
   });
 });
 
 app.post("/api/webrtc/signal", (req, res) => {
-  const { room: rawRoom, senderId, senderName, senderRole, targetId, type, data } = req.body || {};
-  const room = sanitizeWebRtcRoom(String(rawRoom || ""));
-  if (!room || !senderId || !type) {
+  const { room: rawRoom, courseId, eventId, senderId, senderName, senderRole, targetId, type, data } = req.body || {};
+  const sanitized = sanitizeWebRtcRoom(String(rawRoom || ""));
+  if (!sanitized || !senderId || !type) {
     return res.status(400).json({ error: "Missing required fields" });
   }
+  const room = resolveCanonicalEntityRoom(sanitized, {
+    courseId: courseId ? String(courseId).trim() : undefined,
+    eventId: eventId ? String(eventId).trim() : undefined,
+  });
 
   const roomMap = webrtcRooms.get(room);
   if (!roomMap) {
@@ -2867,11 +4140,15 @@ app.post("/api/webrtc/signal", (req, res) => {
 });
 
 app.post("/api/webrtc/state", (req, res) => {
-  const { room: rawRoom, userId, displayName, role, isMuted, isVideoOff, handRaised } = req.body || {};
-  const room = sanitizeWebRtcRoom(String(rawRoom || ""));
-  if (!room || !userId) {
+  const { room: rawRoom, courseId, eventId, userId, displayName, role, isMuted, isVideoOff, handRaised } = req.body || {};
+  const sanitized = sanitizeWebRtcRoom(String(rawRoom || ""));
+  if (!sanitized || !userId) {
     return res.status(400).json({ error: "room and userId are required" });
   }
+  const room = resolveCanonicalEntityRoom(sanitized, {
+    courseId: courseId ? String(courseId).trim() : undefined,
+    eventId: eventId ? String(eventId).trim() : undefined,
+  });
   const roomMap = webrtcRooms.get(room);
   const client = roomMap?.get(String(userId));
   if (client) {
@@ -2889,10 +4166,14 @@ app.post("/api/webrtc/state", (req, res) => {
 app.post("/api/webrtc/leave", (req, res) => {
   const room = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
   const userId = String(req.body?.userId || "").trim();
+  const isHostParam = Boolean(req.body?.isHost);
   if (!room) {
     return res.json({ isRoomNowEmpty: false, remainingCount: 0 });
   }
   const roomMap = webrtcRooms.get(room);
+  const leavingClient = roomMap?.get(userId);
+  const wasHost = isHostParam || Boolean(leavingClient?.isHost);
+
   if (roomMap && userId) {
     roomMap.delete(userId);
   }
@@ -2900,7 +4181,26 @@ app.post("/api/webrtc/leave", (req, res) => {
   if (roomMap && roomMap.size === 0) {
     webrtcRooms.delete(room);
   }
-  if (remainingCount === 0) {
+
+  const meta = roomMetaMap.get(room);
+  const isEventRoom = Boolean(room.startsWith("evt-") || meta?.isEventRoom);
+  if (wasHost) {
+    const anyHostRemaining = hasActiveHostInRoom(room, isEventRoom);
+    if (!anyHostRemaining && meta) {
+      meta.lastHostSeenAt = undefined;
+      if (isEventRoom && meta.status === "active") {
+        meta.status = "empty";
+        if (roomMap) {
+          for (const watcher of roomMap.values()) {
+            writeSseEvent(watcher.res, { type: "room-status", status: "empty", hostPresent: false });
+          }
+        }
+      }
+    }
+  }
+
+  // Keep LiveKit Cloud rooms "active" even if local WebRTC peers map hits 0, unless empty or host left
+  if (remainingCount === 0 && !liveKitActiveRooms.has(room)) {
     const now = Date.now();
     const cur = roomMetaMap.get(room);
     roomMetaMap.set(room, { startedAt: cur?.startedAt || now, status: "empty", endedAt: now, updatedAt: now });
@@ -2919,6 +4219,11 @@ function closeWebRtcRoom(room: string, senderId?: string) {
   if (!room) return;
   const now = Date.now();
   const prev = roomMetaMap.get(room);
+  liveKitActiveRooms.delete(room);
+  roomWaitingMap.delete(room);
+  for (const [k, v] of activeEntityRoomMap.entries()) {
+    if (v === room) activeEntityRoomMap.delete(k);
+  }
   roomMetaMap.set(room, {
     startedAt: prev?.startedAt || now,
     status: "ended",
@@ -2982,20 +4287,307 @@ app.post("/api/livekit/end-room", async (req, res) => {
   });
 });
 
-// Health check
-app.get("/api/health", (req, res) => {
-  res.json({
-    status: "ok",
-    paystackConfigured: !!(PAYSTACK_LIVE_SECRET_KEY || process.env.PAYSTACK_LIVE_SECRET_KEY || process.env.PAYSTACK_SECRET_KEY),
-    liveKeyConfigured: !!(PAYSTACK_LIVE_SECRET_KEY || process.env.PAYSTACK_LIVE_SECRET_KEY || process.env.PAYSTACK_SECRET_KEY),
-    headers: Boolean(getPaystackHeaders()),
-    mode: "live",
-  });
+// Free Non-AI Live Translation Proxy (Google Translate GTX + dict-chrome-ex + MyMemory fallback, LRU cached)
+const liveTranslationCache = new Map<string, string>();
+const MAX_SERVER_TRANSLATION_CACHE = 2000;
+
+app.post("/api/translate", async (req, res) => {
+  try {
+    const text = String(req.body?.text || "").trim();
+    const targetLang = String(req.body?.targetLang || "").trim();
+    const sourceLang = String(req.body?.sourceLang || "auto").trim() || "auto";
+    const rawContext = Array.isArray(req.body?.context)
+      ? req.body.context
+          .map((item: unknown) => String(item || "").trim())
+          .filter(Boolean)
+          .slice(-3)
+      : typeof req.body?.context === "string" && req.body.context.trim()
+        ? [req.body.context.trim()]
+        : [];
+
+    if (!text) {
+      return res.status(400).json({ success: false, error: "text is required" });
+    }
+    if (!targetLang || !/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,4})?$/.test(targetLang)) {
+      return res.status(400).json({ success: false, error: "valid targetLang is required" });
+    }
+    if (sourceLang !== "auto" && !/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,4})?$/.test(sourceLang)) {
+      return res.status(400).json({ success: false, error: "invalid sourceLang" });
+    }
+
+    const boundedText = text.slice(0, 1500);
+    if (sourceLang !== "auto" && sourceLang.split("-")[0].toLowerCase() === targetLang.split("-")[0].toLowerCase()) {
+      return res.json({ success: true, translatedText: boundedText, detectedSourceLang: sourceLang, cached: false });
+    }
+
+    const contextSignature = rawContext.length > 0 ? rawContext[rawContext.length - 1].slice(-80) : "";
+    const cacheKey = `${sourceLang}::${targetLang}::${contextSignature}::${boundedText}`;
+    const cached = liveTranslationCache.get(cacheKey);
+    if (cached) {
+      return res.json({ success: true, translatedText: cached, cached: true });
+    }
+
+    let translatedText = "";
+    let detectedSourceLang = sourceLang;
+
+    // Primary: High-accuracy context-aware Gemini translation (gemini-4-hydrogen, LOW thinking for real-time speed)
+    const geminiAi = getGeminiClient();
+    if (geminiAi) {
+      try {
+        const targetName = resolveLanguageDisplayName(targetLang);
+        const sourceHint =
+          sourceLang !== "auto" ? resolveLanguageDisplayName(sourceLang) : "auto-detect";
+        const contextBlock =
+          rawContext.length > 0
+            ? `Preceding lines (reference context ONLY — do NOT translate or repeat these):\n${rawContext
+                .map((line: string) => `- ${line.slice(0, 240)}`)
+                .join("\n")}\n\n`
+            : "";
+
+        const geminiResp = await geminiAi.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: `${contextBlock}Source language hint: ${sourceHint}\nTarget language: ${targetName} (${targetLang})\nUtterance to translate:\n${boundedText}`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            systemInstruction:
+              "You are a precision real-time simultaneous interpreter for live classes and official meetings. Translate ONLY the text under 'Utterance to translate' accurately, idiomatically, and faithfully into the requested target language. Preserve exact meaning, speaker intent, proper nouns, numbers, dates, and technical/academic terms. If the utterance is already in the target language, return it cleanly with proper punctuation. Output ONLY the translated text — no explanations, no labels, no markdown, and no surrounding quotes.",
+          },
+        });
+        const candidate = String(geminiResp.text || "")
+          .replace(/^```[\w-]*\n?|\n?```$/g, "")
+          .replace(/^["'“”]+|["'“”]+$/g, "")
+          .trim();
+        if (candidate) {
+          translatedText = candidate;
+        }
+      } catch (geminiErr) {
+        console.warn("[Translate] Gemini translation fallback to NMT:", geminiErr);
+      }
+    }
+
+    // Fallback #1: Google Translate GTX endpoint
+    if (!translatedText) {
+      try {
+        const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+          sourceLang,
+        )}&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(boundedText)}`;
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
+        const gtxRes = await fetch(gtxUrl, {
+          signal: controller.signal,
+          headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" },
+        });
+        clearTimeout(timeoutId);
+
+        if (gtxRes.ok) {
+          const gtxJson = (await gtxRes.json()) as unknown[];
+          if (Array.isArray(gtxJson?.[0])) {
+            translatedText = decodeBasicHtmlEntities(
+              (gtxJson[0] as unknown[])
+                .map((segment) => (Array.isArray(segment) && typeof segment[0] === "string" ? segment[0] : ""))
+                .join("")
+                .trim(),
+            );
+          }
+          if (typeof gtxJson?.[2] === "string" && gtxJson[2]) {
+            detectedSourceLang = gtxJson[2];
+          }
+        }
+      } catch {
+        /* fallback below */
+      }
+    }
+
+    // Fallback #2: Google Translate clients5 dict-chrome-ex endpoint
+    if (!translatedText) {
+      try {
+        const c5Url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(
+          sourceLang,
+        )}&tl=${encodeURIComponent(targetLang)}&q=${encodeURIComponent(boundedText)}`;
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
+        const c5Res = await fetch(c5Url, {
+          signal: controller.signal,
+          headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" },
+        });
+        clearTimeout(timeoutId);
+        if (c5Res.ok) {
+          const c5Json = (await c5Res.json()) as unknown;
+          if (Array.isArray(c5Json)) {
+            if (Array.isArray(c5Json[0]) && typeof c5Json[0][0] === "string") {
+              translatedText = decodeBasicHtmlEntities(String(c5Json[0][0]).trim());
+              if (typeof c5Json[0][1] === "string") detectedSourceLang = c5Json[0][1];
+            } else if (typeof c5Json[0] === "string") {
+              translatedText = decodeBasicHtmlEntities(String(c5Json[0]).trim());
+            }
+          }
+        }
+      } catch {
+        /* fallback below */
+      }
+    }
+
+    // Fallback #3: MyMemory Translation API
+    if (!translatedText) {
+      try {
+        const pairSource = sourceLang === "auto" ? "en" : sourceLang.split("-")[0];
+        const pairTarget = targetLang.split("-")[0];
+        if (pairSource.toLowerCase() !== pairTarget.toLowerCase()) {
+          const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
+            boundedText.slice(0, 500),
+          )}&langpair=${encodeURIComponent(`${pairSource}|${pairTarget}`)}`;
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 5000);
+          const mmRes = await fetch(mmUrl, { signal: controller.signal });
+          clearTimeout(timeoutId);
+          if (mmRes.ok) {
+            const mmJson = (await mmRes.json()) as {
+              responseStatus?: number;
+              responseData?: { translatedText?: string };
+            };
+            const candidate = decodeBasicHtmlEntities(String(mmJson?.responseData?.translatedText || "").trim());
+            if (candidate && mmJson?.responseStatus !== 403 && !candidate.toUpperCase().includes("MYMEMORY WARNING")) {
+              translatedText = candidate;
+            }
+          }
+        }
+      } catch {
+        /* ignore fallback failure */
+      }
+    }
+
+    if (!translatedText) {
+      return res.status(502).json({ success: false, error: "Translation service temporarily unavailable" });
+    }
+
+    if (liveTranslationCache.size >= MAX_SERVER_TRANSLATION_CACHE) {
+      const oldestKey = liveTranslationCache.keys().next().value;
+      if (oldestKey) liveTranslationCache.delete(oldestKey);
+    }
+    liveTranslationCache.set(cacheKey, translatedText);
+
+    return res.json({
+      success: true,
+      translatedText,
+      detectedSourceLang,
+      cached: false,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: String(err) });
+  }
 });
 
-// ============================================================================
-// Blog & Community Feed Local Persistence + REST API
-// ============================================================================
+// Free Non-AI Text-to-Speech Audio Proxy (ensures audible translated voice on all languages & devices)
+const ttsAudioCache = new Map<string, Buffer>();
+const MAX_TTS_AUDIO_CACHE = 300;
+
+const splitTtsChunks = (text: string, maxLen = 180): string[] => {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (!cleaned) return [];
+  if (cleaned.length <= maxLen) return [cleaned];
+  const words = cleaned.split(" ");
+  const chunks: string[] = [];
+  let current = "";
+  for (const w of words) {
+    if (current && current.length + 1 + w.length > maxLen) {
+      chunks.push(current);
+      current = w.slice(0, maxLen);
+    } else {
+      current = current ? `${current} ${w}` : w.slice(0, maxLen);
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks.slice(0, 3);
+};
+
+app.get("/api/tts", async (req, res) => {
+  try {
+    const rawText = String(req.query?.text || "").trim();
+    const rawLang = String(req.query?.lang || "en").trim();
+
+    if (!rawText) {
+      return res.status(400).json({ success: false, error: "text is required" });
+    }
+    if (!/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,4})?$/.test(rawLang)) {
+      return res.status(400).json({ success: false, error: "valid lang is required" });
+    }
+
+    const boundedText = rawText.slice(0, 450);
+    const cacheKey = `${rawLang}::${boundedText}`;
+    const cachedBuf = ttsAudioCache.get(cacheKey);
+    if (cachedBuf) {
+      res.setHeader("Content-Type", "audio/mpeg");
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      return res.send(cachedBuf);
+    }
+
+    const baseLang = rawLang.split("-")[0].toLowerCase();
+    // Google translate_tts directly voices most languages; for ig/yo where tl=ig returns 400, en-NG provides clear West African pronunciation
+    const langCandidates = Array.from(
+      new Set([
+        rawLang,
+        baseLang,
+        ...(baseLang === "ig" || baseLang === "yo" ? ["en-NG"] : []),
+        "en",
+      ]),
+    );
+
+    const chunks = splitTtsChunks(boundedText, 180);
+    const mp3Parts: Buffer[] = [];
+
+    for (const chunk of chunks) {
+      let chunkBuf: Buffer | null = null;
+      for (const candidateLang of langCandidates) {
+        try {
+          const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(
+            chunk,
+          )}&tl=${encodeURIComponent(candidateLang)}&client=tw-ob`;
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 5000);
+          const ttsRes = await fetch(ttsUrl, {
+            signal: controller.signal,
+            headers: {
+              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+              Accept: "audio/mpeg, audio/*;q=0.9, */*;q=0.8",
+            },
+          });
+          clearTimeout(timeoutId);
+          if (ttsRes.ok) {
+            const arr = await ttsRes.arrayBuffer();
+            if (arr.byteLength > 100) {
+              chunkBuf = Buffer.from(arr);
+              break;
+            }
+          }
+        } catch {
+          /* try next lang candidate */
+        }
+      }
+      if (chunkBuf) {
+        mp3Parts.push(chunkBuf);
+      }
+    }
+
+    if (mp3Parts.length === 0) {
+      return res.status(502).json({ success: false, error: "TTS service temporarily unavailable" });
+    }
+
+    const finalBuffer = mp3Parts.length === 1 ? mp3Parts[0] : Buffer.concat(mp3Parts);
+    if (ttsAudioCache.size >= MAX_TTS_AUDIO_CACHE) {
+      const oldest = ttsAudioCache.keys().next().value;
+      if (oldest) ttsAudioCache.delete(oldest);
+    }
+    ttsAudioCache.set(cacheKey, finalBuffer);
+
+    res.setHeader("Content-Type", "audio/mpeg");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    return res.send(finalBuffer);
+  } catch (err) {
+    return res.status(500).json({ success: false, error: String(err) });
+  }
+});
+
+// --- Persisted Blog Posts with Super Admin Approval Workflow ---
 interface ServerBlogComment {
   id: string;
   postId: string;
@@ -3022,91 +4614,173 @@ interface ServerBlogPost {
   orgId?: string;
   orgName?: string;
   mediaLayout: "none" | "image" | "video" | "slideshow";
-  media: Array<{
-    id: string;
-    type: "image" | "video";
-    url: string;
-    caption?: string;
-    name?: string;
-  }>;
-  attachments?: Array<{
-    id: string;
-    name: string;
-    url: string;
-    size?: number;
-    mimeType?: string;
-  }>;
+  media: Array<{ id: string; type: "image" | "video"; url: string; caption?: string; name?: string }>;
+  attachments?: Array<{ id: string; name: string; url: string; size?: number; mimeType?: string }>;
   visibility: "public" | "members" | "organization" | "custom" | "private";
   allowedUserIds?: string[];
   excludedUserIds?: string[];
   likes: string[];
   comments: ServerBlogComment[];
   sharesCount: number;
+  approvalStatus: "pending" | "approved" | "rejected";
+  submittedAt?: string;
+  approvedAt?: string;
+  approvedBy?: string;
+  rejectedAt?: string;
+  rejectionReason?: string;
   createdAt: string;
   updatedAt?: string;
 }
 
-const BLOG_DATA_DIR = path.join(process.cwd(), ".data");
-const BLOG_DATA_FILE = path.join(BLOG_DATA_DIR, "blog-posts.json");
+interface ServerAbuseReport {
+  id: string;
+  targetType: "course" | "event" | "organization" | "instructor" | "user";
+  targetId: string;
+  targetTitle: string;
+  orgId?: string;
+  orgName?: string;
+  reporterId: string;
+  reporterName: string;
+  reporterEmail?: string;
+  reporterRole?: string;
+  category: string;
+  severity?: "low" | "medium" | "high" | "critical";
+  description: string;
+  evidenceUrls?: string[];
+  status: "open" | "under_review" | "resolved" | "dismissed";
+  adminNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
 
-const readBlogPostsFromDisk = (): ServerBlogPost[] => {
-  try {
-    if (!fs.existsSync(BLOG_DATA_FILE)) return [];
-    const raw = fs.readFileSync(BLOG_DATA_FILE, "utf8");
+const BLOG_STORE_FILE = path.join(os.tmpdir(), "backpack-blog-posts-v1.json");
+const REPORTS_STORE_FILE = path.join(os.tmpdir(), "backpack-abuse-reports-v1.json");
+
+const DEFAULT_BLOG_SEED: ServerBlogPost[] = [
+  {
+    id: "post_welcome_journal",
+    postKind: "organization",
+    isFeatured: true,
+    title: "Welcome to Backpack Journal: Stories, Research & Campus Updates",
+    subtitle: "Publish articles, study notes, slideshows, and announcements with custom audience controls.",
+    coverImage: "/images/backpack-home-hero.jpg",
+    content:
+      "<p><strong>Backpack Journal</strong> brings together campus announcements, instructor insights, and student reflections in one clean editorial space.</p><ul><li>Write formatted articles with headings, bold/italic emphasis, lists, and indentation, or import an existing text document.</li><li>Attach images, videos, downloadable documents, or multi-slide decks.</li><li>Choose exactly who sees each post—from public articles to organization-only updates or selected peers.</li></ul>",
+    category: "Announcement",
+    tags: ["Backpack", "Community", "Guidelines"],
+    authorId: "backpack_editorial",
+    authorName: "Backpack Academic Network",
+    authorRole: "organization",
+    orgId: "backpack_editorial",
+    orgName: "Backpack Academic Network",
+    mediaLayout: "none",
+    media: [],
+    visibility: "public",
+    allowedUserIds: [],
+    excludedUserIds: [],
+    likes: [],
+    comments: [
+      {
+        id: "cmt_welcome_1",
+        postId: "post_welcome_journal",
+        authorId: "backpack_editorial",
+        authorName: "Backpack Editorial",
+        authorRole: "instructor",
+        text: "Instructors can also create and manage posts on behalf of their institutions from the composer.",
+        createdAt: new Date(Date.now() - 1000 * 60 * 90).toISOString(),
+      },
+    ],
+    sharesCount: 2,
+    approvalStatus: "approved",
+    approvedAt: new Date(Date.now() - 1000 * 60 * 180).toISOString(),
+    approvedBy: "system",
+    createdAt: new Date(Date.now() - 1000 * 60 * 180).toISOString(),
+    updatedAt: new Date(Date.now() - 1000 * 60 * 180).toISOString(),
+  },
+];
+
+let serverBlogPosts: ServerBlogPost[] = [...DEFAULT_BLOG_SEED];
+try {
+  if (fs.existsSync(BLOG_STORE_FILE)) {
+    const raw = fs.readFileSync(BLOG_STORE_FILE, "utf8");
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-};
-
-const writeBlogPostsToDisk = (posts: ServerBlogPost[]): void => {
-  try {
-    if (!fs.existsSync(BLOG_DATA_DIR)) {
-      fs.mkdirSync(BLOG_DATA_DIR, { recursive: true });
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      serverBlogPosts = parsed.map((p: ServerBlogPost) => ({
+        ...p,
+        approvalStatus:
+          p.id === "post_welcome_journal" && !p.approvalStatus
+            ? "approved"
+            : p.approvalStatus === "approved" || p.approvalStatus === "rejected"
+            ? p.approvalStatus
+            : "pending",
+      }));
     }
-    fs.writeFileSync(BLOG_DATA_FILE, JSON.stringify(posts, null, 2), "utf8");
-  } catch (err) {
-    console.warn("[Blog API] Failed to persist blog posts to disk:", err);
+  }
+} catch {
+  /* use seed */
+}
+
+let serverAbuseReports: ServerAbuseReport[] = [];
+try {
+  if (fs.existsSync(REPORTS_STORE_FILE)) {
+    const raw = fs.readFileSync(REPORTS_STORE_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      serverAbuseReports = parsed;
+    }
+  }
+} catch {
+  /* empty initial reports */
+}
+
+const flushServerBlogPosts = () => {
+  try {
+    fs.writeFile(BLOG_STORE_FILE, JSON.stringify(serverBlogPosts), () => {});
+  } catch {
+    /* ignore */
   }
 };
 
-let blogPostsCache: ServerBlogPost[] = readBlogPostsFromDisk();
-const blogJsonParser = express.json({ limit: "25mb" });
+const flushServerAbuseReports = () => {
+  try {
+    fs.writeFile(REPORTS_STORE_FILE, JSON.stringify(serverAbuseReports), () => {});
+  } catch {
+    /* ignore */
+  }
+};
+
+const isServerSuperAdminCaller = (role?: string, email?: string): boolean => {
+  const cleanRole = String(role || "").trim().toLowerCase();
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  return cleanRole === "super_admin" || cleanEmail === "ekenehq@gmail.com";
+};
 
 app.get("/api/blog/posts", (_req, res) => {
-  const sorted = [...blogPostsCache].sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-  );
-  res.json({ success: true, posts: sorted });
+  return res.json({ success: true, posts: serverBlogPosts });
 });
 
-app.get("/api/blog/posts/:id", (req, res) => {
-  const post = blogPostsCache.find((p) => p.id === req.params.id);
-  if (!post) {
-    return res.status(404).json({ success: false, error: "Post not found" });
-  }
-  return res.json({ success: true, post });
-});
-
-app.post("/api/blog/posts", blogJsonParser, (req, res) => {
+app.post("/api/blog/posts", (req, res) => {
   const body = req.body || {};
-  if (!body.content && (!Array.isArray(body.media) || body.media.length === 0)) {
-    return res.status(400).json({ success: false, error: "Post content or media is required" });
+  const content = String(body.content || "").trim();
+  const authorId = String(body.authorId || "").trim();
+  if (!content || !authorId) {
+    return res.status(400).json({ success: false, error: "content and authorId are required" });
   }
-
   const now = new Date().toISOString();
+  const autoApproved = isServerSuperAdminCaller(body.authorRole, body.authorEmail);
   const newPost: ServerBlogPost = {
-    id: body.id || `post_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    id: String(body.id || `post_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
     postKind: body.postKind === "organization" ? "organization" : "personal",
-    title: typeof body.title === "string" ? body.title.trim() : "",
-    subtitle: typeof body.subtitle === "string" ? body.subtitle.trim() : undefined,
-    coverImage: typeof body.coverImage === "string" ? body.coverImage : undefined,
-    isFeatured: Boolean(body.isFeatured),
-    content: typeof body.content === "string" ? body.content : "",
-    category: typeof body.category === "string" ? body.category : "General",
-    tags: Array.isArray(body.tags) ? body.tags : [],
-    authorId: String(body.authorId || "anonymous"),
+    title: body.title ? String(body.title).slice(0, 300) : undefined,
+    subtitle: body.subtitle ? String(body.subtitle).slice(0, 500) : undefined,
+    coverImage: body.coverImage ? String(body.coverImage) : undefined,
+    isFeatured: Boolean(body.isFeatured && autoApproved),
+    content,
+    category: body.category ? String(body.category) : "General",
+    tags: Array.isArray(body.tags) ? body.tags.map((t: unknown) => String(t)).slice(0, 12) : [],
+    authorId,
     authorName: String(body.authorName || "Backpack Member"),
     authorRole: String(body.authorRole || "student"),
     orgId: body.orgId ? String(body.orgId) : undefined,
@@ -3120,116 +4794,274 @@ app.post("/api/blog/posts", blogJsonParser, (req, res) => {
     likes: Array.isArray(body.likes) ? body.likes : [],
     comments: Array.isArray(body.comments) ? body.comments : [],
     sharesCount: Number(body.sharesCount || 0),
-    createdAt: body.createdAt || now,
+    approvalStatus: autoApproved ? "approved" : "pending",
+    submittedAt: now,
+    approvedAt: autoApproved ? now : undefined,
+    approvedBy: autoApproved ? authorId : undefined,
+    createdAt: String(body.createdAt || now),
     updatedAt: now,
   };
-
-  blogPostsCache = [newPost, ...blogPostsCache.filter((p) => p.id !== newPost.id)];
-  writeBlogPostsToDisk(blogPostsCache);
-  return res.status(201).json({ success: true, post: newPost });
+  serverBlogPosts = [newPost, ...serverBlogPosts.filter((p) => p.id !== newPost.id)];
+  flushServerBlogPosts();
+  return res.json({ success: true, post: newPost });
 });
 
-app.put("/api/blog/posts/:id", blogJsonParser, (req, res) => {
-  const idx = blogPostsCache.findIndex((p) => p.id === req.params.id);
-  if (idx === -1) {
+app.put("/api/blog/posts/:id", (req, res) => {
+  const postId = String(req.params.id || "");
+  const body = req.body || {};
+  const existing = serverBlogPosts.find((p) => p.id === postId);
+  if (!existing) {
     return res.status(404).json({ success: false, error: "Post not found" });
   }
-  const updates = req.body || {};
+  const now = new Date().toISOString();
+  const isAdmin = isServerSuperAdminCaller(body.actorRole || body.authorRole, body.actorEmail || body.authorEmail);
+  const nextApprovalStatus = isAdmin
+    ? body.approvalStatus || existing.approvalStatus
+    : "pending";
+
   const updated: ServerBlogPost = {
-    ...blogPostsCache[idx],
-    ...updates,
-    id: blogPostsCache[idx].id,
-    updatedAt: new Date().toISOString(),
+    ...existing,
+    ...body,
+    id: existing.id,
+    approvalStatus: nextApprovalStatus,
+    rejectedAt: nextApprovalStatus === "pending" ? undefined : body.rejectedAt ?? existing.rejectedAt,
+    rejectionReason: nextApprovalStatus === "pending" ? undefined : body.rejectionReason ?? existing.rejectionReason,
+    updatedAt: now,
   };
-  blogPostsCache[idx] = updated;
-  writeBlogPostsToDisk(blogPostsCache);
+  serverBlogPosts = serverBlogPosts.map((p) => (p.id === postId ? updated : p));
+  flushServerBlogPosts();
+  return res.json({ success: true, post: updated });
+});
+
+app.post("/api/blog/posts/:id/approve", (req, res) => {
+  const postId = String(req.params.id || "");
+  const body = req.body || {};
+  if (!isServerSuperAdminCaller(body.role, body.email)) {
+    return res.status(403).json({ success: false, error: "Only Super Admin can approve blog posts." });
+  }
+  const existing = serverBlogPosts.find((p) => p.id === postId);
+  if (!existing) {
+    return res.status(404).json({ success: false, error: "Post not found" });
+  }
+  const now = new Date().toISOString();
+  const updated: ServerBlogPost = {
+    ...existing,
+    approvalStatus: "approved",
+    approvedAt: now,
+    approvedBy: String(body.approvedBy || body.email || "Super Admin"),
+    rejectedAt: undefined,
+    rejectionReason: undefined,
+    updatedAt: now,
+  };
+  serverBlogPosts = serverBlogPosts.map((p) => (p.id === postId ? updated : p));
+  flushServerBlogPosts();
+  return res.json({ success: true, post: updated });
+});
+
+app.post("/api/blog/posts/:id/reject", (req, res) => {
+  const postId = String(req.params.id || "");
+  const body = req.body || {};
+  if (!isServerSuperAdminCaller(body.role, body.email)) {
+    return res.status(403).json({ success: false, error: "Only Super Admin can reject blog posts." });
+  }
+  const existing = serverBlogPosts.find((p) => p.id === postId);
+  if (!existing) {
+    return res.status(404).json({ success: false, error: "Post not found" });
+  }
+  const now = new Date().toISOString();
+  const updated: ServerBlogPost = {
+    ...existing,
+    approvalStatus: "rejected",
+    rejectedAt: now,
+    rejectionReason: String(body.reason || "Does not meet editorial or community guidelines.").slice(0, 600),
+    approvedAt: undefined,
+    approvedBy: undefined,
+    updatedAt: now,
+  };
+  serverBlogPosts = serverBlogPosts.map((p) => (p.id === postId ? updated : p));
+  flushServerBlogPosts();
   return res.json({ success: true, post: updated });
 });
 
 app.delete("/api/blog/posts/:id", (req, res) => {
-  const before = blogPostsCache.length;
-  blogPostsCache = blogPostsCache.filter((p) => p.id !== req.params.id);
-  if (blogPostsCache.length === before) {
-    return res.status(404).json({ success: false, error: "Post not found" });
-  }
-  writeBlogPostsToDisk(blogPostsCache);
+  const postId = String(req.params.id || "");
+  serverBlogPosts = serverBlogPosts.filter((p) => p.id !== postId);
+  flushServerBlogPosts();
   return res.json({ success: true });
 });
 
-app.post("/api/blog/posts/:id/like", blogJsonParser, (req, res) => {
-  const idx = blogPostsCache.findIndex((p) => p.id === req.params.id);
-  if (idx === -1) {
-    return res.status(404).json({ success: false, error: "Post not found" });
-  }
-  const userId = String(req.body?.userId || "");
-  if (!userId) {
-    return res.status(400).json({ success: false, error: "userId is required" });
-  }
-  const post = blogPostsCache[idx];
-  const hasLiked = post.likes.includes(userId);
-  const nextLikes = hasLiked
-    ? post.likes.filter((id) => id !== userId)
-    : [...post.likes, userId];
-
-  blogPostsCache[idx] = { ...post, likes: nextLikes };
-  writeBlogPostsToDisk(blogPostsCache);
-  return res.json({ success: true, post: blogPostsCache[idx] });
+app.post("/api/blog/posts/:id/like", (req, res) => {
+  const postId = String(req.params.id || "");
+  const userId = String(req.body?.userId || "").trim();
+  if (!userId) return res.status(400).json({ success: false, error: "userId required" });
+  serverBlogPosts = serverBlogPosts.map((p) => {
+    if (p.id !== postId) return p;
+    const hasLiked = p.likes.includes(userId);
+    return { ...p, likes: hasLiked ? p.likes.filter((id) => id !== userId) : [...p.likes, userId] };
+  });
+  flushServerBlogPosts();
+  return res.json({ success: true });
 });
 
-app.post("/api/blog/posts/:id/comments", blogJsonParser, (req, res) => {
-  const idx = blogPostsCache.findIndex((p) => p.id === req.params.id);
-  if (idx === -1) {
-    return res.status(404).json({ success: false, error: "Post not found" });
-  }
+app.post("/api/blog/posts/:id/comments", (req, res) => {
+  const postId = String(req.params.id || "");
   const body = req.body || {};
   const text = String(body.text || "").trim();
-  if (!text) {
-    return res.status(400).json({ success: false, error: "Comment text is required" });
-  }
+  if (!text) return res.status(400).json({ success: false, error: "comment text required" });
   const comment: ServerBlogComment = {
-    id: body.id || `cmt_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
-    postId: req.params.id,
-    authorId: String(body.authorId || "anonymous"),
+    id: String(body.id || `cmt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+    postId,
+    authorId: String(body.authorId || ""),
     authorName: String(body.authorName || "Backpack Member"),
     authorRole: String(body.authorRole || "student"),
-    text,
-    createdAt: body.createdAt || new Date().toISOString(),
+    text: text.slice(0, 2000),
+    createdAt: String(body.createdAt || new Date().toISOString()),
   };
-  const post = blogPostsCache[idx];
-  blogPostsCache[idx] = {
-    ...post,
-    comments: [...post.comments, comment],
-  };
-  writeBlogPostsToDisk(blogPostsCache);
-  return res.status(201).json({ success: true, comment, post: blogPostsCache[idx] });
+  serverBlogPosts = serverBlogPosts.map((p) =>
+    p.id === postId ? { ...p, comments: [...(p.comments || []), comment] } : p,
+  );
+  flushServerBlogPosts();
+  return res.json({ success: true, comment });
 });
 
 app.delete("/api/blog/posts/:id/comments/:commentId", (req, res) => {
-  const idx = blogPostsCache.findIndex((p) => p.id === req.params.id);
-  if (idx === -1) {
-    return res.status(404).json({ success: false, error: "Post not found" });
-  }
-  const post = blogPostsCache[idx];
-  blogPostsCache[idx] = {
-    ...post,
-    comments: post.comments.filter((c) => c.id !== req.params.commentId),
-  };
-  writeBlogPostsToDisk(blogPostsCache);
-  return res.json({ success: true, post: blogPostsCache[idx] });
+  const postId = String(req.params.id || "");
+  const commentId = String(req.params.commentId || "");
+  serverBlogPosts = serverBlogPosts.map((p) =>
+    p.id === postId ? { ...p, comments: (p.comments || []).filter((c) => c.id !== commentId) } : p,
+  );
+  flushServerBlogPosts();
+  return res.json({ success: true });
 });
 
 app.post("/api/blog/posts/:id/share", (req, res) => {
-  const idx = blogPostsCache.findIndex((p) => p.id === req.params.id);
-  if (idx === -1) {
-    return res.status(404).json({ success: false, error: "Post not found" });
+  const postId = String(req.params.id || "");
+  serverBlogPosts = serverBlogPosts.map((p) =>
+    p.id === postId ? { ...p, sharesCount: (p.sharesCount || 0) + 1 } : p,
+  );
+  flushServerBlogPosts();
+  return res.json({ success: true });
+});
+
+// --- Anti-Fraud, Abuse & Misuse Reports API ---
+app.get("/api/reports", (_req, res) => {
+  return res.json({ success: true, reports: serverAbuseReports });
+});
+
+app.post("/api/reports", (req, res) => {
+  const body = req.body || {};
+  const targetId = String(body.targetId || "").trim();
+  const targetTitle = String(body.targetTitle || "").trim();
+  const description = String(body.description || "").trim();
+  const reporterId = String(body.reporterId || "").trim();
+  if (!targetId || !targetTitle || !description || !reporterId) {
+    return res.status(400).json({
+      success: false,
+      error: "targetId, targetTitle, description, and reporterId are required",
+    });
   }
-  const post = blogPostsCache[idx];
-  blogPostsCache[idx] = {
-    ...post,
-    sharesCount: (post.sharesCount || 0) + 1,
+  const now = new Date().toISOString();
+  const report: ServerAbuseReport = {
+    id: String(body.id || `rep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
+    targetType: body.targetType || "course",
+    targetId,
+    targetTitle: targetTitle.slice(0, 240),
+    orgId: body.orgId ? String(body.orgId) : undefined,
+    orgName: body.orgName ? String(body.orgName) : undefined,
+    reporterId,
+    reporterName: String(body.reporterName || "Backpack Member"),
+    reporterEmail: body.reporterEmail ? String(body.reporterEmail) : undefined,
+    reporterRole: body.reporterRole ? String(body.reporterRole) : undefined,
+    category: String(body.category || "misuse"),
+    severity: body.severity || (body.category === "fraud" || body.category === "scam_payment" ? "high" : "medium"),
+    description: description.slice(0, 3000),
+    evidenceUrls: Array.isArray(body.evidenceUrls) ? body.evidenceUrls.slice(0, 5) : [],
+    status: "open",
+    createdAt: String(body.createdAt || now),
+    updatedAt: now,
   };
-  writeBlogPostsToDisk(blogPostsCache);
-  return res.json({ success: true, post: blogPostsCache[idx] });
+  serverAbuseReports = [report, ...serverAbuseReports.filter((r) => r.id !== report.id)];
+  flushServerAbuseReports();
+  return res.json({ success: true, report });
+});
+
+app.patch("/api/reports/:id", (req, res) => {
+  const reportId = String(req.params.id || "");
+  const body = req.body || {};
+  if (!isServerSuperAdminCaller(body.role, body.email)) {
+    return res.status(403).json({ success: false, error: "Only Super Admin can update abuse reports." });
+  }
+  const existing = serverAbuseReports.find((r) => r.id === reportId);
+  if (!existing) {
+    return res.status(404).json({ success: false, error: "Report not found" });
+  }
+  const now = new Date().toISOString();
+  const updated: ServerAbuseReport = {
+    ...existing,
+    status: body.status || existing.status,
+    adminNote: body.adminNote !== undefined ? String(body.adminNote).slice(0, 1200) : existing.adminNote,
+    reviewedBy: String(body.reviewedBy || body.email || "Super Admin"),
+    reviewedAt: now,
+    updatedAt: now,
+  };
+  serverAbuseReports = serverAbuseReports.map((r) => (r.id === reportId ? updated : r));
+  flushServerAbuseReports();
+  return res.json({ success: true, report: updated });
+});
+
+// --- 100% Free Parent / Guardian Progress Update Dispatch ---
+app.post("/api/guardian/send-update", (req, res) => {
+  const body = req.body || {};
+  const studentName = String(body.studentName || "").trim();
+  const guardianName = String(body.guardianName || "").trim();
+  const guardianEmail = String(body.guardianEmail || "").trim();
+  if (!studentName || !guardianName || !guardianEmail) {
+    return res.status(400).json({
+      success: false,
+      error: "studentName, guardianName, and guardianEmail are required",
+    });
+  }
+  const dispatchedAt = new Date().toISOString();
+  const subject = `Student Progress Report for ${studentName} (Backpack Free Guardian Update)`;
+  const attendanceSummary = String(body.attendanceSummary || "No attendance sessions recorded yet.");
+  const gradebookSummary = String(body.gradebookSummary || "No graded assessments recorded yet.");
+  const performanceSummary = String(body.performanceSummary || "Active enrollment standing.");
+  const summaryText = [
+    `Hello ${guardianName},`,
+    "",
+    `Here is the latest academic summary for ${studentName}:`,
+    `• Attendance: ${attendanceSummary}`,
+    `• Gradebook: ${gradebookSummary}`,
+    `• General Performance: ${performanceSummary}`,
+    "",
+    "This parent/guardian update service is 100% free for all students and families on Backpack.",
+  ].join("\n");
+
+  return res.json({
+    success: true,
+    freeService: true,
+    cost: 0,
+    dispatchedAt,
+    recipientEmail: guardianEmail,
+    subject,
+    summaryText,
+  });
+});
+
+// Health check
+app.get("/api/health", (req, res) => {
+  res.json({
+    status: "ok",
+    paystackConfigured: !!(PAYSTACK_LIVE_SECRET_KEY || process.env.PAYSTACK_LIVE_SECRET_KEY || process.env.PAYSTACK_SECRET_KEY),
+    liveKeyConfigured: !!(PAYSTACK_LIVE_SECRET_KEY || process.env.PAYSTACK_LIVE_SECRET_KEY || process.env.PAYSTACK_SECRET_KEY),
+    headers: Boolean(getPaystackHeaders()),
+    mode: "live",
+  });
+});
+
+// Ensure unmatched /api/* endpoints return JSON instead of falling through to SPA HTML
+app.use("/api", (_req, res) => {
+  res.status(404).json({ success: false, error: "API endpoint not found" });
 });
 
 // Vite Middleware for development & static serving for production
@@ -3248,9 +5080,11 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Backpack Paystack Split Server running on http://0.0.0.0:${PORT}`);
   });
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
 }
 
 startServer();

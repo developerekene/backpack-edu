@@ -19,11 +19,23 @@ export const StudentReviewModal: React.FC<StudentReviewModalProps> = ({
     onApprove,
     onReject,
 }) => {
-    const { organizations, getCourseAdmissionGate } = useAppContext();
+    const { organizations, orgMembers, getCourseAdmissionGate } = useAppContext();
     const [isRejecting, setIsRejecting] = useState(false);
     const [rejectionReason, setRejectionReason] = useState('');
 
     if (!request) return null;
+
+    const matchingStudentMember = orgMembers.find(
+        (m) =>
+            m.role === 'student' &&
+            m.courseIds?.includes(request.courseId) &&
+            (m.userId === request.userId ||
+                m.id === request.userId ||
+                (request.userEmail && m.email?.toLowerCase() === request.userEmail.toLowerCase())),
+    );
+    const isWaived =
+        Boolean(request.feeWaived) ||
+        (matchingStudentMember?.requiresPayment === false && request.paidViaBackpack !== true);
 
     const courseOrg = organizations.find(o => o.id === course?.orgId || o.ownerId === course?.orgId);
     const isVocationalDonationFunded = courseOrg?.orgType === 'vocational' && course?.fundingModel === 'donations_sponsorships';
@@ -109,7 +121,7 @@ export const StudentReviewModal: React.FC<StudentReviewModalProps> = ({
                             <span className="text-xs text-slate-400 font-semibold uppercase block">Selected Tuition Plan</span>
                             <span className="font-medium text-slate-800 dark:text-slate-200 capitalize flex items-center mt-0.5">
                                 <CreditCard className="w-4 h-4 mr-1.5 text-indigo-400" />
-                                {request.paymentMethod === 'installment' ? 'Installments (3-Split)' : 'Full Payment'}
+                                {isWaived ? 'Tuition Waiver' : request.paymentMethod === 'installment' ? 'Installments (3-Split)' : 'Full Payment'}
                             </span>
                         </div>
                         <div>

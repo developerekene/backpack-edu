@@ -214,6 +214,20 @@ export interface SpecialNeedsAccommodations {
   updatedAt?: string;
 }
 
+export interface ParentGuardianInfo {
+  name: string;
+  relationship: string;
+  email: string;
+  phone?: string;
+  receiveAttendanceAlerts?: boolean;
+  receiveGradebookAlerts?: boolean;
+  receivePerformanceSummaries?: boolean;
+  confirmedByStudent?: boolean;
+  confirmedAt?: string;
+  lastUpdateSentAt?: string;
+  updatedAt?: string;
+}
+
 export interface User {
   id: string;
   name: string;
@@ -228,7 +242,9 @@ export interface User {
   userDocuments?: UserDocument[];
   paystackSubaccount?: PaystackSubaccount;
   createdAt?: string;
+  lastRoleSwitchAt?: string;
   accommodations?: SpecialNeedsAccommodations;
+  parentGuardian?: ParentGuardianInfo;
   isSuspended?: boolean;
   suspendedAt?: string;
   suspendedReason?: string;
@@ -309,6 +325,7 @@ export interface AdmissionSession {
 
 export interface CourseReview {
   id: string;
+  userId?: string;
   userName: string;
   userAvatar?: string;
   rating: number;
@@ -317,6 +334,55 @@ export interface CourseReview {
   comment: string;
   verified: boolean;
   role?: string;
+}
+
+export type AbuseReportTargetType =
+  | "course"
+  | "event"
+  | "organization"
+  | "instructor"
+  | "user";
+
+export type AbuseReportCategory =
+  | "fraud"
+  | "scam_payment"
+  | "harassment_abuse"
+  | "misleading_content"
+  | "impersonation"
+  | "misuse"
+  | "other";
+
+export type AbuseReportStatus =
+  | "open"
+  | "under_review"
+  | "resolved"
+  | "dismissed";
+
+export interface AbuseReport {
+  id: string;
+  targetType: AbuseReportTargetType;
+  targetId: string;
+  targetTitle: string;
+  orgId?: string;
+  orgName?: string;
+  targetOwnerId?: string;
+  targetOwnerName?: string;
+  reporterId: string;
+  reporterName: string;
+  reporterEmail?: string;
+  reporterRole?: Role;
+  category: AbuseReportCategory;
+  severity?: "low" | "medium" | "high" | "critical";
+  description: string;
+  evidenceUrl?: string;
+  evidenceUrls?: string[];
+  status: AbuseReportStatus;
+  adminNote?: string;
+  resolutionNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface CourseFAQ {
@@ -385,6 +451,7 @@ export interface Course {
   applicationProcess?: string;
   instructorRequirements?: string;
   admissionStatus?: "open" | "closed"; // 'open' = accepting applications, 'closed' = admissions closed
+  status?: "active" | "completed" | "ended" | "archived";
   activeSessionId?: string;
   activeSessionName?: string;
   admissionSessions?: AdmissionSession[];
@@ -509,6 +576,11 @@ export interface EnrollmentRequest {
   isSponsored?: boolean;
   sponsorName?: string;
   sponsorEmail?: string;
+  feeWaived?: boolean;
+  paidViaBackpack?: boolean;
+  paidAmount?: number;
+  paymentReference?: string;
+  paidAt?: string;
   accommodations?: SpecialNeedsAccommodations;
 }
 
@@ -751,7 +823,7 @@ export interface OrgMember {
   courseIds?: string[];
   assignedCourses?: string[];
   joinedAt: string;
-  status: "active" | "invited" | "pending" | "graduated";
+  status: "active" | "invited" | "pending" | "graduated" | "completed" | "ended" | "removed";
   requiresPayment?: boolean;
   requiresDocuments?: boolean;
   requiredDocNames?: string[];
@@ -999,11 +1071,18 @@ export interface AppNotification {
 export type EventVisibilityType = "go_live" | "private";
 export type EventFormatCategory =
   | "webinar"
+  | "conference"
   | "summit"
   | "workshop"
   | "seminar"
   | "lecture"
+  | "meeting"
   | "other";
+
+export type EventScheduleType =
+  | "fixed"
+  | "continuous_anytime"
+  | "continuous_weekly";
 
 export interface EventCreator {
   id: string;
@@ -1044,14 +1123,27 @@ export interface EventWaitingParticipant {
   admittedAt?: string;
 }
 
+export interface EventRegistration {
+  userId: string;
+  name: string;
+  email?: string;
+  role?: Role;
+  registeredAt: string;
+}
+
 export interface AppEvent {
   id: string;
   title: string;
   subject: string;
   description?: string;
   date: string;
+  endDate?: string;
   time: string;
   startTime?: string;
+  endTime?: string;
+  scheduleType?: EventScheduleType;
+  recurringDays?: number[];
+  bannerUrl?: string;
   location: string;
   link?: string;
   roomName?: string;
@@ -1067,7 +1159,7 @@ export interface AppEvent {
   courseId?: string;
   courseTitle?: string;
   courseType?: string;
-  mode?: "online" | "onsite" | "allevent";
+  mode?: "online";
   facilitatorId?: string;
   facilitatorName?: string;
   facilitatorEmail?: string;
@@ -1075,12 +1167,16 @@ export interface AppEvent {
   createdBy: EventCreator;
   attendees: EventAttendee[];
   waitingRoom?: EventWaitingParticipant[];
+  registrations?: EventRegistration[];
   approvalStatus?: "pending" | "approved" | "rejected";
   submittedAt?: string;
   approvedAt?: string;
   approvedBy?: string;
   rejectedAt?: string;
   rejectionReason?: string;
+  rating?: number;
+  reviewCount?: number;
+  reviews?: CourseReview[];
   createdAt: string;
   updatedAt?: string;
 }
@@ -1144,6 +1240,12 @@ export interface BlogPost {
   likes: string[];
   comments: BlogComment[];
   sharesCount: number;
+  approvalStatus?: "pending" | "approved" | "rejected";
+  submittedAt?: string;
+  approvedAt?: string;
+  approvedBy?: string;
+  rejectedAt?: string;
+  rejectionReason?: string;
   createdAt: string;
   updatedAt?: string;
 }

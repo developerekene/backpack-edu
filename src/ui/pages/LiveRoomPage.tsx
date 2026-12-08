@@ -1,5 +1,5 @@
-import React, { useState, useMemo, useRef, useEffect } from "react";
-import { useParams, useSearchParams, useNavigate, Link } from "react-router-dom";
+import React, { useState, useMemo, useRef, useEffect, useCallback } from "react";
+import { useParams, useSearchParams, useNavigate, useLocation, Link } from "react-router-dom";
 import { LiveKitCall } from "../components/LiveKitCall";
 import {
   ArrowLeft,
@@ -14,26 +14,44 @@ import {
   Video,
   VideoOff,
   Volume2,
+  Lock,
+  Eye,
+  EyeOff,
+  GraduationCap,
+  UserCheck,
+  AlertCircle,
+  Loader2,
 } from "lucide-react";
-import { useAuth } from "../../store/AuthContext";
+import { useAuth, EMAIL_REGEX } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import { useEventContext } from "../../store/EventContext";
 import { normaliseEventType } from "../../lib/eventMeta";
+import { evaluateEventAvailability } from "../../lib/eventSchedule";
 import { normalizeLiveRoomName } from "../../lib/liveClass";
 import { isSuperAdminUser } from "../../lib/approval";
-import { markWebRtcRoomActive } from "../../lib/webrtcSignaling";
+import {
+  markWebRtcRoomActive,
+  sendHostHeartbeat,
+  fetchServerWaitingRoom,
+  admitServerWaitingRoom,
+  rejectServerWaitingRoom,
+  requestServerWaitingRoom,
+  requestUserMediaPermission,
+} from "../../lib/webrtcSignaling";
 import { centralApiClient } from "../../lib/centralApiClient";
 import {
   getStoredGuestIdentity,
   isEventOrganizer,
   saveGuestIdentity,
 } from "../../lib/eventEligibility";
+import type { EventWaitingParticipant } from "../../types";
 
 export const LiveRoomPage: React.FC = () => {
   const { roomName: paramRoomName } = useParams<{ roomName?: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { currentUser } = useAuth();
+  const location = useLocation();
+  const { currentUser, signup, login } = useAuth();
   const {
     organizations,
     courses,
@@ -101,12 +119,6 @@ export const LiveRoomPage: React.FC = () => {
     return effectiveRoomName;
   }, [matchedEvent, effectiveRoomName]);
 
-  const isWaitingForEventHydration =
-    !matchedEvent &&
-    !hydrationTimedOut &&
-    (isLoadingApp || events.length === 0) &&
-    Boolean(queryEventId || effectiveRoomName.startsWith("evt-"));
-
   const matchedCourse = useMemo(
     () =>
       (queryCourseId ? courses.find((c) => c.id === queryCourseId) : undefined) ||
@@ -117,6 +129,13 @@ export const LiveRoomPage: React.FC = () => {
       ),
     [courses, queryCourseId, canonicalRoomName],
   );
+
+  const isWaitingForEventHydration =
+    !matchedEvent &&
+    !hydrationTimedOut &&
+    (isLoadingApp || events.length === 0) &&
+    (Boolean(queryEventId || effectiveRoomName.startsWith("evt-")) ||
+      (!matchedCourse && !queryCourseId));
 
   const isEventSession = Boolean(
     matchedEvent || queryEventId || canonicalRoomName.startsWith("evt-"),
@@ -132,9 +151,7 @@ export const LiveRoomPage: React.FC = () => {
       (matchedCourse.createdBy === currentUser.id ||
         matchedCourse.instructorId === currentUser.id ||
         (currentUser.orgId && matchedCourse.orgId === currentUser.orgId) ||
-        currentUser.role === "instructor" ||
-        currentUser.role === "organization" ||
-        currentUser.role === "org_admin"),
+        (Array.isArray(matchedCourse.instructors) && matchedCourse.instructors.includes(currentUser.id))),
   );
   // Students and attendees cannot join as guest speaker even with a link;
   // only explicit guest speaker links elevate non-student, non-host guests.
@@ -149,9 +166,10 @@ export const LiveRoomPage: React.FC = () => {
     !isGuestSpeaker &&
       (isSuperAdmin ||
         isOrganizer ||
-        isCourseHost ||
-        (!matchedEvent &&
+        (!isEventSession && isCourseHost) ||
+        (!isEventSession &&
           !matchedCourse &&
+          !queryCourseId &&
           (currentUser?.role === "organization" ||
             currentUser?.role === "org_admin" ||
             currentUser?.role === "instructor"))),
@@ -162,16 +180,27 @@ export const LiveRoomPage: React.FC = () => {
   );
 
   // Google Meet-style Pre-join gate:
-  // If not logged in, ask for name before entering call
+  // Guest Speakers enter temporary name/email; Attendee links require Student or Instructor account in-place.
   const [hasEnteredName, setHasEnteredName] = useState<boolean>(() =>
     Boolean(
       currentUser ||
-      (guestIdentity &&
+      (queryIsSpeaker &&
+        guestIdentity &&
         guestIdentity.name &&
         guestIdentity.name.trim() !== "" &&
         guestIdentity.name !== "Guest Participant")
     )
   );
+
+  // In-place Student / Instructor auth state for attendee links
+  const [attendeeAuthMode, setAttendeeAuthMode] = useState<"signup" | "login">("signup");
+  const [attendeeRole, setAttendeeRole] = useState<"student" | "instructor">("student");
+  const [attendeeName, setAttendeeName] = useState<string>(() => queryName.trim());
+  const [attendeeEmail, setAttendeeEmail] = useState<string>("");
+  const [attendeePassword, setAttendeePassword] = useState<string>("");
+  const [showAttendeePassword, setShowAttendeePassword] = useState<boolean>(false);
+  const [attendeeAuthError, setAttendeeAuthError] = useState<string>("");
+  const [attendeeAuthLoading, setAttendeeAuthLoading] = useState<boolean>(false);
 
   const [guestNameInput, setGuestNameInput] = useState<string>(() =>
     queryName.trim() ||
@@ -180,35 +209,98 @@ export const LiveRoomPage: React.FC = () => {
   const [guestEmailInput, setGuestEmailInput] = useState<string>(
     guestIdentity?.email || ""
   );
+  const [signedInNameOverride, setSignedInNameOverride] = useState<string | null>(null);
+  const [signedInEmailOverride, setSignedInEmailOverride] = useState<string | null>(null);
+  const [isEditingSignedInInfo, setIsEditingSignedInInfo] = useState(false);
+  const [signedInNameDraft, setSignedInNameDraft] = useState("");
+  const [signedInEmailDraft, setSignedInEmailDraft] = useState("");
+  const pendingForcedRequestRef = useRef(false);
+  const visitRetryKeyRef = useRef<string | null>(null);
+
+  const showPreJoinLobby = !currentUser && (!isGuestSpeaker || !hasEnteredName);
 
   // Pre-join camera and mic preview state
   const [previewMicMuted, setPreviewMicMuted] = useState(false);
   const [previewCamOff, setPreviewCamOff] = useState(false);
   const [cameraPermissionError, setCameraPermissionError] = useState(false);
+  const [permissionNotice, setPermissionNotice] = useState<string | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement>(null);
   const previewStreamRef = useRef<MediaStream | null>(null);
 
-  // Spin up camera/mic preview for the Google Meet pre-join lobby
+  const requestPreviewMedia = useCallback(async (opts: { video?: boolean; audio?: boolean }) => {
+    const res = await requestUserMediaPermission({
+      video: Boolean(opts.video),
+      audio: Boolean(opts.audio),
+    });
+    if (res.ok) {
+      if (previewStreamRef.current) {
+        const existing = previewStreamRef.current;
+        if (opts.video) {
+          existing.getVideoTracks().forEach((t) => {
+            existing.removeTrack(t);
+            t.stop();
+          });
+        }
+        if (opts.audio) {
+          existing.getAudioTracks().forEach((t) => {
+            existing.removeTrack(t);
+            t.stop();
+          });
+        }
+        res.stream.getTracks().forEach((t) => existing.addTrack(t));
+      } else {
+        previewStreamRef.current = res.stream;
+      }
+      if (previewVideoRef.current && previewStreamRef.current) {
+        previewVideoRef.current.srcObject = previewStreamRef.current;
+      }
+      if (opts.video) {
+        setCameraPermissionError(false);
+      }
+      setPermissionNotice(null);
+      return true;
+    }
+    if (opts.video) {
+      setCameraPermissionError(true);
+    }
+    if (res.message) {
+      setPermissionNotice(res.message);
+    }
+    return false;
+  }, []);
+
+  // Spin up camera/mic preview for the pre-join lobby (requesting video+audio, gracefully falling back to audio-only)
   useEffect(() => {
-    if (!currentUser && !hasEnteredName) {
+    if (showPreJoinLobby) {
       let isSubscribed = true;
-      navigator.mediaDevices
-        ?.getUserMedia({ video: true, audio: true })
-        .then((stream) => {
-          if (!isSubscribed) {
-            stream.getTracks().forEach((t) => t.stop());
-            return;
-          }
-          previewStreamRef.current = stream;
+      void requestUserMediaPermission({ video: true, audio: true }).then(async (res) => {
+        if (!isSubscribed) {
+          if (res.ok) res.stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        if (res.ok) {
+          previewStreamRef.current = res.stream;
           if (previewVideoRef.current) {
-            previewVideoRef.current.srcObject = stream;
+            previewVideoRef.current.srcObject = res.stream;
           }
           setCameraPermissionError(false);
-        })
-        .catch((err) => {
-          console.warn("Camera preview unavailable:", err);
-          setCameraPermissionError(true);
-        });
+          setPermissionNotice(null);
+          return;
+        }
+        // Fallback: try audio-only so microphone still prompts & connects even when camera is absent/blocked
+        setCameraPermissionError(true);
+        const audioRes = await requestUserMediaPermission({ video: false, audio: true });
+        if (!isSubscribed) {
+          if (audioRes.ok) audioRes.stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        if (audioRes.ok) {
+          previewStreamRef.current = audioRes.stream;
+          setPermissionNotice(res.message || "Camera unavailable. Microphone is active.");
+        } else {
+          setPermissionNotice(audioRes.message || res.message || "Tap Allow Microphone & Camera to grant browser permission.");
+        }
+      });
 
       return () => {
         isSubscribed = false;
@@ -218,9 +310,19 @@ export const LiveRoomPage: React.FC = () => {
         }
       };
     }
-  }, [currentUser, hasEnteredName]);
+  }, [showPreJoinLobby]);
 
-  const togglePreviewMic = () => {
+  const togglePreviewMic = async () => {
+    const hasLiveAudio = Boolean(
+      previewStreamRef.current?.getAudioTracks().some((t) => t.readyState === "live"),
+    );
+    if (!hasLiveAudio) {
+      const granted = await requestPreviewMedia({ audio: true });
+      if (granted) {
+        setPreviewMicMuted(false);
+      }
+      return;
+    }
     setPreviewMicMuted((prev) => {
       const next = !prev;
       if (previewStreamRef.current) {
@@ -232,7 +334,17 @@ export const LiveRoomPage: React.FC = () => {
     });
   };
 
-  const togglePreviewCam = () => {
+  const togglePreviewCam = async () => {
+    const hasLiveVideo = Boolean(
+      previewStreamRef.current?.getVideoTracks().some((t) => t.readyState === "live"),
+    );
+    if (!hasLiveVideo) {
+      const granted = await requestPreviewMedia({ video: true });
+      if (granted) {
+        setPreviewCamOff(false);
+      }
+      return;
+    }
     setPreviewCamOff((prev) => {
       const next = !prev;
       if (previewStreamRef.current) {
@@ -273,55 +385,243 @@ export const LiveRoomPage: React.FC = () => {
 
     // If this room requires host admittance (go_live or temporary guest speaker) and session is live, dispatch entry request
     if (matchedEvent && (eventType === "go_live" || isGuestSpeaker) && !isHostUser && isSessionLive) {
-      autoRequestedWaitingIdsRef.current.add(`${matchedEvent.id}_${saved.id}`);
-      requestJoinEvent(matchedEvent.id, {
-        id: saved.id,
-        name: saved.name,
-        email: saved.email,
-        role: isGuestSpeaker ? "guest_speaker" : "guest",
-        isGuestSpeaker,
-      }).catch(() => {
-        autoRequestedWaitingIdsRef.current.delete(`${matchedEvent.id}_${saved.id}`);
+      pendingForcedRequestRef.current = false;
+      const reqKey = `${matchedEvent.id}_${matchedEvent.liveSessionId || "s"}_${saved.id}`;
+      autoRequestedWaitingIdsRef.current.add(reqKey);
+      requestJoinEvent(
+        matchedEvent.id,
+        {
+          id: saved.id,
+          name: saved.name,
+          email: saved.email,
+          role: isGuestSpeaker ? "guest_speaker" : "guest",
+          isGuestSpeaker,
+        },
+        { forceRequest: true }
+      ).catch(() => {
+        autoRequestedWaitingIdsRef.current.delete(reqKey);
       });
+    } else if (!isSessionLive) {
+      pendingForcedRequestRef.current = true;
+    }
+  };
+
+  const handleAttendeeAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAttendeeAuthError("");
+
+    const cleanEmail = attendeeEmail.trim().toLowerCase();
+    if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
+      setAttendeeAuthError("Please enter a valid email address (e.g. name@domain.com).");
+      return;
+    }
+
+    if (attendeeAuthMode === "signup") {
+      if (!attendeeName.trim()) {
+        setAttendeeAuthError("Please enter your full name.");
+        return;
+      }
+      if (attendeePassword.length < 6) {
+        setAttendeeAuthError("Password must be at least 6 characters long.");
+        return;
+      }
+    } else if (!attendeePassword) {
+      setAttendeeAuthError("Please enter your password.");
+      return;
+    }
+
+    setAttendeeAuthLoading(true);
+    try {
+      if (attendeeAuthMode === "signup") {
+        await signup(attendeeName.trim(), cleanEmail, attendeePassword, attendeeRole);
+      } else {
+        await login(cleanEmail, attendeePassword);
+      }
+      // Stop preview stream once authenticated so LiveKit / WebRTC acquires hardware cleanly
+      if (previewStreamRef.current) {
+        previewStreamRef.current.getTracks().forEach((t) => t.stop());
+        previewStreamRef.current = null;
+      }
+      setHasEnteredName(true);
+    } catch (err: unknown) {
+      const msg = (err as Error)?.message || "Authentication failed.";
+      if (msg.includes("email-already-in-use")) {
+        setAttendeeAuthError("This email is already registered. Switch to Log In to continue.");
+      } else if (msg.includes("weak-password")) {
+        setAttendeeAuthError("Password should be at least 6 characters.");
+      } else if (
+        msg.includes("wrong-password") ||
+        msg.includes("invalid-credential") ||
+        msg.includes("user-not-found")
+      ) {
+        setAttendeeAuthError("Incorrect email or password. Please check and try again.");
+      } else if (msg.includes("invalid-email")) {
+        setAttendeeAuthError("Please enter a valid email address.");
+      } else {
+        setAttendeeAuthError(msg);
+      }
+    } finally {
+      setAttendeeAuthLoading(false);
     }
   };
 
   const [isBusy, setIsBusy] = useState(false);
+  const [latchedInCallKey, setLatchedInCallKey] = useState<string | null>(null);
 
   // Display name for LiveKit call
   const participantName = useMemo(() => {
+    if (signedInNameOverride && signedInNameOverride.trim()) return signedInNameOverride.trim();
     if (currentUser?.name) return currentUser.name;
     if (guestNameInput.trim()) return guestNameInput.trim();
     if (guestIdentity?.name) return guestIdentity.name;
     if (queryName.trim()) return queryName.trim();
     return "Guest Participant";
-  }, [currentUser?.name, guestNameInput, guestIdentity?.name, queryName]);
+  }, [signedInNameOverride, currentUser?.name, guestNameInput, guestIdentity?.name, queryName]);
+
+  const participantEmail = useMemo(() => {
+    if (signedInEmailOverride !== null) return signedInEmailOverride || undefined;
+    return currentUser?.email || guestIdentity?.email;
+  }, [signedInEmailOverride, currentUser?.email, guestIdentity?.email]);
 
   const [serverRoomStatus, setServerRoomStatus] = useState<"unknown" | "active" | "empty" | "ended">("unknown");
+  const [serverWaitingList, setServerWaitingList] = useState<EventWaitingParticipant[]>([]);
+  const [serverAdmittedLocally, setServerAdmittedLocally] = useState<boolean>(false);
+  const [serverRejectedLocally, setServerRejectedLocally] = useState<boolean>(false);
+  const [resolvedWaitingIds, setResolvedWaitingIds] = useState<Record<string, "admitted" | "rejected">>({});
+  const [waitingSearchQuery, setWaitingSearchQuery] = useState<string>("");
 
   // Subscribe to real-time room status so non-hosts are gated until the host starts or restarts the session
   useEffect(() => {
     if (!canonicalRoomName) return;
     let disposed = false;
 
-    centralApiClient(`/api/webrtc/room-status?roomName=${encodeURIComponent(canonicalRoomName)}`)
+    const statusParams = new URLSearchParams({
+      roomName: canonicalRoomName,
+    });
+    const entityCourseId = matchedEvent?.courseId || matchedCourse?.id || queryCourseId;
+    const entityEventId = matchedEvent?.id || queryEventId || undefined;
+    if (entityCourseId) statusParams.set("courseId", entityCourseId);
+    if (entityEventId) statusParams.set("eventId", entityEventId);
+
+    centralApiClient(`/api/webrtc/room-status?${statusParams.toString()}`)
       .then((res) => res.json())
       .then((data) => {
         if (disposed) return;
-        if (data?.status === "active" || data?.status === "ended" || data?.status === "empty") {
-          setServerRoomStatus(data.status);
+        const resolvedStatus =
+          isEventSession && !isHostUser && data?.hostPresent === false
+            ? "empty"
+            : data?.status;
+        if (resolvedStatus === "active" || resolvedStatus === "ended" || resolvedStatus === "empty") {
+          setServerRoomStatus((prev) => {
+            if (isEventSession && !isHostUser) {
+              return resolvedStatus;
+            }
+            if (resolvedStatus === "empty" && (prev === "active" || latchedInCallKey !== null || matchedEvent?.liveSessionActive)) {
+              return prev === "active" ? "active" : resolvedStatus;
+            }
+            return resolvedStatus;
+          });
         }
       })
       .catch(() => {});
 
-    const esUrl = `/api/webrtc/events?roomName=${encodeURIComponent(canonicalRoomName)}&watcherOnly=1&role=${encodeURIComponent(isHostUser ? "instructor" : "student")}`;
-    const es = new EventSource(esUrl);
+    const esParams = new URLSearchParams({
+      roomName: canonicalRoomName,
+      watcherOnly: "1",
+      role: isHostUser ? "instructor" : "student",
+    });
+    if (entityCourseId) esParams.set("courseId", entityCourseId);
+    if (entityEventId) esParams.set("eventId", entityEventId);
+
+    const es = new EventSource(`/api/webrtc/events?${esParams.toString()}`);
+    const applyStatus = (nextStatus?: string, hostPresent?: boolean) => {
+      const resolvedStatus =
+        isEventSession && !isHostUser && hostPresent === false
+          ? "empty"
+          : nextStatus;
+      if (resolvedStatus !== "active" && resolvedStatus !== "ended" && resolvedStatus !== "empty") return;
+      setServerRoomStatus((prev) => {
+        if (isEventSession && !isHostUser) {
+          return resolvedStatus;
+        }
+        if (resolvedStatus === "empty" && (prev === "active" || latchedInCallKey !== null || matchedEvent?.liveSessionActive)) {
+          return prev === "active" ? "active" : resolvedStatus;
+        }
+        return resolvedStatus;
+      });
+    };
+
+    es.onmessage = (ev) => {
+      try {
+        const parsed = JSON.parse(ev.data) as {
+          type?: string;
+          status?: string;
+          roomStatus?: string;
+          hostPresent?: boolean;
+          waiting?: Array<{
+            userId: string;
+            name: string;
+            email?: string;
+            role?: string;
+            isGuestSpeaker?: boolean;
+            requestedAt?: number;
+            status?: string;
+          }>;
+          userId?: string;
+          admittedUserIds?: string[];
+          all?: boolean;
+        };
+        if (parsed.type === "init") {
+          applyStatus(parsed.roomStatus, parsed.hostPresent);
+        } else if (parsed.type === "room-status") {
+          applyStatus(parsed.status, parsed.hostPresent);
+        } else if (parsed.type === "room-ended") {
+          setServerRoomStatus("ended");
+        } else if (parsed.type === "waiting-room-updated" && Array.isArray(parsed.waiting)) {
+          setServerWaitingList(
+            parsed.waiting.map((w) => ({
+              userId: w.userId,
+              name: w.name,
+              email: w.email,
+              role: (w.isGuestSpeaker ? "guest_speaker" : w.role || "guest") as EventWaitingParticipant["role"],
+              isGuestSpeaker: Boolean(w.isGuestSpeaker),
+              sessionId: matchedEvent?.liveSessionId,
+              requestedAt: w.requestedAt ? new Date(w.requestedAt).toISOString() : new Date().toISOString(),
+              status: "waiting",
+            })),
+          );
+        } else if (parsed.type === "waiting-room-admitted") {
+          const myId = currentUser?.id || guestIdentity?.id;
+          const admittedIds = Array.isArray(parsed.admittedUserIds) ? parsed.admittedUserIds : [];
+          if (parsed.all || (myId && (parsed.userId === myId || admittedIds.includes(myId)))) {
+            setServerAdmittedLocally(true);
+            setServerRejectedLocally(false);
+            setServerRoomStatus("active");
+          }
+          if (parsed.all) {
+            setServerWaitingList([]);
+          } else if (parsed.userId || admittedIds.length > 0) {
+            const removeSet = new Set<string>([...admittedIds, ...(parsed.userId ? [parsed.userId] : [])]);
+            setServerWaitingList((prev) => prev.filter((p) => !removeSet.has(p.userId)));
+          }
+        } else if (parsed.type === "waiting-room-rejected") {
+          const myId = currentUser?.id || guestIdentity?.id;
+          if (myId && parsed.userId === myId) {
+            setServerAdmittedLocally(false);
+            setServerRejectedLocally(true);
+          }
+          if (parsed.userId) {
+            setServerWaitingList((prev) => prev.filter((p) => p.userId !== parsed.userId));
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    };
     es.addEventListener("room-status", (ev) => {
       try {
-        const parsed = JSON.parse((ev as MessageEvent).data) as { status?: string };
-        if (parsed.status === "active" || parsed.status === "ended" || parsed.status === "empty") {
-          setServerRoomStatus(parsed.status);
-        }
+        const parsed = JSON.parse((ev as MessageEvent).data) as { status?: string; hostPresent?: boolean };
+        applyStatus(parsed.status, parsed.hostPresent);
       } catch {
         /* ignore */
       }
@@ -334,31 +634,156 @@ export const LiveRoomPage: React.FC = () => {
       disposed = true;
       es.close();
     };
-  }, [canonicalRoomName, isHostUser]);
+  }, [
+    canonicalRoomName,
+    isHostUser,
+    matchedEvent?.id,
+    matchedEvent?.courseId,
+    matchedEvent?.liveSessionActive,
+    matchedEvent?.liveSessionId,
+    matchedCourse?.id,
+    queryCourseId,
+    queryEventId,
+    isEventSession,
+    latchedInCallKey,
+    currentUser?.id,
+    guestIdentity?.id,
+  ]);
+
+  // Continuous 15s host heartbeat so backend hostPresent never expires while host is present
+  useEffect(() => {
+    if (!isHostUser || !canonicalRoomName) return;
+    const entityCourseId = matchedEvent?.courseId || matchedCourse?.id || queryCourseId;
+    const entityEventId = matchedEvent?.id || queryEventId || undefined;
+    const sendBeat = () => {
+      void sendHostHeartbeat(canonicalRoomName, {
+        courseId: entityCourseId,
+        eventId: entityEventId,
+        isHost: true,
+        role: "host",
+      });
+    };
+    sendBeat();
+    const iv = window.setInterval(sendBeat, 15_000);
+    return () => window.clearInterval(iv);
+  }, [
+    isHostUser,
+    canonicalRoomName,
+    matchedEvent?.courseId,
+    matchedCourse?.id,
+    queryCourseId,
+    matchedEvent?.id,
+    queryEventId,
+  ]);
+
+  // Real-time fetch & resilient periodic sync of server waiting room so zero backlog is ever unseen or stuck
+  useEffect(() => {
+    if (!canonicalRoomName) return;
+    let active = true;
+    const entityCourseId = matchedEvent?.courseId || matchedCourse?.id || queryCourseId;
+    const entityEventId = matchedEvent?.id || queryEventId || undefined;
+    const myId = currentUser?.id || guestIdentity?.id;
+
+    const syncFromServer = () => {
+      fetchServerWaitingRoom(canonicalRoomName, {
+        eventId: entityEventId,
+        courseId: entityCourseId,
+      })
+        .then((res) => {
+          if (!active) return;
+          if (Array.isArray(res?.waiting)) {
+            setServerWaitingList(
+              res.waiting.map((w) => ({
+                userId: w.userId,
+                name: w.name,
+                email: w.email,
+                role: (w.isGuestSpeaker ? "guest_speaker" : w.role || "guest") as EventWaitingParticipant["role"],
+                isGuestSpeaker: Boolean(w.isGuestSpeaker),
+                sessionId: matchedEvent?.liveSessionId,
+                requestedAt: w.requestedAt ? new Date(w.requestedAt).toISOString() : new Date().toISOString(),
+                status: "waiting",
+              })),
+            );
+          }
+          if (myId && Array.isArray(res?.all)) {
+            const mine = res.all.find((entry) => entry.userId === myId);
+            if (mine?.status === "admitted") {
+              setServerAdmittedLocally(true);
+              setServerRejectedLocally(false);
+              setServerRoomStatus("active");
+            } else if (mine?.status === "rejected") {
+              setServerAdmittedLocally(false);
+              setServerRejectedLocally(true);
+            }
+          }
+        })
+        .catch(() => {});
+    };
+
+    syncFromServer();
+    const pollIv = window.setInterval(syncFromServer, 6_000);
+    return () => {
+      active = false;
+      window.clearInterval(pollIv);
+    };
+  }, [
+    canonicalRoomName,
+    matchedEvent?.id,
+    matchedEvent?.courseId,
+    matchedEvent?.liveSessionId,
+    matchedCourse?.id,
+    queryCourseId,
+    queryEventId,
+    currentUser?.id,
+    guestIdentity?.id,
+  ]);
 
   // Event security, host activation & waiting-room state
   const eventType = matchedEvent ? normaliseEventType(matchedEvent) : "go_live";
-  const activeParticipantId = currentUser?.id || guestIdentity?.id;
+  const activeParticipantId = currentUser?.id || (isGuestSpeaker ? guestIdentity?.id : undefined);
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const eventAvailability = useMemo(
+    () =>
+      matchedEvent
+        ? evaluateEventAvailability(matchedEvent, new Date(nowMs))
+        : null,
+    [matchedEvent, nowMs],
+  );
+  const isEventScheduleBlocked = Boolean(
+    eventAvailability && !eventAvailability.canJoinOrStart,
+  );
 
   const isCourseLiveActive = Boolean(
     matchedCourse &&
       scheduleEvents.some((evt) => evt.courseId === matchedCourse.id && evt.isActive),
   );
   const isSessionLive = Boolean(
-    isHostUser ||
-      matchedEvent?.liveSessionActive ||
-      isCourseLiveActive ||
-      serverRoomStatus === "active",
+    !isEventScheduleBlocked &&
+      (isHostUser ||
+        (isEventSession
+          ? serverRoomStatus === "active"
+          : (matchedEvent?.liveSessionActive || isCourseLiveActive || serverRoomStatus === "active"))),
   );
 
   // Hosts entering LiveRoomPage activate the backend room and event live session automatically
   const hasActivatedSessionRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!isHostUser || isWaitingForEventHydration || !canonicalRoomName) return;
+    if (!isHostUser || isWaitingForEventHydration || isEventScheduleBlocked || !canonicalRoomName) return;
     const activationKey = `${matchedEvent?.id || canonicalRoomName}_${matchedEvent?.liveSessionId || "init"}`;
     if (hasActivatedSessionRef.current !== activationKey) {
       hasActivatedSessionRef.current = activationKey;
-      markWebRtcRoomActive(canonicalRoomName).catch(() => {});
+      markWebRtcRoomActive(canonicalRoomName, {
+        courseId: matchedEvent?.courseId || matchedCourse?.id || queryCourseId,
+        eventId: matchedEvent?.id || queryEventId || undefined,
+        isHost: true,
+        role: "host",
+      }).catch(() => {});
       if (matchedEvent && !matchedEvent.liveSessionActive) {
         startEventLiveSession(matchedEvent.id).catch(() => {});
       }
@@ -366,20 +791,54 @@ export const LiveRoomPage: React.FC = () => {
   }, [
     isHostUser,
     isWaitingForEventHydration,
+    isEventScheduleBlocked,
     canonicalRoomName,
     matchedEvent,
+    matchedCourse?.id,
+    queryCourseId,
+    queryEventId,
     startEventLiveSession,
   ]);
 
-  const waitingStatus = matchedEvent
+  const waitingStatus = serverAdmittedLocally
+    ? "admitted"
+    : serverRejectedLocally
+    ? "rejected"
+    : matchedEvent
     ? getWaitingRoomStatus(matchedEvent.id, activeParticipantId)
     : null;
   const attending = matchedEvent && activeParticipantId
     ? isAttending(matchedEvent.id, activeParticipantId)
     : false;
-  const waitingParticipants = matchedEvent
-    ? getWaitingParticipants(matchedEvent.id)
-    : [];
+  // Merge Firestore + real-time server waiting lists so EVERY waiting participant is shown with zero unseen backlog
+  const allWaitingParticipants: EventWaitingParticipant[] = useMemo(() => {
+    const firestoreWaitingParticipants = matchedEvent
+      ? getWaitingParticipants(matchedEvent.id)
+      : [];
+    const map = new Map<string, EventWaitingParticipant>();
+    for (const wp of firestoreWaitingParticipants) {
+      if ((wp.status === "waiting" || !wp.status) && !resolvedWaitingIds[wp.userId]) {
+        map.set(wp.userId, wp);
+      }
+    }
+    for (const sw of serverWaitingList) {
+      if ((sw.status === "waiting" || !sw.status) && !resolvedWaitingIds[sw.userId]) {
+        const existing = map.get(sw.userId);
+        map.set(sw.userId, existing ? { ...existing, ...sw, name: sw.name || existing.name } : sw);
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => new Date(a.requestedAt || 0).getTime() - new Date(b.requestedAt || 0).getTime(),
+    );
+  }, [matchedEvent, getWaitingParticipants, serverWaitingList, resolvedWaitingIds]);
+
+  const filteredWaitingParticipants = useMemo(() => {
+    const q = waitingSearchQuery.trim().toLowerCase();
+    if (!q) return allWaitingParticipants;
+    return allWaitingParticipants.filter((wp) =>
+      `${wp.name || ""} ${wp.email || ""} ${wp.role || ""}`.toLowerCase().includes(q),
+    );
+  }, [allWaitingParticipants, waitingSearchQuery]);
 
   // Guest speakers MUST go through the waiting room on every session (temporary admittance only)
   const needsWaitingRoom = Boolean(
@@ -388,41 +847,198 @@ export const LiveRoomPage: React.FC = () => {
   const isAdmittedGoLive =
     !needsWaitingRoom ||
     waitingStatus === "admitted" ||
+    serverAdmittedLocally ||
     attending;
 
-  // Automatically place signed-in or returning attendees/guest speakers into the waiting room once session is live
+  const handleAcceptWaitingUser = useCallback(
+    async (userId: string) => {
+      setResolvedWaitingIds((prev) => ({ ...prev, [userId]: "admitted" }));
+      setServerWaitingList((prev) => prev.filter((p) => p.userId !== userId));
+      const entityCourseId = matchedEvent?.courseId || matchedCourse?.id || queryCourseId;
+      const entityEventId = matchedEvent?.id || queryEventId || undefined;
+      await admitServerWaitingRoom(canonicalRoomName, userId, false, {
+        eventId: entityEventId,
+        courseId: entityCourseId,
+      });
+      if (matchedEvent) {
+        await acceptWaitingRoomUser(matchedEvent.id, userId);
+      }
+    },
+    [
+      canonicalRoomName,
+      matchedEvent,
+      matchedCourse?.id,
+      queryCourseId,
+      queryEventId,
+      acceptWaitingRoomUser,
+    ],
+  );
+
+  const handleAcceptAllWaiting = useCallback(async () => {
+    setIsBusy(true);
+    try {
+      const idsToResolve: Record<string, "admitted"> = {};
+      allWaitingParticipants.forEach((wp) => {
+        idsToResolve[wp.userId] = "admitted";
+      });
+      setResolvedWaitingIds((prev) => ({ ...prev, ...idsToResolve }));
+      setServerWaitingList([]);
+      const entityCourseId = matchedEvent?.courseId || matchedCourse?.id || queryCourseId;
+      const entityEventId = matchedEvent?.id || queryEventId || undefined;
+      await admitServerWaitingRoom(canonicalRoomName, undefined, true, {
+        eventId: entityEventId,
+        courseId: entityCourseId,
+      });
+      if (matchedEvent) {
+        await acceptAllWaitingRoom(matchedEvent.id);
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  }, [
+    allWaitingParticipants,
+    canonicalRoomName,
+    matchedEvent,
+    matchedCourse?.id,
+    queryCourseId,
+    queryEventId,
+    acceptAllWaitingRoom,
+  ]);
+
+  const handleRejectWaitingUser = useCallback(
+    async (userId: string) => {
+      setResolvedWaitingIds((prev) => ({ ...prev, [userId]: "rejected" }));
+      setServerWaitingList((prev) => prev.filter((p) => p.userId !== userId));
+      const entityCourseId = matchedEvent?.courseId || matchedCourse?.id || queryCourseId;
+      const entityEventId = matchedEvent?.id || queryEventId || undefined;
+      await rejectServerWaitingRoom(canonicalRoomName, userId, {
+        eventId: entityEventId,
+        courseId: entityCourseId,
+      });
+      if (matchedEvent) {
+        await rejectWaitingRoomUser(matchedEvent.id, userId);
+      }
+    },
+    [
+      canonicalRoomName,
+      matchedEvent,
+      matchedCourse?.id,
+      queryCourseId,
+      queryEventId,
+      rejectWaitingRoomUser,
+    ],
+  );
+
+  const roleForWaiting: "guest_speaker" | "student" | "guest" | "instructor" = isGuestSpeaker
+    ? "guest_speaker"
+    : currentUser
+    ? currentUser.role === "instructor" ||
+      currentUser.role === "org_admin" ||
+      currentUser.role === "organization"
+      ? "instructor"
+      : "student"
+    : "guest";
+
+  const dispatchWaitingRoomRequest = useCallback(
+    async (opts?: { forceRequest?: boolean; name?: string; email?: string }) => {
+      if (!activeParticipantId) return;
+      setIsBusy(true);
+      try {
+        if (opts?.forceRequest) {
+          setServerAdmittedLocally(false);
+          setServerRejectedLocally(false);
+        }
+        const reqName = (opts?.name ?? participantName).trim() || "Participant";
+        const reqEmail = opts?.email !== undefined ? opts.email || undefined : participantEmail;
+        const entityCourseId = matchedEvent?.courseId || matchedCourse?.id || queryCourseId;
+        const entityEventId = matchedEvent?.id || queryEventId || undefined;
+
+        void requestServerWaitingRoom(
+          canonicalRoomName,
+          {
+            userId: activeParticipantId,
+            name: reqName,
+            email: reqEmail,
+            role: roleForWaiting,
+            isGuestSpeaker,
+            forceRequest: opts?.forceRequest,
+          },
+          { eventId: entityEventId, courseId: entityCourseId },
+        );
+
+        if (matchedEvent) {
+          await requestJoinEvent(
+            matchedEvent.id,
+            {
+              id: activeParticipantId,
+              name: reqName,
+              email: reqEmail,
+              role: roleForWaiting,
+              isGuestSpeaker,
+            },
+            { forceRequest: opts?.forceRequest },
+          );
+        }
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [
+      canonicalRoomName,
+      matchedEvent,
+      matchedCourse?.id,
+      queryCourseId,
+      queryEventId,
+      activeParticipantId,
+      requestJoinEvent,
+      participantName,
+      participantEmail,
+      roleForWaiting,
+      isGuestSpeaker,
+    ],
+  );
+
+  // Automatically place signed-in or returning attendees/guest speakers into the waiting room once session is live.
+  // Also, if a participant was kicked/declined on a prior visit and reuses the invite link (new location.key),
+  // automatically send a fresh waiting list request on arrival.
   const autoRequestedWaitingIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!matchedEvent || !needsWaitingRoom || !isSessionLive) return;
     if (isHostUser || isAdmittedGoLive) return;
-    if (waitingStatus !== null) return;
     if (!activeParticipantId) return;
-    if (!currentUser && !hasEnteredName) return;
+    if (!currentUser && !(isGuestSpeaker && hasEnteredName)) return;
+
+    const visitKey = `${location.key}:${matchedEvent.id}:${matchedEvent.liveSessionId || "s"}:${activeParticipantId}`;
+    const shouldForceRetryOnVisit =
+      (waitingStatus === "rejected" && visitRetryKeyRef.current !== visitKey) ||
+      pendingForcedRequestRef.current;
+
+    if (waitingStatus !== null && !shouldForceRetryOnVisit) return;
 
     const reqKey = `${matchedEvent.id}_${matchedEvent.liveSessionId || "s"}_${activeParticipantId}`;
-    if (autoRequestedWaitingIdsRef.current.has(reqKey)) return;
+    if (!shouldForceRetryOnVisit && autoRequestedWaitingIdsRef.current.has(reqKey)) return;
+
     autoRequestedWaitingIdsRef.current.add(reqKey);
+    if (waitingStatus === "rejected") {
+      visitRetryKeyRef.current = visitKey;
+    }
+    pendingForcedRequestRef.current = false;
 
-    const roleForWaiting: "guest_speaker" | "student" | "guest" | "instructor" = isGuestSpeaker
-      ? "guest_speaker"
-      : currentUser
-      ? currentUser.role === "instructor" ||
-        currentUser.role === "org_admin" ||
-        currentUser.role === "organization"
-        ? "instructor"
-        : "student"
-      : "guest";
-
-    requestJoinEvent(matchedEvent.id, {
-      id: activeParticipantId,
-      name: participantName,
-      email: currentUser?.email || guestIdentity?.email,
-      role: roleForWaiting,
-      isGuestSpeaker,
-    }).catch(() => {
+    requestJoinEvent(
+      matchedEvent.id,
+      {
+        id: activeParticipantId,
+        name: participantName,
+        email: participantEmail,
+        role: roleForWaiting,
+        isGuestSpeaker,
+      },
+      { forceRequest: shouldForceRetryOnVisit },
+    ).catch(() => {
       autoRequestedWaitingIdsRef.current.delete(reqKey);
     });
   }, [
+    location.key,
     matchedEvent,
     needsWaitingRoom,
     isSessionLive,
@@ -434,15 +1050,66 @@ export const LiveRoomPage: React.FC = () => {
     hasEnteredName,
     isGuestSpeaker,
     participantName,
-    guestIdentity?.email,
+    participantEmail,
+    roleForWaiting,
     requestJoinEvent,
   ]);
 
-  const isInsideCallStage =
+  const currentSessionLatchKey = `${canonicalRoomName}::${matchedEvent?.id || matchedCourse?.id || "open"}`;
+  const hasJoinedIdentity = Boolean(currentUser) || (isGuestSpeaker && hasEnteredName);
+  const baseInsideCallStage =
+    !isEventScheduleBlocked &&
     isSessionLive &&
-    (Boolean(currentUser) || hasEnteredName) &&
+    hasJoinedIdentity &&
     isAdmittedGoLive &&
-    !isWaitingForEventHydration;
+    !isWaitingForEventHydration &&
+    (!isEventSession || isHostUser || serverRoomStatus === "active");
+
+  // Latch the user inside the live call stage once admitted/entered so transient
+  // Firestore waiting-room sync flickers never kick them back to the waiting room.
+  useEffect(() => {
+    if (baseInsideCallStage) {
+      const timer = window.setTimeout(() => {
+        setLatchedInCallKey((prev) => (prev === currentSessionLatchKey ? prev : currentSessionLatchKey));
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+
+    const hostExplicitlyEndedEvent =
+      Boolean(matchedEvent) &&
+      matchedEvent?.liveSessionActive === false &&
+      Boolean(matchedEvent?.liveEndedAt);
+
+    if (
+      isEventScheduleBlocked ||
+      serverRoomStatus === "ended" ||
+      (isEventSession && !isHostUser && serverRoomStatus === "empty") ||
+      hostExplicitlyEndedEvent ||
+      !hasJoinedIdentity
+    ) {
+      const timer = window.setTimeout(() => {
+        setLatchedInCallKey(null);
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, [
+    baseInsideCallStage,
+    currentSessionLatchKey,
+    isEventScheduleBlocked,
+    serverRoomStatus,
+    matchedEvent,
+    hasJoinedIdentity,
+    isEventSession,
+    isHostUser,
+  ]);
+
+  const isInsideCallStage =
+    baseInsideCallStage ||
+    (latchedInCallKey === currentSessionLatchKey &&
+      !isEventScheduleBlocked &&
+      serverRoomStatus !== "ended" &&
+      (!isEventSession || isHostUser || serverRoomStatus === "active") &&
+      hasJoinedIdentity);
 
   return (
     <div className="space-y-3 sm:space-y-5 animate-in fade-in duration-300">
@@ -480,16 +1147,18 @@ export const LiveRoomPage: React.FC = () => {
                   ? "Live Event Session"
                   : "Live Class Session"}
               </span>
-              {!currentUser && hasEnteredName && (
+              {!currentUser && isGuestSpeaker && hasEnteredName && (
                 <span className="text-slate-400">
                   · Connected as: <strong className="text-slate-700 dark:text-slate-200">{participantName}</strong>
-                  {isGuestSpeaker && (
-                    <span className="ml-1 text-purple-600 dark:text-purple-400 font-bold">(Guest Speaker 🎙️)</span>
-                  )}
+                  <span className="ml-1 text-purple-600 dark:text-purple-400 font-bold">(Guest Speaker 🎙️)</span>
                   <button
                     type="button"
-                    onClick={() => setHasEnteredName(false)}
-                    className="ml-2 text-[#0078d4] hover:underline"
+                    onClick={() => {
+                      pendingForcedRequestRef.current = true;
+                      setLatchedInCallKey(null);
+                      setHasEnteredName(false);
+                    }}
+                    className="ml-2 text-[#0078d4] hover:underline cursor-pointer"
                   >
                     Change
                   </button>
@@ -500,88 +1169,157 @@ export const LiveRoomPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Host Live Waiting Room Banner */}
-      {matchedEvent &&
-        isHostUser &&
-        (eventType === "go_live" || waitingParticipants.length > 0) &&
-        waitingParticipants.length > 0 && (
-          <div className="bg-[#f0f7fd] dark:bg-[#132838] border border-[#0078d4]/30 rounded-2xl p-4 sm:p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
-                <span className="text-sm font-bold text-slate-900 dark:text-white">
-                  {waitingParticipants.length}{" "}
-                  {waitingParticipants.length === 1
-                    ? "participant is"
-                    : "participants are"}{" "}
-                  waiting to enter
-                </span>
+      {/* Dedicated Waiting List Section for Host Moderation — displays EVERY waiting participant */}
+      {isHostUser && (isEventSession || allWaitingParticipants.length > 0) && (
+        <section
+          aria-label="Waiting List"
+          className="bg-white dark:bg-slate-800/95 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-sm p-4 sm:p-5 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-700/60 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-[#0078d4]/10 dark:bg-[#0078d4]/20 flex items-center justify-center text-[#0078d4] dark:text-[#04a4ec]">
+                <Users className="w-4 h-4" />
               </div>
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={async () => {
-                  setIsBusy(true);
-                  await acceptAllWaitingRoom(matchedEvent.id);
-                  setIsBusy(false);
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                Accept Everyone ({waitingParticipants.length})
-              </button>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                    Waiting List
+                  </h2>
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold ${
+                      allWaitingParticipants.length > 0
+                        ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
+                        : "bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300"
+                    }`}
+                  >
+                    {allWaitingParticipants.length > 0 && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500 mr-1.5 animate-pulse" />
+                    )}
+                    {allWaitingParticipants.length} waiting
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Every participant waiting for approval is listed here in real time.
+                </p>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-              {waitingParticipants.map((wp) => (
-                <div
-                  key={wp.userId}
-                  className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2"
+            <div className="flex flex-wrap items-center gap-2">
+              {allWaitingParticipants.length > 4 && (
+                <input
+                  type="text"
+                  value={waitingSearchQuery}
+                  onChange={(e) => setWaitingSearchQuery(e.target.value)}
+                  placeholder="Filter waiting list..."
+                  className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 outline-none focus:ring-2 focus:ring-[#0078d4]"
+                />
+              )}
+              {allWaitingParticipants.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleAcceptAllWaiting()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition cursor-pointer"
                 >
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                      {wp.name}
-                    </p>
-                    <p className="text-[10px] text-slate-500 truncate">
-                      {wp.isGuestSpeaker || (wp.role as string) === "guest_speaker"
-                        ? "Guest Speaker 🎙️"
-                        : wp.role === "guest"
-                        ? "Guest"
-                        : "Attendee"}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        acceptWaitingRoomUser(matchedEvent.id, wp.userId)
-                      }
-                      className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
-                    >
-                      Accept
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        rejectWaitingRoomUser(matchedEvent.id, wp.userId)
-                      }
-                      className="px-2 py-1 rounded-lg bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400 text-[10px] font-bold cursor-pointer"
-                    >
-                      Decline
-                    </button>
-                  </div>
-                </div>
-              ))}
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Accept Everyone ({allWaitingParticipants.length})</span>
+                </button>
+              )}
             </div>
           </div>
-        )}
+
+          {allWaitingParticipants.length === 0 ? (
+            <div className="py-2.5 text-center text-xs text-slate-500 dark:text-slate-400">
+              No one is waiting right now. Participants who request to join will appear here immediately.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
+              {filteredWaitingParticipants.map((wp) => {
+                const requestedLabel = wp.requestedAt
+                  ? new Date(wp.requestedAt).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })
+                  : "";
+                return (
+                  <div
+                    key={wp.userId}
+                    className="flex items-center justify-between gap-2.5 bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700/80 rounded-xl p-3 shadow-xs"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-full bg-[#0078d4]/15 text-[#0078d4] dark:text-[#04a4ec] font-bold text-xs flex items-center justify-center shrink-0">
+                        {(wp.name || "P").charAt(0).toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {wp.name}
+                        </p>
+                        {wp.email && (
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                            {wp.email}
+                          </p>
+                        )}
+                        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                          <span
+                            className={`inline-block text-[9px] font-bold px-1.5 py-0.5 rounded ${
+                              wp.isGuestSpeaker || (wp.role as string) === "guest_speaker"
+                                ? "bg-purple-100 text-purple-700 dark:bg-purple-500/20 dark:text-purple-300"
+                                : wp.role === "student"
+                                ? "bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300"
+                                : wp.role === "instructor"
+                                ? "bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300"
+                                : "bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                            }`}
+                          >
+                            {wp.isGuestSpeaker || (wp.role as string) === "guest_speaker"
+                              ? "Guest Speaker 🎙️"
+                              : wp.role === "student"
+                              ? "Student"
+                              : wp.role === "instructor"
+                              ? "Instructor"
+                              : wp.role === "guest"
+                              ? "Guest"
+                              : "Attendee"}
+                          </span>
+                          {requestedLabel && (
+                            <span className="text-[9px] text-slate-400">{requestedLabel}</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleAcceptWaitingUser(wp.userId)}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition shadow-xs cursor-pointer"
+                      >
+                        Accept
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleRejectWaitingUser(wp.userId)}
+                        className="px-2 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-[11px] font-bold transition cursor-pointer"
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Main Content:
-          Case A: Google Meet-style Pre-Join Name & Camera Setup Modal (When not signed in & hasn't entered name)
+          Case A: Google Meet-style Pre-Join Lobby (Guest Speaker enters Name/Email; Attendee Invite requires Student or Instructor account in-place)
           Case B: Waiting Room Gate (If host moderation is active)
           Case C: Video Call Viewport (<LiveKitCall>)
       */}
-      {!currentUser && !hasEnteredName ? (
+      {showPreJoinLobby ? (
         <div className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-xl overflow-hidden max-w-4xl mx-auto p-6 sm:p-10">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-center">
             {/* Left: Video / Audio Preview (Google Meet Style) */}
@@ -600,7 +1338,7 @@ export const LiveRoomPage: React.FC = () => {
                 {(previewCamOff || cameraPermissionError) && (
                   <div className="text-center p-6 space-y-2">
                     <div className="w-20 h-20 rounded-full bg-indigo-600 text-white font-extrabold text-2xl flex items-center justify-center mx-auto shadow-lg">
-                      {(guestNameInput.trim().charAt(0) || "G").toUpperCase()}
+                      {((isGuestSpeaker ? guestNameInput : attendeeName).trim().charAt(0) || "B").toUpperCase()}
                     </div>
                     <p className="text-xs text-slate-400 font-medium">
                       {cameraPermissionError ? "Camera unavailable or blocked" : "Camera is off"}
@@ -647,53 +1385,66 @@ export const LiveRoomPage: React.FC = () => {
                   {previewCamOff ? "Camera starts disabled" : "Camera starts live"}
                 </span>
               </div>
+
+              {permissionNotice && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+                  <span>{permissionNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => void requestPreviewMedia({ video: true, audio: true })}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-[11px] cursor-pointer shrink-0"
+                  >
+                    Allow Camera &amp; Mic
+                  </button>
+                </div>
+              )}
             </div>
 
-            {/* Right: Name Input & Join Form */}
-            <div className="space-y-5">
-              <div>
-                <span className="px-2.5 py-1 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 rounded-full text-xs font-bold uppercase tracking-wider inline-flex items-center">
-                  <Radio className="w-3 h-3 mr-1 animate-pulse" />{" "}
-                  {isEventSession ? "Live Event Lobby" : "Live Class Lobby"}
-                </span>
-                <h2 className="text-2xl font-black text-slate-900 dark:text-white mt-2 tracking-tight">
-                  Ready to join?
-                </h2>
-                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1">
-                  Enter your name so participants can recognize you. No account required.
-                </p>
-              </div>
-
-              <form onSubmit={handlePreJoinSubmit} className="space-y-4">
+            {/* Right: Guest Speaker Form OR In-Place Student/Instructor Signup */}
+            {isGuestSpeaker ? (
+              <div className="space-y-5">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Your Name *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    autoFocus
-                    value={guestNameInput}
-                    onChange={(e) => setGuestNameInput(e.target.value)}
-                    placeholder="Enter your full name (e.g. Dr. Sarah Jenkins)"
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-4 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
-                  />
+                  <span className="px-2.5 py-1 bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 rounded-full text-xs font-bold uppercase tracking-wider inline-flex items-center">
+                    <Radio className="w-3 h-3 mr-1 animate-pulse" />{" "}
+                    Guest Speaker Lobby
+                  </span>
+                  <h2 className="text-2xl font-black text-slate-900 dark:text-white mt-2 tracking-tight">
+                    Ready to join?
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1">
+                    Enter your name and optional email to join as a guest speaker for this session.
+                  </p>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Email Address (Optional)
-                  </label>
-                  <input
-                    type="email"
-                    value={guestEmailInput}
-                    onChange={(e) => setGuestEmailInput(e.target.value)}
-                    placeholder="you@example.com (optional)"
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
-                  />
-                </div>
+                <form onSubmit={handlePreJoinSubmit} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Your Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      autoFocus
+                      value={guestNameInput}
+                      onChange={(e) => setGuestNameInput(e.target.value)}
+                      placeholder="Enter your full name (e.g. Dr. Sarah Jenkins)"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-4 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
+                    />
+                  </div>
 
-                {isGuestSpeaker && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Email Address (Optional)
+                    </label>
+                    <input
+                      type="email"
+                      value={guestEmailInput}
+                      onChange={(e) => setGuestEmailInput(e.target.value)}
+                      placeholder="you@example.com (optional)"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
+                    />
+                  </div>
+
                   <div className="p-3 rounded-xl border border-purple-200 dark:border-purple-800/60 bg-purple-50/50 dark:bg-purple-950/20">
                     <span className="text-xs font-bold text-purple-900 dark:text-purple-200">
                       Joining via Guest Speaker Invite Link 🎙️
@@ -702,27 +1453,201 @@ export const LiveRoomPage: React.FC = () => {
                       Guest speaker admittance is temporary per session and requires host approval in the waiting room.
                     </p>
                   </div>
+
+                  <button
+                    type="submit"
+                    disabled={!guestNameInput.trim()}
+                    className="w-full py-3.5 px-6 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white font-bold text-sm transition shadow-md hover:shadow-lg flex items-center justify-center space-x-2 cursor-pointer"
+                  >
+                    <Video className="w-4 h-4" />
+                    <span>{isEventSession ? "Join Event" : "Join Call"}</span>
+                  </button>
+                </form>
+
+                <div className="text-center pt-2">
+                  <p className="text-[11px] text-slate-500">
+                    Already have an account?{" "}
+                    <Link to="/login" className="text-[#0078d4] font-semibold hover:underline">
+                      Sign in here
+                    </Link>
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div>
+                  <span className="px-2.5 py-1 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 rounded-full text-xs font-bold uppercase tracking-wider inline-flex items-center">
+                    <Radio className="w-3 h-3 mr-1 animate-pulse" />{" "}
+                    {isEventSession ? "Live Event Access" : "Live Class Access"}
+                  </span>
+                  <h2 className="text-2xl font-black text-slate-900 dark:text-white mt-2 tracking-tight">
+                    {attendeeAuthMode === "signup"
+                      ? "Create a Student or Instructor account to join"
+                      : "Sign in to join this session"}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1">
+                    Complete quick sign up right here without leaving this live link.
+                  </p>
+                </div>
+
+                {/* Mode Switch Tabs */}
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAttendeeAuthMode("signup");
+                      setAttendeeAuthError("");
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
+                      attendeeAuthMode === "signup"
+                        ? "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs"
+                        : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                    }`}
+                  >
+                    Create Account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAttendeeAuthMode("login");
+                      setAttendeeAuthError("");
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
+                      attendeeAuthMode === "login"
+                        ? "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs"
+                        : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                    }`}
+                  >
+                    Log In
+                  </button>
+                </div>
+
+                {attendeeAuthError && (
+                  <div className="flex items-start gap-2 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-3 py-2.5 text-xs text-rose-700 dark:text-rose-300">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{attendeeAuthError}</span>
+                  </div>
                 )}
 
-                <button
-                  type="submit"
-                  disabled={!guestNameInput.trim()}
-                  className="w-full py-3.5 px-6 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white font-bold text-sm transition shadow-md hover:shadow-lg flex items-center justify-center space-x-2 cursor-pointer"
-                >
-                  <Video className="w-4 h-4" />
-                  <span>{isEventSession ? "Join Event" : "Join Call"}</span>
-                </button>
-              </form>
+                <form onSubmit={handleAttendeeAuthSubmit} className="space-y-3.5">
+                  {attendeeAuthMode === "signup" && (
+                    <>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                          Account Type *
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setAttendeeRole("student")}
+                            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                              attendeeRole === "student"
+                                ? "border-[#0078d4] bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec]"
+                                : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300"
+                            }`}
+                          >
+                            <GraduationCap className="w-4 h-4" />
+                            <span>Student</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAttendeeRole("instructor")}
+                            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                              attendeeRole === "instructor"
+                                ? "border-[#0078d4] bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec]"
+                                : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300"
+                            }`}
+                          >
+                            <UserCheck className="w-4 h-4" />
+                            <span>Instructor</span>
+                          </button>
+                        </div>
+                      </div>
 
-              <div className="text-center pt-2">
-                <p className="text-[11px] text-slate-500">
-                  Already have an account?{" "}
-                  <Link to="/login" className="text-[#0078d4] font-semibold hover:underline">
-                    Sign in here
-                  </Link>
-                </p>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Full Name *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          autoFocus
+                          value={attendeeName}
+                          onChange={(e) => setAttendeeName(e.target.value)}
+                          placeholder="Enter your full name"
+                          className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Email Address *
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={attendeeEmail}
+                      onChange={(e) => setAttendeeEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Password *
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showAttendeePassword ? "text" : "password"}
+                        required
+                        minLength={attendeeAuthMode === "signup" ? 6 : undefined}
+                        value={attendeePassword}
+                        onChange={(e) => setAttendeePassword(e.target.value)}
+                        placeholder={attendeeAuthMode === "signup" ? "At least 6 characters" : "Enter your password"}
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 pr-10 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAttendeePassword((prev) => !prev)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                        aria-label={showAttendeePassword ? "Hide password" : "Show password"}
+                      >
+                        {showAttendeePassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={attendeeAuthLoading}
+                    className="w-full py-3.5 px-6 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white font-bold text-sm transition shadow-md hover:shadow-lg flex items-center justify-center space-x-2 cursor-pointer"
+                  >
+                    {attendeeAuthLoading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>{attendeeAuthMode === "signup" ? "Creating account..." : "Signing in..."}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Video className="w-4 h-4" />
+                        <span>
+                          {attendeeAuthMode === "signup"
+                            ? isEventSession
+                              ? "Create Account & Join Event"
+                              : "Create Account & Join Call"
+                            : isEventSession
+                            ? "Sign In & Join Event"
+                            : "Sign In & Join Call"}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </form>
               </div>
-            </div>
+            )}
           </div>
         </div>
       ) : isWaitingForEventHydration ? (
@@ -733,6 +1658,34 @@ export const LiveRoomPage: React.FC = () => {
               ? "Verifying live event & waiting room access..."
               : "Verifying live session access..."}
           </p>
+        </div>
+      ) : isEventScheduleBlocked && eventAvailability ? (
+        <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
+          <div
+            className={`w-14 h-14 rounded-2xl border flex items-center justify-center mx-auto ${
+              eventAvailability.isExpired
+                ? "bg-rose-500/10 border-rose-500/20 text-rose-600 dark:text-rose-400"
+                : "bg-amber-500/10 border-amber-500/20 text-amber-600 dark:text-amber-400"
+            }`}
+          >
+            <Lock className="w-7 h-7" />
+          </div>
+          <h2 className="text-xl font-bold text-slate-900 dark:text-white font-heading">
+            {eventAvailability.isExpired
+              ? "This Event Has Ended"
+              : "Event Opens 30 Minutes Before Start Time"}
+          </h2>
+          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            {eventAvailability.lockReason}
+          </p>
+          <div className="pt-2">
+            <Link
+              to="/events"
+              className="inline-flex items-center px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold transition"
+            >
+              Back to Events
+            </Link>
+          </div>
         </div>
       ) : !isSessionLive ? (
         <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
@@ -758,7 +1711,7 @@ export const LiveRoomPage: React.FC = () => {
             </Link>
           </div>
         </div>
-      ) : matchedEvent && !isAdmittedGoLive ? (
+      ) : matchedEvent && !isInsideCallStage && !isAdmittedGoLive ? (
         <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
           {waitingStatus === "rejected" ? (
             <>
@@ -769,12 +1722,38 @@ export const LiveRoomPage: React.FC = () => {
                 Entry Request Declined
               </h2>
               <p className="text-sm text-slate-600 dark:text-slate-300">
-                The event host did not admit your request for this session.
+                The event host did not admit your request for this session. You can request access again or update your details to send a new waiting room request.
               </p>
-              <div className="pt-2">
+              <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void dispatchWaitingRoomRequest({ forceRequest: true })}
+                  className="inline-flex items-center px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
+                >
+                  {isBusy ? "Sending Request..." : "Request Access Again"}
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    if (!currentUser) {
+                      pendingForcedRequestRef.current = true;
+                      setLatchedInCallKey(null);
+                      setHasEnteredName(false);
+                    } else {
+                      setSignedInNameDraft(participantName);
+                      setSignedInEmailDraft(participantEmail || "");
+                      setIsEditingSignedInInfo(true);
+                    }
+                  }}
+                  className="inline-flex items-center px-5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
+                >
+                  Change Information
+                </button>
                 <Link
                   to="/events"
-                  className="inline-flex items-center px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold transition"
+                  className="inline-flex items-center px-4 py-2.5 rounded-xl text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white text-xs font-semibold transition"
                 >
                   Back to Events
                 </Link>
@@ -793,7 +1772,84 @@ export const LiveRoomPage: React.FC = () => {
                 You will enter <strong>{matchedEvent.title}</strong> automatically as soon as
                 the host admits you.
               </p>
+              <div className="pt-1 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    if (!currentUser) {
+                      pendingForcedRequestRef.current = true;
+                      setLatchedInCallKey(null);
+                      setHasEnteredName(false);
+                    } else {
+                      setSignedInNameDraft(participantName);
+                      setSignedInEmailDraft(participantEmail || "");
+                      setIsEditingSignedInInfo((prev) => !prev);
+                    }
+                  }}
+                  className="inline-flex items-center px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
+                >
+                  Change Information
+                </button>
+              </div>
             </>
+          )}
+
+          {currentUser && isEditingSignedInInfo && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const cleanName = signedInNameDraft.trim();
+                if (!cleanName) return;
+                const cleanEmail = signedInEmailDraft.trim();
+                setSignedInNameOverride(cleanName);
+                setSignedInEmailOverride(cleanEmail);
+                setIsEditingSignedInInfo(false);
+                void dispatchWaitingRoomRequest({
+                  forceRequest: true,
+                  name: cleanName,
+                  email: cleanEmail,
+                });
+              }}
+              className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-700 text-left space-y-3"
+            >
+              <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                Update your details &amp; resend waiting room request
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  required
+                  value={signedInNameDraft}
+                  onChange={(e) => setSignedInNameDraft(e.target.value)}
+                  placeholder="Your display name"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3.5 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
+                />
+                <input
+                  type="email"
+                  value={signedInEmailDraft}
+                  onChange={(e) => setSignedInEmailDraft(e.target.value)}
+                  placeholder="Email (optional)"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3.5 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsEditingSignedInInfo(false)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isBusy || !signedInNameDraft.trim()}
+                  className="px-4 py-1.5 rounded-lg bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                >
+                  Save &amp; Send Request
+                </button>
+              </div>
+            </form>
           )}
         </div>
       ) : (
@@ -816,24 +1872,30 @@ export const LiveRoomPage: React.FC = () => {
             initialVideoEnabled={!previewCamOff}
             initialAudioEnabled={!previewMicMuted}
             isGuestSpeaker={isGuestSpeaker}
-            onLeaveOnly={() =>
+            waitingParticipants={allWaitingParticipants}
+            onAcceptWaitingUser={handleAcceptWaitingUser}
+            onRejectWaitingUser={handleRejectWaitingUser}
+            onAcceptAllWaiting={handleAcceptAllWaiting}
+            onLeaveOnly={() => {
+              setLatchedInCallKey(null);
               navigate(
                 matchedEvent
                   ? "/events"
                   : matchedCourse
                   ? `/course/${matchedCourse.id}`
                   : "/",
-              )
-            }
-            onClose={() =>
+              );
+            }}
+            onClose={() => {
+              setLatchedInCallKey(null);
               navigate(
                 matchedEvent
                   ? "/events"
                   : matchedCourse
                   ? `/course/${matchedCourse.id}`
                   : "/",
-              )
-            }
+              );
+            }}
           />
         </div>
       )}

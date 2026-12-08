@@ -6,19 +6,28 @@ import React, {
   useMemo,
 } from "react";
 import { collection, getDocs } from "firebase/firestore";
-import { db } from "../lib/firebase";
+import {
+  db,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaError,
+  triggerFirestoreQuotaCooldown,
+  warnFirestoreQuotaOnce,
+} from "../lib/firebase";
 import type {
   AppEvent,
+  CourseReview,
   EventAttendee,
   EventCreator,
   EventFacilitator,
   EventFormatCategory,
+  EventRegistration,
   EventVisibilityType,
   EventWaitingParticipant,
   Role,
 } from "../types";
 import { generateId } from "../lib/id";
-import { normaliseEventType, type EventMode } from "../lib/eventMeta";
+import { normaliseEventType, supportsEventRegistration, type EventMode } from "../lib/eventMeta";
+import { evaluateEventRegistrationWindow } from "../lib/eventSchedule";
 import { useAppContext } from "./AppContext";
 import { useAuth } from "./AuthContext";
 import { isSuperAdminUser } from "../lib/approval";
@@ -27,6 +36,11 @@ import {
   sanitizeForFirestore,
   updateBackpackUserField,
 } from "./utils/backpackUtils";
+import {
+  requestServerWaitingRoom,
+  admitServerWaitingRoom,
+  rejectServerWaitingRoom,
+} from "../lib/webrtcSignaling";
 
 export type {
   AppEvent,
@@ -34,6 +48,7 @@ export type {
   EventCreator,
   EventFacilitator,
   EventFormatCategory,
+  EventRegistration,
   EventVisibilityType,
   EventWaitingParticipant,
 };
@@ -45,6 +60,7 @@ export type NewAppEvent = Omit<
 > & {
   attendees?: EventAttendee[];
   waitingRoom?: EventWaitingParticipant[];
+  registrations?: EventRegistration[];
   facilitatorId?: string;
   facilitatorName?: string;
   facilitatorEmail?: string;
@@ -111,6 +127,7 @@ interface EventContextType {
   requestJoinEvent: (
     eventId: string,
     participant: EventAttendeeInput,
+    options?: { forceRequest?: boolean },
   ) => Promise<void>;
   leaveWaitingRoom: (eventId: string, userId: string) => Promise<void>;
   acceptWaitingRoomUser: (eventId: string, userId: string) => Promise<void>;
@@ -121,6 +138,25 @@ interface EventContextType {
     userId?: string,
   ) => "waiting" | "admitted" | "rejected" | null;
   getWaitingParticipants: (eventId: string) => EventWaitingParticipant[];
+  addEventReview: (
+    eventId: string,
+    review: { rating: number; title: string; comment: string; verified?: boolean },
+  ) => Promise<void>;
+
+  /** Pre-event registration (for webinars, conferences, summits, workshops, seminars). */
+  registerForEvent: (
+    eventId: string,
+    participant: {
+      id: string;
+      name: string;
+      email?: string;
+      role?: Role;
+    },
+  ) => Promise<{ ok: boolean; reason?: string }>;
+  unregisterFromEvent: (eventId: string, userId: string) => Promise<void>;
+  isRegisteredForEvent: (eventId: string, userId?: string) => boolean;
+  getRegisteredUsers: (eventId: string) => EventRegistration[];
+  getRegistrationCount: (eventId: string) => number;
 }
 
 const isGuestSpeakerParticipant = (entry?: {
@@ -239,6 +275,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       mutator: (evt: AppEvent) => AppEvent,
     ): Promise<void> => {
       let targetUid = "";
+      let previousSnapshot: AppEvent | undefined;
       let updatedSnapshot: AppEvent | undefined;
 
       setAppEvents((prev) =>
@@ -250,10 +287,20 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
             evt.createdBy?.id ||
             currentUser?.id ||
             "";
+          previousSnapshot = evt;
           updatedSnapshot = mutator(evt);
           return updatedSnapshot;
         }),
       );
+
+      if (
+        previousSnapshot &&
+        updatedSnapshot &&
+        JSON.stringify(sanitizeForFirestore(previousSnapshot)) ===
+          JSON.stringify(sanitizeForFirestore(updatedSnapshot))
+      ) {
+        return;
+      }
 
       if (!targetUid) {
         const found = events.find((e) => e.id === eventId);
@@ -265,7 +312,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
           "";
       }
 
-      if (!targetUid) return;
+      if (!targetUid || isFirestoreQuotaCooldownActive()) return;
 
       try {
         await updateBackpackUserField<AppEvent>(
@@ -285,6 +332,11 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
           },
         );
       } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          triggerFirestoreQuotaCooldown();
+          warnFirestoreQuotaOnce(`events/${eventId}`);
+          return;
+        }
         console.error("Failed to sync event mutation to backend:", err);
       }
     },
@@ -316,7 +368,13 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         subject: input.subject,
         description: input.description,
         date: input.date,
+        endDate: input.endDate,
         time: input.time,
+        startTime: input.startTime,
+        endTime: input.endTime,
+        scheduleType: input.scheduleType || "fixed",
+        recurringDays: input.recurringDays,
+        bannerUrl: input.bannerUrl,
         location: input.location,
         link: input.link,
         roomName,
@@ -347,6 +405,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         createdBy: input.createdBy,
         attendees: input.attendees ?? [],
         waitingRoom: input.waitingRoom ?? [],
+        registrations: input.registrations ?? [],
         approvalStatus,
         submittedAt: nowIso,
         approvedAt: approvalStatus === "approved" ? nowIso : undefined,
@@ -492,25 +551,32 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       }
 
       // Sweep across backpack docs in case event lived under an alias org/owner doc
-      try {
-        const snap = await getDocs(collection(db, "backpack"));
-        for (const docSnap of snap.docs) {
-          if (targetUids.has(docSnap.id)) continue;
-          const userObj = getUserData(docSnap.data());
-          const courseObj = (userObj.course as Record<string, unknown>) || {};
-          if (
-            Array.isArray(courseObj.events) &&
-            courseObj.events.some((e: AppEvent) => e.id === id)
-          ) {
-            await updateBackpackUserField<AppEvent>(
-              docSnap.id,
-              "course.events",
-              (list) => list.filter((e) => e.id !== id),
-            );
+      if (!isFirestoreQuotaCooldownActive()) {
+        try {
+          const snap = await getDocs(collection(db, "backpack"));
+          for (const docSnap of snap.docs) {
+            if (targetUids.has(docSnap.id)) continue;
+            const userObj = getUserData(docSnap.data());
+            const courseObj = (userObj.course as Record<string, unknown>) || {};
+            if (
+              Array.isArray(courseObj.events) &&
+              courseObj.events.some((e: AppEvent) => e.id === id)
+            ) {
+              await updateBackpackUserField<AppEvent>(
+                docSnap.id,
+                "course.events",
+                (list) => list.filter((e) => e.id !== id),
+              );
+            }
+          }
+        } catch (err) {
+          if (isFirestoreQuotaError(err)) {
+            triggerFirestoreQuotaCooldown();
+            warnFirestoreQuotaOnce("deleteEvent.sweep");
+          } else {
+            console.warn("Sweep delete event notice:", err);
           }
         }
-      } catch (err) {
-        console.warn("Sweep delete event notice:", err);
       }
     },
     [events, currentUser?.id, setAppEvents],
@@ -596,6 +662,9 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       await mutateEventInBackend(eventId, (evt) => {
         if (evt.liveSessionActive && evt.liveSessionId) {
           resolvedSessionId = evt.liveSessionId;
+          if (!evt.liveEndedAt) {
+            return evt;
+          }
           return {
             ...evt,
             liveSessionActive: true,
@@ -650,15 +719,37 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
   );
 
   const requestJoinEvent = useCallback(
-    async (eventId: string, participant: EventAttendeeInput) => {
+    async (
+      eventId: string,
+      participant: EventAttendeeInput,
+      options?: { forceRequest?: boolean },
+    ) => {
       const isSpeaker = isGuestSpeakerParticipant(participant);
+      const forceRequest = Boolean(options?.forceRequest);
+      const targetEvent = events.find((e) => e.id === eventId);
+      const targetRoom = targetEvent?.roomName || `evt-${eventId}`;
+
+      // Immediately sync waiting request to real-time backend so hosts see it instantly without Firestore lag
+      requestServerWaitingRoom(
+        targetRoom,
+        {
+          userId: participant.id,
+          name: participant.name,
+          email: participant.email,
+          role: isSpeaker ? "guest_speaker" : participant.role,
+          isGuestSpeaker: isSpeaker,
+          forceRequest,
+        },
+        { eventId, courseId: targetEvent?.courseId },
+      ).catch(() => {});
+
       await mutateEventInBackend(eventId, (evt) => {
         const existingQueue = [...(evt.waitingRoom ?? [])];
         const idx = existingQueue.findIndex(
           (w) => w.userId === participant.id,
         );
-        // Preserve already-admitted status, except guest speakers require re-admission on every live session
-        if (idx >= 0 && existingQueue[idx].status === "admitted") {
+        // Preserve already-admitted status unless user explicitly resubmitted / changed info or guest speaker needs per-session admission
+        if (!forceRequest && idx >= 0 && existingQueue[idx].status === "admitted") {
           const prevEntry = existingQueue[idx];
           const speakerStillValid =
             evt.liveSessionActive &&
@@ -683,14 +774,19 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         } else {
           existingQueue.push(entry);
         }
+        // When forcing a new waiting list request (e.g. link reuse after kick or info edit), require fresh host approval
+        const nextAttendees = forceRequest
+          ? (evt.attendees ?? []).filter((a) => a.userId !== participant.id)
+          : evt.attendees;
         return {
           ...evt,
           waitingRoom: existingQueue,
+          attendees: nextAttendees,
           updatedAt: new Date().toISOString(),
         };
       });
     },
-    [mutateEventInBackend],
+    [events, mutateEventInBackend],
   );
 
   const leaveWaitingRoom = useCallback(
@@ -709,6 +805,13 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
 
   const acceptWaitingRoomUser = useCallback(
     async (eventId: string, userId: string) => {
+      const targetEvent = events.find((e) => e.id === eventId);
+      const targetRoom = targetEvent?.roomName || `evt-${eventId}`;
+      admitServerWaitingRoom(targetRoom, userId, false, {
+        eventId,
+        courseId: targetEvent?.courseId,
+      }).catch(() => {});
+
       const now = new Date().toISOString();
       await mutateEventInBackend(eventId, (evt) => {
         const target = (evt.waitingRoom ?? []).find(
@@ -716,13 +819,26 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         );
         const sessionId = evt.liveSessionId || target?.sessionId;
         const targetIsSpeaker = isGuestSpeakerParticipant(target);
-        const updatedQueue: EventWaitingParticipant[] = (
-          evt.waitingRoom ?? []
-        ).map((w) =>
-          w.userId === userId
-            ? { ...w, status: "admitted", admittedAt: now, sessionId }
-            : w,
-        );
+        const existingQueue = evt.waitingRoom ?? [];
+        const hasExisting = existingQueue.some((w) => w.userId === userId);
+        const updatedQueue: EventWaitingParticipant[] = hasExisting
+          ? existingQueue.map((w) =>
+              w.userId === userId
+                ? { ...w, status: "admitted", admittedAt: now, sessionId }
+                : w,
+            )
+          : [
+              ...existingQueue,
+              {
+                userId,
+                name: "Participant",
+                role: "guest",
+                sessionId,
+                requestedAt: now,
+                admittedAt: now,
+                status: "admitted",
+              },
+            ];
 
         const attendees = [...(evt.attendees ?? [])];
         if (target) {
@@ -752,11 +868,18 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         };
       });
     },
-    [mutateEventInBackend],
+    [events, mutateEventInBackend],
   );
 
   const acceptAllWaitingRoom = useCallback(
     async (eventId: string) => {
+      const targetEvent = events.find((e) => e.id === eventId);
+      const targetRoom = targetEvent?.roomName || `evt-${eventId}`;
+      admitServerWaitingRoom(targetRoom, undefined, true, {
+        eventId,
+        courseId: targetEvent?.courseId,
+      }).catch(() => {});
+
       const now = new Date().toISOString();
       await mutateEventInBackend(eventId, (evt) => {
         const sessionId = evt.liveSessionId;
@@ -807,11 +930,18 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         };
       });
     },
-    [mutateEventInBackend],
+    [events, mutateEventInBackend],
   );
 
   const rejectWaitingRoomUser = useCallback(
     async (eventId: string, userId: string) => {
+      const targetEvent = events.find((e) => e.id === eventId);
+      const targetRoom = targetEvent?.roomName || `evt-${eventId}`;
+      rejectServerWaitingRoom(targetRoom, userId, {
+        eventId,
+        courseId: targetEvent?.courseId,
+      }).catch(() => {});
+
       await mutateEventInBackend(eventId, (evt) => ({
         ...evt,
         waitingRoom: (evt.waitingRoom ?? []).map((w) =>
@@ -821,7 +951,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         updatedAt: new Date().toISOString(),
       }));
     },
-    [mutateEventInBackend],
+    [events, mutateEventInBackend],
   );
 
   const getWaitingRoomStatus = useCallback(
@@ -879,6 +1009,152 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
     [events],
   );
 
+  const addEventReview = useCallback(
+    async (
+      eventId: string,
+      reviewInput: { rating: number; title: string; comment: string; verified?: boolean },
+    ) => {
+      if (!currentUser) return;
+      const nowIso = new Date().toISOString();
+      const clampedRating = Math.min(5, Math.max(1, Math.round(reviewInput.rating || 5)));
+      const newReview: CourseReview = {
+        id: generateId("evrev"),
+        userId: currentUser.id,
+        userName: currentUser.name || currentUser.email || "Participant",
+        userAvatar: currentUser.logoUrl,
+        rating: clampedRating,
+        date: nowIso,
+        title: reviewInput.title.trim() || "Event Review",
+        comment: reviewInput.comment.trim(),
+        verified: Boolean(reviewInput.verified ?? true),
+        role: currentUser.role,
+      };
+      await mutateEventInBackend(eventId, (evt) => {
+        const existingReviews = evt.reviews || [];
+        const withoutUserPrev = existingReviews.filter(
+          (r) => !(r.userId && r.userId === currentUser.id),
+        );
+        const nextReviews = [newReview, ...withoutUserPrev];
+        const avg =
+          nextReviews.reduce((acc, r) => acc + Number(r.rating || 0), 0) /
+          nextReviews.length;
+        return {
+          ...evt,
+          reviews: nextReviews,
+          reviewCount: nextReviews.length,
+          rating: Number(avg.toFixed(1)),
+          updatedAt: nowIso,
+        };
+      });
+    },
+    [currentUser, mutateEventInBackend],
+  );
+
+  /* ---------------- Pre-Event Registration ---------------- */
+
+  const registerForEvent = useCallback(
+    async (
+      eventId: string,
+      participant: {
+        id: string;
+        name: string;
+        email?: string;
+        role?: Role;
+      },
+    ): Promise<{ ok: boolean; reason?: string }> => {
+      const target = events.find((e) => e.id === eventId);
+      if (!target) {
+        return { ok: false, reason: "Event not found." };
+      }
+      if (!supportsEventRegistration(target)) {
+        return {
+          ok: false,
+          reason:
+            "Pre-event registration is only available for webinars, conferences, summits, workshops, and seminars.",
+        };
+      }
+      const regWindow = evaluateEventRegistrationWindow(target, new Date());
+      if (!regWindow.isOpen) {
+        return {
+          ok: false,
+          reason:
+            regWindow.closedReason ||
+            "Registration is closed because this event has already started.",
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const normalizedEmail = participant.email?.trim().toLowerCase();
+
+      await mutateEventInBackend(eventId, (evt) => {
+        const existing = [...(evt.registrations ?? [])];
+        const idx = existing.findIndex(
+          (r) =>
+            r.userId === participant.id ||
+            (Boolean(normalizedEmail) &&
+              r.email?.trim().toLowerCase() === normalizedEmail),
+        );
+        const record: EventRegistration = {
+          userId: participant.id,
+          name: participant.name.trim() || participant.email || "Participant",
+          email: participant.email?.trim() || undefined,
+          role: participant.role,
+          registeredAt: idx >= 0 ? existing[idx].registeredAt : nowIso,
+        };
+        if (idx >= 0) {
+          existing[idx] = record;
+        } else {
+          existing.push(record);
+        }
+        return {
+          ...evt,
+          registrations: existing,
+          updatedAt: nowIso,
+        };
+      });
+
+      return { ok: true };
+    },
+    [events, mutateEventInBackend],
+  );
+
+  const unregisterFromEvent = useCallback(
+    async (eventId: string, userId: string): Promise<void> => {
+      if (!userId) return;
+      const nowIso = new Date().toISOString();
+      await mutateEventInBackend(eventId, (evt) => ({
+        ...evt,
+        registrations: (evt.registrations ?? []).filter(
+          (r) => r.userId !== userId,
+        ),
+        updatedAt: nowIso,
+      }));
+    },
+    [mutateEventInBackend],
+  );
+
+  const getRegisteredUsers = useCallback(
+    (eventId: string): EventRegistration[] =>
+      events.find((evt) => evt.id === eventId)?.registrations ?? [],
+    [events],
+  );
+
+  const isRegisteredForEvent = useCallback(
+    (eventId: string, userId?: string): boolean => {
+      if (!userId) return false;
+      const evt = events.find((e) => e.id === eventId);
+      if (!evt) return false;
+      return (evt.registrations ?? []).some((r) => r.userId === userId);
+    },
+    [events],
+  );
+
+  const getRegistrationCount = useCallback(
+    (eventId: string): number =>
+      (events.find((evt) => evt.id === eventId)?.registrations ?? []).length,
+    [events],
+  );
+
   const value = useMemo<EventContextType>(
     () => ({
       events,
@@ -905,6 +1181,12 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       rejectWaitingRoomUser,
       getWaitingRoomStatus,
       getWaitingParticipants,
+      addEventReview,
+      registerForEvent,
+      unregisterFromEvent,
+      isRegisteredForEvent,
+      getRegisteredUsers,
+      getRegistrationCount,
     }),
     [
       events,
@@ -931,6 +1213,12 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       rejectWaitingRoomUser,
       getWaitingRoomStatus,
       getWaitingParticipants,
+      addEventReview,
+      registerForEvent,
+      unregisterFromEvent,
+      isRegisteredForEvent,
+      getRegisteredUsers,
+      getRegistrationCount,
     ],
   );
 

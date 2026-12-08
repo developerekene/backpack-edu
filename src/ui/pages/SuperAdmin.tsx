@@ -4,12 +4,23 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import { useEventContext, type AppEvent } from "../../store/EventContext";
-import type { AppNotification, Course, User } from "../../types";
+import { useBlogContext } from "../../store/BlogContext";
+import type {
+  AbuseReport,
+  AbuseReportStatus,
+  AppNotification,
+  BlogPost,
+  Course,
+  User,
+} from "../../types";
 import {
+  getAbuseReportStatusLabel,
+  getBlogApprovalStatus,
   getCourseApprovalStatus,
   getEventApprovalStatus,
   isSuperAdminUser,
 } from "../../lib/approval";
+import { sanitizeBlogHtml } from "../../lib/blogStore";
 import { EventDetailsModel } from "../components/EventDetailsModel";
 import {
   ShieldCheck,
@@ -44,9 +55,11 @@ import {
   Check,
   Radio,
   Lock,
+  Flag,
+  Newspaper,
 } from "lucide-react";
 
-type AdminTab = "users" | "courses" | "events" | "appeals";
+type AdminTab = "users" | "courses" | "events" | "blogs" | "reports" | "appeals";
 type ApprovalFilter = "all" | "pending" | "approved" | "rejected";
 
 export const SuperAdmin: React.FC = () => {
@@ -62,6 +75,7 @@ export const SuperAdmin: React.FC = () => {
     markNotificationRead,
     suspendUser,
     reactivateUser,
+    verifyOrganizationKyc,
     deleteUserAccount,
     replyToSuspensionQuery,
     sendDirectNotification,
@@ -70,17 +84,28 @@ export const SuperAdmin: React.FC = () => {
     approveCourse,
     rejectCourse,
     deleteCourse,
+    abuseReports,
+    updateAbuseReportStatus,
   } = useAppContext();
 
   const { events, approveEvent, rejectEvent, deleteEvent } = useEventContext();
+  const {
+    posts: blogPosts,
+    approvePost,
+    rejectPost,
+    deletePost,
+  } = useBlogContext();
 
   // Access check
   const isSuperAdmin = isSuperAdminUser(currentUser);
 
-  // Active tab derived directly from URL query ?tab=users|courses|events|appeals
+  // Active tab derived directly from URL query ?tab=users|courses|events|blogs|reports|appeals
   const tabParam = searchParams.get("tab") as AdminTab | null;
   const activeTab: AdminTab =
-    tabParam && ["users", "courses", "events", "appeals"].includes(tabParam)
+    tabParam &&
+    ["users", "courses", "events", "blogs", "reports", "appeals"].includes(
+      tabParam,
+    )
       ? tabParam
       : "users";
 
@@ -133,6 +158,33 @@ export const SuperAdmin: React.FC = () => {
   const [appealTypeFilter, setAppealTypeFilter] = useState<
     "all" | "suspension_query" | "unsuspend_request"
   >("all");
+
+  // Filters: Blogs
+  const [blogSearch, setBlogSearch] = useState("");
+  const [blogApprovalFilter, setBlogApprovalFilter] =
+    useState<ApprovalFilter>("all");
+  const [previewBlog, setPreviewBlog] = useState<BlogPost | null>(null);
+  const [rejectBlogTarget, setRejectBlogTarget] = useState<BlogPost | null>(
+    null,
+  );
+  const [rejectBlogReason, setRejectBlogReason] = useState("");
+  const [deleteBlogTarget, setDeleteBlogTarget] = useState<BlogPost | null>(
+    null,
+  );
+
+  // Filters: Reports & Safety
+  const [reportSearch, setReportSearch] = useState("");
+  const [reportStatusFilter, setReportStatusFilter] = useState<
+    "all" | AbuseReportStatus
+  >("all");
+  const [reportTypeFilter, setReportTypeFilter] = useState<
+    "all" | "course" | "event" | "blog" | "user"
+  >("all");
+  const [reviewReportTarget, setReviewReportTarget] =
+    useState<AbuseReport | null>(null);
+  const [reportResolutionNote, setReportResolutionNote] = useState("");
+  const [reportNextStatus, setReportNextStatus] =
+    useState<AbuseReportStatus>("resolved");
 
   // Selected user drawer & preview modals
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
@@ -389,6 +441,12 @@ export const SuperAdmin: React.FC = () => {
     const pendingEvents = events.filter(
       (e) => getEventApprovalStatus(e) === "pending",
     ).length;
+    const pendingBlogs = blogPosts.filter(
+      (b) => getBlogApprovalStatus(b) === "pending",
+    ).length;
+    const openReports = abuseReports.filter(
+      (r) => r.status === "open" || r.status === "under_review",
+    ).length;
     const unreadAppeals = appealNotifications.filter((n) => !n.read).length;
 
     return {
@@ -401,10 +459,46 @@ export const SuperAdmin: React.FC = () => {
       pendingCourses,
       totalEvents: events.length,
       pendingEvents,
+      totalBlogs: blogPosts.length,
+      pendingBlogs,
+      totalReports: abuseReports.length,
+      openReports,
       totalAppeals: appealNotifications.length,
       unreadAppeals,
     };
-  }, [allPlatformUsers, courses, events, appealNotifications]);
+  }, [allPlatformUsers, courses, events, blogPosts, abuseReports, appealNotifications]);
+
+  const filteredBlogs = useMemo(() => {
+    const q = blogSearch.trim().toLowerCase();
+    return blogPosts.filter((b) => {
+      const status = getBlogApprovalStatus(b);
+      if (blogApprovalFilter !== "all" && status !== blogApprovalFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = `${b.title || ""} ${b.subtitle || ""} ${b.authorName} ${b.category || ""} ${b.orgName || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [blogPosts, blogApprovalFilter, blogSearch]);
+
+  const filteredReports = useMemo(() => {
+    const q = reportSearch.trim().toLowerCase();
+    return abuseReports.filter((r) => {
+      if (reportStatusFilter !== "all" && r.status !== reportStatusFilter) {
+        return false;
+      }
+      if (reportTypeFilter !== "all" && r.targetType !== reportTypeFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = `${r.targetTitle} ${r.reporterName} ${r.reporterEmail || ""} ${r.description} ${r.category} ${r.targetOwnerName || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [abuseReports, reportStatusFilter, reportTypeFilter, reportSearch]);
 
   const handleManualRefresh = async () => {
     setRefreshing(true);
@@ -626,6 +720,92 @@ export const SuperAdmin: React.FC = () => {
       setDeleteEventTarget(null);
     } catch (err: any) {
       showError("Failed to delete event: " + (err?.message || "Unknown error"));
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  // Blog Governance handlers
+  const handleApproveBlog = async (post: BlogPost) => {
+    setBusyActionId(post.id);
+    try {
+      await approvePost(post.id);
+      showFeedback(`Approved blog post "${post.title || "Untitled"}" for public journal.`);
+      if (previewBlog?.id === post.id) {
+        setPreviewBlog((prev) =>
+          prev ? { ...prev, approvalStatus: "approved" } : null,
+        );
+      }
+    } catch (err: any) {
+      showError("Failed to approve blog post: " + (err?.message || "Unknown error"));
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleConfirmRejectBlog = async () => {
+    if (!rejectBlogTarget) return;
+    setBusyActionId(rejectBlogTarget.id);
+    try {
+      await rejectPost(
+        rejectBlogTarget.id,
+        rejectBlogReason.trim() || undefined,
+      );
+      showFeedback(`Declined blog post "${rejectBlogTarget.title || "Untitled"}".`);
+      if (previewBlog?.id === rejectBlogTarget.id) {
+        setPreviewBlog((prev) =>
+          prev
+            ? {
+                ...prev,
+                approvalStatus: "rejected",
+                rejectionReason: rejectBlogReason.trim() || undefined,
+              }
+            : null,
+        );
+      }
+      setRejectBlogTarget(null);
+      setRejectBlogReason("");
+    } catch (err: any) {
+      showError("Failed to decline blog post: " + (err?.message || "Unknown error"));
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleConfirmDeleteBlog = async () => {
+    if (!deleteBlogTarget) return;
+    setBusyActionId(deleteBlogTarget.id);
+    try {
+      await deletePost(deleteBlogTarget.id);
+      showFeedback(`Blog post "${deleteBlogTarget.title || "Untitled"}" deleted.`);
+      if (previewBlog?.id === deleteBlogTarget.id) {
+        setPreviewBlog(null);
+      }
+      setDeleteBlogTarget(null);
+    } catch (err: any) {
+      showError("Failed to delete blog post: " + (err?.message || "Unknown error"));
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  // Report Governance handler
+  const handleUpdateReport = async () => {
+    if (!reviewReportTarget) return;
+    setBusyActionId(reviewReportTarget.id);
+    try {
+      await updateAbuseReportStatus(
+        reviewReportTarget.id,
+        reportNextStatus,
+        reportResolutionNote.trim() || undefined,
+      );
+      showFeedback(
+        `Report "${reviewReportTarget.targetTitle}" marked as ${getAbuseReportStatusLabel(reportNextStatus)}.`,
+      );
+      setReviewReportTarget(null);
+      setReportResolutionNote("");
+    } catch (err: any) {
+      showError("Failed to update report: " + (err?.message || "Unknown error"));
     } finally {
       setBusyActionId(null);
     }
@@ -885,20 +1065,48 @@ export const SuperAdmin: React.FC = () => {
         <button
           type="button"
           onClick={() => {
-            switchTab("courses");
-            setCourseApprovalFilter("all");
+            switchTab("blogs");
+            setBlogApprovalFilter(metrics.pendingBlogs > 0 ? "pending" : "all");
           }}
-          className="text-left p-4 rounded-2xl border bg-white dark:bg-slate-800/80 border-slate-200/80 dark:border-slate-700/80 hover:border-emerald-300 transition-all cursor-pointer hover:shadow-md"
+          className={`text-left p-4 rounded-2xl border transition-all cursor-pointer hover:shadow-md ${
+            activeTab === "blogs"
+              ? "bg-cyan-50 dark:bg-cyan-950/40 border-cyan-400 dark:border-cyan-500 ring-2 ring-cyan-400/30"
+              : "bg-white dark:bg-slate-800/80 border-slate-200/80 dark:border-slate-700/80 hover:border-cyan-300"
+          }`}
         >
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-2">
-            <span className="text-xs font-semibold">Platform Catalog</span>
-            <BookOpen className="w-4 h-4 text-emerald-500" />
+            <span className="text-xs font-semibold">Pending Blogs</span>
+            <Newspaper className="w-4 h-4 text-cyan-500" />
           </div>
-          <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-            {metrics.totalCourses + metrics.totalEvents}
+          <p className="text-2xl font-bold text-cyan-600 dark:text-cyan-400">
+            {metrics.pendingBlogs}
           </p>
           <p className="text-[11px] text-slate-500 mt-0.5">
-            Courses &amp; Events
+            of {metrics.totalBlogs} journal posts
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            switchTab("reports");
+            setReportStatusFilter(metrics.openReports > 0 ? "open" : "all");
+          }}
+          className={`text-left p-4 rounded-2xl border transition-all cursor-pointer hover:shadow-md ${
+            activeTab === "reports"
+              ? "bg-rose-50 dark:bg-rose-950/40 border-rose-400 dark:border-rose-500 ring-2 ring-rose-400/30"
+              : "bg-white dark:bg-slate-800/80 border-slate-200/80 dark:border-slate-700/80 hover:border-rose-300"
+          }`}
+        >
+          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-2">
+            <span className="text-xs font-semibold">Open Reports</span>
+            <Flag className="w-4 h-4 text-rose-500" />
+          </div>
+          <p className="text-2xl font-bold text-rose-600 dark:text-rose-400">
+            {metrics.openReports}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            of {metrics.totalReports} safety reports
           </p>
         </button>
       </div>
@@ -950,6 +1158,42 @@ export const SuperAdmin: React.FC = () => {
           {metrics.pendingEvents > 0 && (
             <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500 text-slate-950">
               {metrics.pendingEvents} pending
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => switchTab("blogs")}
+          className={`flex items-center space-x-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+            activeTab === "blogs"
+              ? "bg-sky-600 text-white shadow-sm"
+              : "bg-white dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+          }`}
+        >
+          <Newspaper className="w-4 h-4" />
+          <span>Blogs ({metrics.totalBlogs})</span>
+          {metrics.pendingBlogs > 0 && (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500 text-slate-950">
+              {metrics.pendingBlogs} pending
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => switchTab("reports")}
+          className={`flex items-center space-x-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+            activeTab === "reports"
+              ? "bg-sky-600 text-white shadow-sm"
+              : "bg-white dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+          }`}
+        >
+          <Flag className="w-4 h-4" />
+          <span>Reports &amp; Safety ({metrics.totalReports})</span>
+          {metrics.openReports > 0 && (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-500 text-white">
+              {metrics.openReports} open
             </span>
           )}
         </button>
@@ -1235,6 +1479,45 @@ export const SuperAdmin: React.FC = () => {
 
                             {!isSuper && !isSelf && (
                               <>
+                                {(u.role === "organization" ||
+                                  Boolean(u.registrationId) ||
+                                  Boolean(u.kycDocumentUrl)) && (
+                                  <button
+                                    onClick={async () => {
+                                      const nextVerified = !u.kycVerified;
+                                      setBusyActionId(u.id);
+                                      try {
+                                        await verifyOrganizationKyc(u.id, nextVerified);
+                                        showFeedback(
+                                          nextVerified
+                                            ? `${u.name} has been verified by Super Admin.`
+                                            : `${u.name} verification has been revoked.`,
+                                        );
+                                      } catch (err: any) {
+                                        showError(
+                                          err?.message ||
+                                            "Failed to update verification status.",
+                                        );
+                                      } finally {
+                                        setBusyActionId(null);
+                                      }
+                                    }}
+                                    disabled={busyActionId === u.id}
+                                    title={
+                                      u.kycVerified
+                                        ? "Revoke Organization Verification"
+                                        : "Verify Organization KYC"
+                                    }
+                                    className={`p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-50 ${
+                                      u.kycVerified
+                                        ? "text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                                        : "text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-950/40"
+                                    }`}
+                                  >
+                                    <ShieldCheck className="w-4 h-4" />
+                                  </button>
+                                )}
+
                                 {u.isSuspended ? (
                                   <button
                                     onClick={() => handleConfirmReactivate(u)}
@@ -1707,6 +1990,321 @@ export const SuperAdmin: React.FC = () => {
       )}
 
       {/* ============================================================ */}
+      {/* TAB: BLOGS APPROVAL GATE                                     */}
+      {/* ============================================================ */}
+      {activeTab === "blogs" && (
+        <div className="bg-white dark:bg-slate-800/80 rounded-2xl border border-slate-200/80 dark:border-slate-700/80 shadow-sm overflow-hidden">
+          <div className="p-4 border-b border-slate-200/80 dark:border-slate-700/80 bg-slate-50/50 dark:bg-slate-900/30 flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Search blog posts by title, author, organization, or topic..."
+                value={blogSearch}
+                onChange={(e) => setBlogSearch(e.target.value)}
+                className="w-full pl-10 pr-4 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/40 dark:text-white"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {(["all", "pending", "approved", "rejected"] as ApprovalFilter[]).map(
+                (status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    onClick={() => setBlogApprovalFilter(status)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold capitalize transition cursor-pointer ${
+                      blogApprovalFilter === status
+                        ? "bg-sky-600 text-white shadow-xs"
+                        : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    }`}
+                  >
+                    {status}
+                  </button>
+                ),
+              )}
+            </div>
+          </div>
+
+          {filteredBlogs.length === 0 ? (
+            <div className="p-12 text-center text-slate-500 dark:text-slate-400">
+              <Newspaper className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600 mb-2" />
+              <p className="font-semibold text-base">No matching blog posts found</p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-200/70 dark:divide-slate-700/70">
+              {filteredBlogs.map((post) => {
+                const status = getBlogApprovalStatus(post);
+                return (
+                  <div
+                    key={post.id}
+                    className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/70 dark:hover:bg-slate-900/30 transition"
+                  >
+                    <div className="space-y-1 flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border capitalize ${
+                            status === "approved"
+                              ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800"
+                              : status === "rejected"
+                              ? "bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800"
+                              : "bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800"
+                          }`}
+                        >
+                          {status}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-semibold">
+                          {post.category || "General"}
+                        </span>
+                        <span className="text-[11px] text-slate-400">
+                          {post.postKind === "organization" ? "Organization" : "Personal"} · {post.visibility}
+                        </span>
+                      </div>
+
+                      <h4 className="font-bold text-slate-900 dark:text-white text-sm truncate">
+                        {post.title || "Untitled Post"}
+                      </h4>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        By {post.authorName} ({post.authorRole.replace("_", " ")}) · {new Date(post.createdAt).toLocaleDateString()}
+                      </p>
+                      {status === "rejected" && post.rejectionReason && (
+                        <p className="text-xs text-rose-600 dark:text-rose-400">
+                          Decline reason: {post.rejectionReason}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewBlog(post)}
+                        className="px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center space-x-1 cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Inspect</span>
+                      </button>
+
+                      {status !== "approved" && (
+                        <button
+                          type="button"
+                          disabled={busyActionId === post.id}
+                          onClick={() => handleApproveBlog(post)}
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center space-x-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Approve</span>
+                        </button>
+                      )}
+
+                      {status !== "rejected" && (
+                        <button
+                          type="button"
+                          disabled={busyActionId === post.id}
+                          onClick={() => {
+                            setRejectBlogTarget(post);
+                            setRejectBlogReason("");
+                          }}
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white inline-flex items-center space-x-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Decline</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setDeleteBlogTarget(post)}
+                        className="px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white inline-flex items-center space-x-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ============================================================ */}
+      {/* TAB: REPORTS & SAFETY (FRAUD, ABUSE, MISUSE)                 */}
+      {/* ============================================================ */}
+      {activeTab === "reports" && (
+        <div className="bg-white dark:bg-slate-800/80 rounded-2xl border border-slate-200/80 dark:border-slate-700/80 shadow-sm overflow-hidden">
+          <div className="p-4 border-b border-slate-200/80 dark:border-slate-700/80 bg-slate-50/50 dark:bg-slate-900/30 flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Search reports by course/event title, reporter, category, or details..."
+                value={reportSearch}
+                onChange={(e) => setReportSearch(e.target.value)}
+                className="w-full pl-10 pr-4 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/40 dark:text-white"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={reportStatusFilter}
+                onChange={(e) =>
+                  setReportStatusFilter(e.target.value as "all" | AbuseReportStatus)
+                }
+                className="text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-700 dark:text-slate-200"
+              >
+                <option value="all">All Statuses</option>
+                <option value="open">Open</option>
+                <option value="under_review">Under Review</option>
+                <option value="resolved">Resolved</option>
+                <option value="dismissed">Dismissed</option>
+              </select>
+
+              <select
+                value={reportTypeFilter}
+                onChange={(e) =>
+                  setReportTypeFilter(
+                    e.target.value as "all" | "course" | "event" | "blog" | "user",
+                  )
+                }
+                className="text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-700 dark:text-slate-200"
+              >
+                <option value="all">All Targets</option>
+                <option value="course">Courses</option>
+                <option value="event">Events</option>
+                <option value="blog">Blogs</option>
+                <option value="user">Accounts</option>
+              </select>
+            </div>
+          </div>
+
+          {filteredReports.length === 0 ? (
+            <div className="p-12 text-center text-slate-500 dark:text-slate-400">
+              <Flag className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600 mb-2" />
+              <p className="font-semibold text-base">No safety or fraud reports found</p>
+              <p className="text-xs text-slate-400 mt-1">
+                Reports filed by learners or attendees on courses, events, or content appear here.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-200/70 dark:divide-slate-700/70">
+              {filteredReports.map((rep) => {
+                const ownerUser = rep.targetOwnerId
+                  ? allPlatformUsers.find((u) => u.id === rep.targetOwnerId)
+                  : undefined;
+                return (
+                  <div
+                    key={rep.id}
+                    className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-50/70 dark:hover:bg-slate-900/30 transition"
+                  >
+                    <div className="space-y-1.5 flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                            rep.status === "resolved"
+                              ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800"
+                              : rep.status === "dismissed"
+                              ? "bg-slate-100 text-slate-600 border-slate-300 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700"
+                              : rep.status === "under_review"
+                              ? "bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800"
+                              : "bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800"
+                          }`}
+                        >
+                          {getAbuseReportStatusLabel(rep.status)}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-semibold uppercase">
+                          {rep.targetType}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-semibold">
+                          {rep.category.replace("_", " ")}
+                        </span>
+                        <span className="text-[11px] text-slate-400">
+                          {new Date(rep.createdAt).toLocaleString()}
+                        </span>
+                      </div>
+
+                      <h4 className="font-bold text-slate-900 dark:text-white text-sm">
+                        Target: {rep.targetTitle}
+                        {rep.targetOwnerName ? ` (${rep.targetOwnerName})` : ""}
+                      </h4>
+
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Reported by: {rep.reporterName}
+                        {rep.reporterEmail ? ` (${rep.reporterEmail})` : ""}
+                      </p>
+
+                      <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-900/60 p-3 rounded-xl border border-slate-200/70 dark:border-slate-700/70">
+                        {rep.description}
+                      </p>
+
+                      {(rep.evidenceUrl || rep.evidenceUrls?.[0]) && (
+                        <a
+                          href={rep.evidenceUrl || rep.evidenceUrls?.[0]}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-sky-600 dark:text-sky-400 hover:underline"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Open Evidence Package Link</span>
+                        </a>
+                      )}
+
+                      {(rep.resolutionNote || rep.adminNote) && (
+                        <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium">
+                          Admin Note: {rep.resolutionNote || rep.adminNote}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {rep.targetType === "course" && (
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/course/${rep.targetId}`)}
+                          className="px-3 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          Open Course
+                        </button>
+                      )}
+
+                      {ownerUser && !ownerUser.isSuspended && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSuspendModalUser(ownerUser);
+                            setSuspendReason(
+                              `Safety report investigation on "${rep.targetTitle}" (${rep.category.replace("_", " ")})`,
+                            );
+                          }}
+                          className="px-3 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+                        >
+                          Suspend Owner
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReviewReportTarget(rep);
+                          setReportNextStatus(
+                            rep.status === "open" ? "resolved" : rep.status,
+                          );
+                          setReportResolutionNote(rep.resolutionNote || rep.adminNote || "");
+                        }}
+                        className="px-3.5 py-2 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-500 text-white cursor-pointer"
+                      >
+                        Review / Update
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ============================================================ */}
       {/* TAB 4: SUSPENSION QUERIES & UNSUSPEND REQUESTS               */}
       {/* ============================================================ */}
       {activeTab === "appeals" && (
@@ -2026,21 +2624,59 @@ export const SuperAdmin: React.FC = () => {
                         : "N/A"}
                     </span>
                   </div>
-                  <div className="bg-slate-50 dark:bg-slate-900/40 p-3 rounded-xl border border-slate-200/80 dark:border-slate-700/80">
-                    <span className="text-slate-400 block mb-0.5">
-                      KYC Status
-                    </span>
-                    <span
-                      className={`font-semibold ${
-                        selectedUser.kycVerified
-                          ? "text-emerald-600"
-                          : "text-amber-600"
-                      }`}
-                    >
-                      {selectedUser.kycVerified
-                        ? "Verified"
-                        : "Unverified / Pending"}
-                    </span>
+                  <div className="bg-slate-50 dark:bg-slate-900/40 p-3 rounded-xl border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2">
+                    <div>
+                      <span className="text-slate-400 block mb-0.5">
+                        KYC Status
+                      </span>
+                      <span
+                        className={`font-semibold ${
+                          selectedUser.kycVerified
+                            ? "text-emerald-600"
+                            : "text-amber-600"
+                        }`}
+                      >
+                        {selectedUser.kycVerified
+                          ? "Verified"
+                          : "Unverified / Pending"}
+                      </span>
+                    </div>
+                    {(selectedUser.role === "organization" ||
+                      Boolean(selectedUser.registrationId) ||
+                      Boolean(selectedUser.kycDocumentUrl)) && (
+                      <button
+                        type="button"
+                        disabled={busyActionId === selectedUser.id}
+                        onClick={async () => {
+                          const nextVerified = !selectedUser.kycVerified;
+                          setBusyActionId(selectedUser.id);
+                          try {
+                            await verifyOrganizationKyc(selectedUser.id, nextVerified);
+                            setSelectedUser((prev) =>
+                              prev ? { ...prev, kycVerified: nextVerified } : null,
+                            );
+                            showFeedback(
+                              nextVerified
+                                ? `${selectedUser.name} verified by Super Admin.`
+                                : `${selectedUser.name} verification revoked.`,
+                            );
+                          } catch (err: any) {
+                            showError(
+                              err?.message || "Failed to update KYC verification.",
+                            );
+                          } finally {
+                            setBusyActionId(null);
+                          }
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50 shrink-0 ${
+                          selectedUser.kycVerified
+                            ? "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100"
+                            : "bg-emerald-600 hover:bg-emerald-500 text-white"
+                        }`}
+                      >
+                        {selectedUser.kycVerified ? "Revoke" : "Verify Org"}
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -2685,6 +3321,233 @@ export const SuperAdmin: React.FC = () => {
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white cursor-pointer disabled:opacity-50"
               >
                 Delete Event
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PREVIEW BLOG MODAL */}
+      {previewBlog && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-white dark:bg-slate-800 rounded-2xl max-w-2xl w-full max-h-[85vh] flex flex-col shadow-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                  {previewBlog.title || "Untitled Post"}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  By {previewBlog.authorName} · {previewBlog.category || "General"} · Status:{" "}
+                  <span className="font-bold capitalize">{getBlogApprovalStatus(previewBlog)}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewBlog(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-4">
+              {previewBlog.subtitle && (
+                <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+                  {previewBlog.subtitle}
+                </p>
+              )}
+              <div
+                className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed space-y-2"
+                dangerouslySetInnerHTML={{
+                  __html: sanitizeBlogHtml(previewBlog.content),
+                }}
+              />
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/50 flex flex-wrap justify-end gap-2">
+              {getBlogApprovalStatus(previewBlog) !== "approved" && (
+                <button
+                  type="button"
+                  disabled={busyActionId === previewBlog.id}
+                  onClick={() => handleApproveBlog(previewBlog)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
+                >
+                  Approve &amp; Publish
+                </button>
+              )}
+              {getBlogApprovalStatus(previewBlog) !== "rejected" && (
+                <button
+                  type="button"
+                  disabled={busyActionId === previewBlog.id}
+                  onClick={() => {
+                    setRejectBlogTarget(previewBlog);
+                    setRejectBlogReason("");
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer disabled:opacity-50"
+                >
+                  Decline
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPreviewBlog(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* REJECT BLOG MODAL */}
+      {rejectBlogTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-white dark:bg-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-4">
+            <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+              Decline Blog Post
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {rejectBlogTarget.title || "Untitled Post"}
+            </p>
+            <textarea
+              rows={3}
+              placeholder="Optional feedback or reason for declining..."
+              value={rejectBlogReason}
+              onChange={(e) => setRejectBlogReason(e.target.value)}
+              className="w-full text-xs p-3 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500/40 dark:text-white"
+            />
+            <div className="flex justify-end space-x-2">
+              <button
+                type="button"
+                onClick={() => setRejectBlogTarget(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmRejectBlog}
+                disabled={busyActionId === rejectBlogTarget.id}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer disabled:opacity-50"
+              >
+                Confirm Decline
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE BLOG MODAL */}
+      {deleteBlogTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-white dark:bg-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-4">
+            <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+              Delete Blog Post
+            </h3>
+            <p className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 p-3 rounded-xl border border-rose-200 dark:border-rose-900/50">
+              Are you sure you want to permanently delete &ldquo;{deleteBlogTarget.title || "Untitled Post"}&rdquo;?
+            </p>
+            <div className="flex justify-end space-x-2">
+              <button
+                type="button"
+                onClick={() => setDeleteBlogTarget(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteBlog}
+                disabled={busyActionId === deleteBlogTarget.id}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white cursor-pointer disabled:opacity-50"
+              >
+                Delete Post
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* REVIEW ABUSE REPORT MODAL */}
+      {reviewReportTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-white dark:bg-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                Moderate Safety Report
+              </h3>
+              <button
+                type="button"
+                onClick={() => setReviewReportTarget(null)}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Target: <strong className="text-slate-800 dark:text-slate-200">{reviewReportTarget.targetTitle}</strong>
+            </p>
+            {(reviewReportTarget.evidenceUrl || reviewReportTarget.evidenceUrls?.[0]) && (
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700">
+                <span className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Submitted Evidence Package
+                </span>
+                <a
+                  href={reviewReportTarget.evidenceUrl || reviewReportTarget.evidenceUrls?.[0]}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-600 dark:text-sky-400 hover:underline break-all"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  <span>Open Evidence Package Link</span>
+                </a>
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Report Status
+              </label>
+              <select
+                value={reportNextStatus}
+                onChange={(e) =>
+                  setReportNextStatus(e.target.value as AbuseReportStatus)
+                }
+                className="w-full text-xs p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl dark:text-white"
+              >
+                <option value="open">Open</option>
+                <option value="under_review">Under Review</option>
+                <option value="resolved">Resolved</option>
+                <option value="dismissed">Dismissed</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Resolution / Action Note
+              </label>
+              <textarea
+                rows={3}
+                placeholder="Document actions taken or investigation findings..."
+                value={reportResolutionNote}
+                onChange={(e) => setReportResolutionNote(e.target.value)}
+                className="w-full text-xs p-3 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/40 dark:text-white"
+              />
+            </div>
+            <div className="flex justify-end space-x-2">
+              <button
+                type="button"
+                onClick={() => setReviewReportTarget(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleUpdateReport}
+                disabled={busyActionId === reviewReportTarget.id}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-500 text-white cursor-pointer disabled:opacity-50"
+              >
+                Save Decision
               </button>
             </div>
           </div>

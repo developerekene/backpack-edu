@@ -23,6 +23,7 @@ import {
   canUserViewPost,
   getUserAffiliatedOrgIds,
 } from "../../lib/blogStore";
+import { isBlogApproved, isSuperAdminUser } from "../../lib/approval";
 import { BlogMediaLayout, BlogPost } from "../../types";
 import { BlogPostCard } from "../components/blog/BlogPostCard";
 
@@ -63,12 +64,18 @@ export const Blog: React.FC = () => {
     [currentUser, organizations, courses, orgMembers, enrollmentRequests],
   );
 
+  const isSuperAdmin = isSuperAdminUser(currentUser);
+
   const visiblePosts = useMemo(
     () =>
-      posts.filter((p) =>
-        canUserViewPost(p, currentUser, memberOrgIds, manageableOrgIds),
-      ),
-    [posts, currentUser, memberOrgIds, manageableOrgIds],
+      posts.filter((p) => {
+        const canManage = canUserManagePost(p, currentUser, manageableOrgIds);
+        if (!isBlogApproved(p) && !isSuperAdmin && !canManage) {
+          return false;
+        }
+        return canUserViewPost(p, currentUser, memberOrgIds, manageableOrgIds);
+      }),
+    [posts, currentUser, memberOrgIds, manageableOrgIds, isSuperAdmin],
   );
 
   const featuredPost = useMemo(
@@ -144,8 +151,12 @@ export const Blog: React.FC = () => {
   // Single Post Shareable Viewer (/blog/:postId)
   if (postId) {
     const rawPost = posts.find((p) => p.id === postId);
+    const canManageSingle = rawPost
+      ? canUserManagePost(rawPost, currentUser, manageableOrgIds)
+      : false;
     const canView =
       rawPost &&
+      (isBlogApproved(rawPost) || isSuperAdmin || canManageSingle) &&
       canUserViewPost(rawPost, currentUser, memberOrgIds, manageableOrgIds);
 
     return (
@@ -256,55 +267,55 @@ export const Blog: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
         {/* Main Feed Column */}
         <div className="lg:col-span-8 min-w-0 space-y-4 sm:space-y-5">
-          {/* Quick Post Composer Trigger */}
-          <div className="bg-white dark:bg-[#0f2231] rounded-2xl border border-[#d6e9f8] dark:border-[#1e3a52] p-4 shadow-xs space-y-3">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-full bg-[#e2f0fb] dark:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec] flex items-center justify-center font-bold text-sm shrink-0">
-                {(currentUser?.name || "B").charAt(0).toUpperCase()}
+          {/* Quick Post Composer Trigger (Authenticated Users Only) */}
+          {currentUser && (
+            <div className="bg-white dark:bg-[#0f2231] rounded-2xl border border-[#d6e9f8] dark:border-[#1e3a52] p-4 shadow-xs space-y-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full bg-[#e2f0fb] dark:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec] flex items-center justify-center font-bold text-sm shrink-0">
+                  {currentUser.name.charAt(0).toUpperCase()}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openCreatePage("none")}
+                  className="flex-1 min-w-0 text-left px-4 py-3 sm:py-2.5 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700/80 hover:border-[#0078d4] text-xs sm:text-sm text-slate-500 dark:text-slate-400 transition cursor-pointer truncate"
+                >
+                  Write a blog post or share study notes, {currentUser.name.split(" ")[0]}...
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => openCreatePage("none")}
-                className="flex-1 min-w-0 text-left px-4 py-3 sm:py-2.5 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700/80 hover:border-[#0078d4] text-xs sm:text-sm text-slate-500 dark:text-slate-400 transition cursor-pointer truncate"
-              >
-                {currentUser
-                  ? `Write a blog post or share study notes, ${currentUser.name.split(" ")[0]}...`
-                  : "Sign in to publish articles, photos, videos, or slideshows..."}
-              </button>
-            </div>
 
-            <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="grid grid-cols-3 sm:flex sm:items-center gap-1.5 sm:gap-2">
-                <button
-                  type="button"
-                  onClick={() => openCreatePage("image")}
-                  className="px-2.5 py-2 sm:py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-center space-x-1.5 transition cursor-pointer"
-                >
-                  <ImageIcon className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span>Image</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openCreatePage("video")}
-                  className="px-2.5 py-2 sm:py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-center space-x-1.5 transition cursor-pointer"
-                >
-                  <VideoIcon className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-                  <span>Video</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openCreatePage("slideshow")}
-                  className="px-2.5 py-2 sm:py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-center space-x-1.5 transition cursor-pointer"
-                >
-                  <Layers className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
-                  <span>Slideshow</span>
-                </button>
+              <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="grid grid-cols-3 sm:flex sm:items-center gap-1.5 sm:gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openCreatePage("image")}
+                    className="px-2.5 py-2 sm:py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-center space-x-1.5 transition cursor-pointer"
+                  >
+                    <ImageIcon className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>Image</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCreatePage("video")}
+                    className="px-2.5 py-2 sm:py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-center space-x-1.5 transition cursor-pointer"
+                  >
+                    <VideoIcon className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                    <span>Video</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCreatePage("slideshow")}
+                    className="px-2.5 py-2 sm:py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-center space-x-1.5 transition cursor-pointer"
+                  >
+                    <Layers className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
+                    <span>Slideshow</span>
+                  </button>
+                </div>
+                <span className="text-[11px] text-slate-400 hidden sm:inline">
+                  Full-page editor with live preview
+                </span>
               </div>
-              <span className="text-[11px] text-slate-400 hidden sm:inline">
-                Full-page editor with live preview
-              </span>
             </div>
-          </div>
+          )}
 
           {/* Filter & Search Bar (Responsive 2x2 grid on mobile, inline flex on desktop) */}
           <div className="bg-white dark:bg-[#0f2231] rounded-2xl border border-[#d6e9f8] dark:border-[#1e3a52] p-3.5 sm:p-4 space-y-3">

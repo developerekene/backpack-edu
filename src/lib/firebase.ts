@@ -33,7 +33,21 @@ export const auth = getAuth(app);
 export const storage = getStorage(app);
 export const analytics = typeof window !== "undefined" ? getAnalytics(app) : null;
 
-let firestoreQuotaCooldownUntil = 0;
+const QUOTA_COOLDOWN_STORAGE_KEY = "bp_firestore_quota_cooldown_until";
+
+const readPersistedCooldown = (): number => {
+  if (typeof window === "undefined") return 0;
+  try {
+    const raw = window.sessionStorage.getItem(QUOTA_COOLDOWN_STORAGE_KEY);
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) ? parsed : 0;
+  } catch {
+    return 0;
+  }
+};
+
+let firestoreQuotaCooldownUntil = readPersistedCooldown();
+let lastQuotaWarnAt = 0;
 
 export const isFirestoreQuotaError = (err: unknown): boolean => {
   if (!err) return false;
@@ -51,13 +65,34 @@ export const isFirestoreQuotaError = (err: unknown): boolean => {
 };
 
 export const isFirestoreQuotaCooldownActive = (): boolean => {
+  const persisted = readPersistedCooldown();
+  if (persisted > firestoreQuotaCooldownUntil) {
+    firestoreQuotaCooldownUntil = persisted;
+  }
   return Date.now() < firestoreQuotaCooldownUntil;
 };
 
-export const triggerFirestoreQuotaCooldown = (durationMs = 120_000): void => {
+export const triggerFirestoreQuotaCooldown = (durationMs = 300_000): void => {
   const nextUntil = Date.now() + durationMs;
   if (nextUntil > firestoreQuotaCooldownUntil) {
     firestoreQuotaCooldownUntil = nextUntil;
+    if (typeof window !== "undefined") {
+      try {
+        window.sessionStorage.setItem(QUOTA_COOLDOWN_STORAGE_KEY, String(nextUntil));
+      } catch {
+        /* ignore storage errors */
+      }
+    }
   }
 };
+
+export const warnFirestoreQuotaOnce = (context: string): void => {
+  const now = Date.now();
+  if (now - lastQuotaWarnAt < 60_000) return;
+  lastQuotaWarnAt = now;
+  console.warn(
+    `Firestore daily quota reached (${context}). Pausing cloud writes briefly while keeping local and live session updates active.`,
+  );
+};
+
 

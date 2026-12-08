@@ -55,6 +55,13 @@ const Onboarding = () => {
         setLoading(true);
 
         try {
+            const trimmedRegId = formData.registrationId.trim();
+            const existingRegId = (existingOrg?.registrationId || currentUser?.registrationId || "").trim();
+            const existingKycDoc = existingOrg?.kycDocumentUrl || currentUser?.kycDocumentUrl || "";
+            const wasAlreadyVerified = Boolean(existingOrg?.kycVerified ?? currentUser?.kycVerified);
+            const regDetailsUnchanged =
+                trimmedRegId === existingRegId && formData.kycDocumentUrl === existingKycDoc;
+
             const orgPayload = {
                 name: formData.name.trim(),
                 description: formData.description.trim(),
@@ -62,13 +69,13 @@ const Onboarding = () => {
                 location: formData.location.trim(),
                 orgType: formData.orgType,
                 address: formData.address.trim(),
-                registrationId: formData.registrationId.trim(),
+                registrationId: trimmedRegId,
                 kycDocumentUrl: formData.kycDocumentUrl,
                 isAccredited: formData.isAccredited,
                 accreditingBody: formData.accreditingBody.trim(),
                 accreditationStatus: formData.accreditationStatus as 'accredited' | 'pending' | 'unaccredited',
                 accreditationDocUrl: formData.accreditationDocUrl,
-                kycVerified: true
+                kycVerified: wasAlreadyVerified && regDetailsUnchanged
             };
 
             if (existingOrg) {

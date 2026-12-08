@@ -8,24 +8,30 @@ import {
   Clock,
   MapPin,
   BookOpen,
-  Link2,
-  Info,
   CalendarPlus,
   Lock,
   AlertCircle,
   ChevronDown,
   Save,
   UserCheck,
-  Video,
   Radio,
   Shield,
   Tag,
+  Image as ImageIcon,
+  Upload,
+  Repeat,
+  Infinity as InfinityIcon,
+  Trash2,
 } from "lucide-react";
 import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import { useEventContext, userToCreator } from "../../store/EventContext";
 import type { AppEvent } from "../../store/EventContext";
-import type { EventFormatCategory, EventVisibilityType } from "../../types";
+import type {
+  EventFormatCategory,
+  EventScheduleType,
+  EventVisibilityType,
+} from "../../types";
 import {
   COURSE_TYPE_OPTIONS,
   COURSE_TYPE_PREFIX,
@@ -34,8 +40,13 @@ import {
   courseTypeLabel,
   normaliseEventFormat,
   normaliseEventType,
-  type EventMode,
 } from "../../lib/eventMeta";
+import {
+  WEEKDAY_OPTIONS,
+  formatLocalDateYmd,
+  normaliseScheduleType,
+} from "../../lib/eventSchedule";
+import { compressBannerImage } from "../../lib/upload";
 import { matchesOrgIdentifier } from "../../lib/eventEligibility";
 import { isSuperAdminUser } from "../../lib/approval";
 
@@ -178,16 +189,27 @@ export const EventCreation: React.FC<EventCreationProps> = ({
     title: existingEvent?.title ?? initialDraft?.title ?? "",
     subject: existingEvent?.subject ?? initialDraft?.subject ?? "",
     description: existingEvent?.description ?? initialDraft?.description ?? "",
+    scheduleType: (existingEvent
+      ? normaliseScheduleType(existingEvent)
+      : (initialDraft?.scheduleType ?? "fixed")) as EventScheduleType,
     date: existingEvent?.date ?? initialDraft?.date ?? "",
-    time: existingEvent ? to24Hour(existingEvent.time) : (initialDraft?.time ?? ""),
-    location: existingEvent?.location ?? initialDraft?.location ?? "",
-    link: existingEvent?.link ?? initialDraft?.link ?? "",
-    mode: (existingEvent?.mode ?? initialDraft?.mode ?? "online") as string,
+    endDate: existingEvent?.endDate ?? initialDraft?.endDate ?? "",
+    time: existingEvent
+      ? to24Hour(existingEvent.startTime || existingEvent.time || "")
+      : (initialDraft?.time ?? ""),
+    endTime: existingEvent
+      ? to24Hour(existingEvent.endTime || "")
+      : (initialDraft?.endTime ?? ""),
+    recurringDays: (Array.isArray(existingEvent?.recurringDays)
+      ? existingEvent.recurringDays
+      : Array.isArray(initialDraft?.recurringDays)
+        ? initialDraft.recurringDays
+        : []) as number[],
+    bannerUrl: existingEvent?.bannerUrl ?? initialDraft?.bannerUrl ?? "",
+    location: existingEvent?.location ?? initialDraft?.location ?? "Backpack Live Room",
     eventType: (existingEvent
       ? normaliseEventType(existingEvent)
-      : isInstructor
-        ? "go_live"
-        : (initialDraft?.eventType ?? "go_live")) as EventVisibilityType,
+      : (initialDraft?.eventType ?? "go_live")) as EventVisibilityType,
     category: (existingEvent
       ? normaliseEventFormat(existingEvent.category)
       : (initialDraft?.category ?? "webinar")) as EventFormatCategory,
@@ -206,6 +228,8 @@ export const EventCreation: React.FC<EventCreationProps> = ({
 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [bannerUploading, setBannerUploading] = useState(false);
+  const [bannerError, setBannerError] = useState("");
   const [isDraftRestored, setIsDraftRestored] = useState(() => Boolean(initialDraft));
 
   // Instructor suggestions from backend instructor accounts (never super_admin), org members, and courses
@@ -263,10 +287,15 @@ export const EventCreation: React.FC<EventCreationProps> = ({
       Boolean(form.title.trim()) ||
       Boolean(form.subject.trim()) ||
       Boolean(form.description.trim()) ||
-      Boolean(form.location.trim());
+      Boolean(form.location.trim()) ||
+      Boolean(form.bannerUrl.trim());
 
     if (isAnyFieldFilled) {
-      localStorage.setItem(EVENT_DRAFT_KEY, JSON.stringify(form));
+      try {
+        localStorage.setItem(EVENT_DRAFT_KEY, JSON.stringify(form));
+      } catch {
+        // Ignore quota errors on large embedded drafts
+      }
     }
   }, [isOpen, isEditMode, form]);
 
@@ -276,11 +305,14 @@ export const EventCreation: React.FC<EventCreationProps> = ({
       title: "",
       subject: "",
       description: "",
+      scheduleType: "fixed",
       date: "",
+      endDate: "",
       time: "",
-      location: "",
-      link: "",
-      mode: "online",
+      endTime: "",
+      recurringDays: [],
+      bannerUrl: "",
+      location: "Backpack Live Room",
       eventType: "go_live",
       category: "webinar",
       facilitatorName: isInstructor && currentUser?.name ? currentUser.name : "",
@@ -326,7 +358,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
               Organizations &amp; Instructors Only
             </h3>
             <p className="mt-2 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
-              Organizations can create both Go Live and Private events. Instructors can create Go Live webinars, summits, and workshops.
+              Organizations and instructors can create both Go Live and Private webinars, conferences, meetings, summits, and workshops.
             </p>
             <button
               onClick={onClose}
@@ -365,17 +397,18 @@ export const EventCreation: React.FC<EventCreationProps> = ({
         : undefined;
     })();
 
-  const organizationCourses = courses.filter((course) =>
-    matchesOrgIdentifier(
-      course.orgId,
-      matchedOrg?.id || currentUser.orgId || currentUser.id,
-      organizations,
-    ),
+  const organizationCourses = courses.filter(
+    (course) =>
+      matchesOrgIdentifier(
+        course.orgId,
+        matchedOrg?.id || currentUser.orgId || currentUser.id,
+        organizations,
+      ) ||
+      course.instructorId === currentUser.id ||
+      course.createdBy === currentUser.id,
   );
 
-  const effectiveEventType: EventVisibilityType = isInstructor
-    ? "go_live"
-    : form.eventType;
+  const effectiveEventType: EventVisibilityType = form.eventType;
 
   const selectedCourse =
     effectiveEventType === "private"
@@ -397,16 +430,69 @@ export const EventCreation: React.FC<EventCreationProps> = ({
     });
   };
 
+  const toggleRecurringDay = (day: number) => {
+    setForm((prev) => {
+      const exists = prev.recurringDays.includes(day);
+      const nextDays = exists
+        ? prev.recurringDays.filter((d) => d !== day)
+        : [...prev.recurringDays, day].sort((a, b) => a - b);
+      return { ...prev, recurringDays: nextDays };
+    });
+    setErrors((prev) => {
+      if (!prev.recurringDays) return prev;
+      const next = { ...prev };
+      delete next.recurringDays;
+      return next;
+    });
+  };
+
+  const handleBannerFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setBannerError("Please choose an image file (PNG, JPG, WEBP).");
+      return;
+    }
+    setBannerError("");
+    setBannerUploading(true);
+    try {
+      const compressed = await compressBannerImage(file);
+      setField("bannerUrl", compressed);
+    } catch {
+      setBannerError("Could not process that banner image. Please try another.");
+    } finally {
+      setBannerUploading(false);
+    }
+  };
+
   const validate = () => {
     const next: Record<string, string> = {};
     if (!form.title.trim()) next.title = "Event title is required";
     if (!form.subject.trim()) next.subject = "Subject is required";
-    if (!form.date) next.date = "Date is required";
-    if (!form.time) next.time = "Time is required";
-    if (!form.location.trim()) next.location = "Location is required";
-    if (form.link.trim() && !/^https?:\/\/.+/i.test(form.link.trim())) {
-      next.link = "Enter a valid link starting with http:// or https://";
+    if (form.scheduleType === "fixed") {
+      if (!form.date) next.date = "Start date is required";
+      if (form.date && form.endDate && form.endDate < form.date) {
+        next.endDate = "End date cannot be earlier than start date";
+      }
+      if (!form.time) next.time = "Start time is required";
+      if (
+        form.time &&
+        form.endTime &&
+        (!form.endDate || form.endDate === form.date) &&
+        form.endTime < form.time
+      ) {
+        next.endTime = "End time must be after start time";
+      }
+    } else if (form.scheduleType === "continuous_weekly") {
+      if (!form.recurringDays || form.recurringDays.length === 0) {
+        next.recurringDays = "Select at least one day of the week";
+      }
+      if (form.time && form.endTime && form.endTime < form.time) {
+        next.endTime = "End time must be after start time";
+      }
     }
+    if (!form.location.trim()) next.location = "Virtual room or label is required";
     return next;
   };
 
@@ -440,15 +526,49 @@ export const EventCreation: React.FC<EventCreationProps> = ({
       matchedOrg?.name ||
       (currentUser.role === "organization" ? currentUser.name : undefined);
 
+    const resolvedDate =
+      form.scheduleType === "fixed"
+        ? form.date
+        : form.date || formatLocalDateYmd(new Date());
+    const resolvedEndDate =
+      form.scheduleType === "fixed" ? form.endDate || form.date : undefined;
+    const resolvedStartTime =
+      form.scheduleType === "continuous_anytime"
+        ? undefined
+        : form.time
+          ? to12Hour(form.time)
+          : undefined;
+    const resolvedEndTime =
+      form.scheduleType === "continuous_anytime"
+        ? undefined
+        : form.endTime
+          ? to12Hour(form.endTime)
+          : undefined;
+    const resolvedTime =
+      form.scheduleType === "continuous_anytime"
+        ? "Anytime"
+        : form.scheduleType === "continuous_weekly"
+          ? resolvedStartTime || "Scheduled Days"
+          : to12Hour(form.time);
+
     const payload = {
       title: form.title.trim(),
       subject: form.subject.trim(),
       description: form.description.trim() || undefined,
-      date: form.date,
-      time: to12Hour(form.time),
+      date: resolvedDate,
+      endDate: resolvedEndDate,
+      time: resolvedTime,
+      startTime: resolvedStartTime,
+      endTime: resolvedEndTime,
+      scheduleType: form.scheduleType,
+      recurringDays:
+        form.scheduleType === "continuous_weekly"
+          ? form.recurringDays.slice().sort((a, b) => a - b)
+          : undefined,
+      bannerUrl: form.bannerUrl.trim() || undefined,
       location: form.location.trim(),
-      link: form.link.trim() || undefined,
-      mode: (form.mode || "online") as EventMode,
+      link: undefined,
+      mode: "online" as const,
       eventType: effectiveEventType,
       category: form.category || "webinar",
       orgId: resolvedOrgId,
@@ -524,11 +644,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
               )}
             </div>
             <h3 className="mt-2 text-xl font-bold text-slate-900 dark:text-white">
-              {isEditMode
-                ? "Edit Event"
-                : isInstructor
-                  ? "Create Go Live Event"
-                  : "Create Event"}
+              {isEditMode ? "Edit Event" : "Create Event"}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {isEditMode ? "Editing as " : "Publishing as "}
@@ -593,19 +709,12 @@ export const EventCreation: React.FC<EventCreationProps> = ({
 
               <button
                 type="button"
-                disabled={isInstructor}
                 onClick={() => setField("eventType", "private")}
-                title={
-                  isInstructor
-                    ? "Only organizations can create Private events"
-                    : "Create a private organization event"
-                }
-                className={`p-3.5 rounded-2xl border text-left transition ${
-                  isInstructor
-                    ? "border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-800/30 opacity-60 cursor-not-allowed"
-                    : effectiveEventType === "private"
-                      ? "border-emerald-600 bg-emerald-500/10 ring-1 ring-emerald-500/30 cursor-pointer"
-                      : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 hover:border-emerald-500/50 cursor-pointer"
+                title="Create a private event exclusive to accepted students or organization members"
+                className={`p-3.5 rounded-2xl border text-left transition cursor-pointer ${
+                  effectiveEventType === "private"
+                    ? "border-emerald-600 bg-emerald-500/10 ring-1 ring-emerald-500/30"
+                    : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 hover:border-emerald-500/50"
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 text-sm font-bold text-slate-900 dark:text-white">
@@ -613,14 +722,9 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                     <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                     <span>Private Event</span>
                   </span>
-                  {isInstructor && (
-                    <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  )}
                 </div>
                 <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  {isInstructor
-                    ? "Organizations only — instructors can create Go Live events."
-                    : "Exclusive to accepted students and instructors in your organization."}
+                  Exclusive to accepted students, course learners, and instructors — never shown on the public Home page.
                 </p>
               </button>
             </div>
@@ -705,45 +809,282 @@ export const EventCreation: React.FC<EventCreationProps> = ({
             />
           </div>
 
-          {/* Date + Time */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-            <Field
-              label="Date"
-              htmlFor="event-date"
-              icon={CalendarDays}
-              required
-              error={errors.date}
-            >
-              <input
-                id="event-date"
-                type="date"
-                value={form.date}
-                onChange={(e) => setField("date", e.target.value)}
-                className={`${inputBase} ${borderFor(errors.date)}`}
-              />
-            </Field>
+          {/* Schedule Type + Dates & Times */}
+          <div className="space-y-3 rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white/70 dark:bg-slate-800/40 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Schedule Mode <span className="text-red-500">*</span>
+              </label>
+              <span className="text-[11px] text-slate-400">
+                Time-locked events open 30 mins before start
+              </span>
+            </div>
 
-            <Field
-              label="Time"
-              htmlFor="event-time"
-              icon={Clock}
-              required
-              error={errors.time}
-            >
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setField("scheduleType", "fixed")}
+                className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                  form.scheduleType === "fixed"
+                    ? "border-[#0078d4] bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] ring-1 ring-[#0078d4]/30"
+                    : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:border-[#0078d4]/40"
+                }`}
+              >
+                <div className="flex items-center gap-1.5 text-xs font-bold">
+                  <CalendarDays className="w-3.5 h-3.5" />
+                  <span>Specific Dates</span>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Start &amp; end date/time
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setField("scheduleType", "continuous_anytime")}
+                className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                  form.scheduleType === "continuous_anytime"
+                    ? "border-[#0078d4] bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] ring-1 ring-[#0078d4]/30"
+                    : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:border-[#0078d4]/40"
+                }`}
+              >
+                <div className="flex items-center gap-1.5 text-xs font-bold">
+                  <InfinityIcon className="w-3.5 h-3.5" />
+                  <span>Continuous · Anytime</span>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Open any day &amp; time
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setField("scheduleType", "continuous_weekly")}
+                className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                  form.scheduleType === "continuous_weekly"
+                    ? "border-[#0078d4] bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] ring-1 ring-[#0078d4]/30"
+                    : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:border-[#0078d4]/40"
+                }`}
+              >
+                <div className="flex items-center gap-1.5 text-xs font-bold">
+                  <Repeat className="w-3.5 h-3.5" />
+                  <span>Weekly Days</span>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Specific days every week
+                </p>
+              </button>
+            </div>
+
+            {form.scheduleType === "fixed" && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                <Field
+                  label="Start Date"
+                  htmlFor="event-date"
+                  icon={CalendarDays}
+                  required
+                  error={errors.date}
+                >
+                  <input
+                    id="event-date"
+                    type="date"
+                    value={form.date}
+                    onChange={(e) => setField("date", e.target.value)}
+                    className={`${inputBase} ${borderFor(errors.date)}`}
+                  />
+                </Field>
+
+                <Field
+                  label="End Date (Optional)"
+                  htmlFor="event-end-date"
+                  icon={CalendarDays}
+                  error={errors.endDate}
+                  hint="Defaults to start date; disabled after end of day."
+                >
+                  <input
+                    id="event-end-date"
+                    type="date"
+                    min={form.date || undefined}
+                    value={form.endDate}
+                    onChange={(e) => setField("endDate", e.target.value)}
+                    className={`${inputBase} ${borderFor(errors.endDate)}`}
+                  />
+                </Field>
+
+                <Field
+                  label="Start Time"
+                  htmlFor="event-time"
+                  icon={Clock}
+                  required
+                  error={errors.time}
+                >
+                  <input
+                    id="event-time"
+                    type="time"
+                    value={form.time}
+                    onChange={(e) => setField("time", e.target.value)}
+                    className={`${inputBase} ${borderFor(errors.time)}`}
+                  />
+                </Field>
+
+                <Field
+                  label="End Time (Optional)"
+                  htmlFor="event-end-time"
+                  icon={Clock}
+                  error={errors.endTime}
+                >
+                  <input
+                    id="event-end-time"
+                    type="time"
+                    value={form.endTime}
+                    onChange={(e) => setField("endTime", e.target.value)}
+                    className={`${inputBase} ${borderFor(errors.endTime)}`}
+                  />
+                </Field>
+              </div>
+            )}
+
+            {form.scheduleType === "continuous_anytime" && (
+              <div className="rounded-xl border border-sky-200 dark:border-sky-500/20 bg-sky-50/70 dark:bg-sky-500/10 p-3 text-xs text-sky-800 dark:text-sky-200">
+                This continuous event stays available on any day and time — hosts can start sessions whenever needed without date expiration.
+              </div>
+            )}
+
+            {form.scheduleType === "continuous_weekly" && (
+              <div className="space-y-4 pt-1">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                    Recurring Days of Week <span className="text-red-500">*</span>
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {WEEKDAY_OPTIONS.map((wd) => {
+                      const active = form.recurringDays.includes(wd.day);
+                      return (
+                        <button
+                          key={wd.day}
+                          type="button"
+                          onClick={() => toggleRecurringDay(wd.day)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                            active
+                              ? "bg-[#0078d4] border-[#0078d4] text-white shadow-xs"
+                              : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-[#0078d4]/50"
+                          }`}
+                        >
+                          {wd.short}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {errors.recurringDays && (
+                    <p className="mt-1.5 flex items-center gap-1 text-[11px] font-semibold text-red-500">
+                      <AlertCircle className="w-3 h-3" /> {errors.recurringDays}
+                    </p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Field
+                    label="Session Start Time (Optional)"
+                    htmlFor="event-weekly-time"
+                    icon={Clock}
+                    error={errors.time}
+                    hint="Leave blank for any time on selected days."
+                  >
+                    <input
+                      id="event-weekly-time"
+                      type="time"
+                      value={form.time}
+                      onChange={(e) => setField("time", e.target.value)}
+                      className={`${inputBase} ${borderFor(errors.time)}`}
+                    />
+                  </Field>
+
+                  <Field
+                    label="Session End Time (Optional)"
+                    htmlFor="event-weekly-end-time"
+                    icon={Clock}
+                    error={errors.endTime}
+                  >
+                    <input
+                      id="event-weekly-end-time"
+                      type="time"
+                      value={form.endTime}
+                      onChange={(e) => setField("endTime", e.target.value)}
+                      className={`${inputBase} ${borderFor(errors.endTime)}`}
+                    />
+                  </Field>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Event Banner Image */}
+          <div className="space-y-3 rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white/70 dark:bg-slate-800/40 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <ImageIcon className="w-3.5 h-3.5 text-[#0078d4]" />
+                Event Banner (Optional)
+              </label>
+              {form.bannerUrl && (
+                <button
+                  type="button"
+                  onClick={() => setField("bannerUrl", "")}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400 text-[11px] font-bold hover:bg-red-100 dark:hover:bg-red-500/20 transition cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Remove Banner
+                </button>
+              )}
+            </div>
+
+            {form.bannerUrl && (
+              <div className="relative aspect-[16/7] w-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-900">
+                <img
+                  src={form.bannerUrl}
+                  alt="Event banner preview"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-3">
+              <label className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-dashed border-[#0078d4]/50 bg-[#0078d4]/5 hover:bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] text-xs font-bold transition cursor-pointer shrink-0">
+                <Upload className="w-4 h-4" />
+                <span>{bannerUploading ? "Optimizing Banner…" : "Upload Banner Image"}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={bannerUploading}
+                  onChange={handleBannerFileChange}
+                  className="hidden"
+                />
+              </label>
+
               <input
-                id="event-time"
-                type="time"
-                value={form.time}
-                onChange={(e) => setField("time", e.target.value)}
-                className={`${inputBase} ${borderFor(errors.time)}`}
+                type="url"
+                value={form.bannerUrl.startsWith("data:") ? "" : form.bannerUrl}
+                onChange={(e) => setField("bannerUrl", e.target.value)}
+                placeholder={
+                  form.bannerUrl.startsWith("data:")
+                    ? "Uploaded banner image attached"
+                    : "Or paste an image URL (https://...)"
+                }
+                className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 px-3.5 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30"
               />
-            </Field>
+            </div>
+
+            {bannerError && (
+              <p className="text-[11px] font-semibold text-red-500 flex items-center gap-1">
+                <AlertCircle className="w-3 h-3" /> {bannerError}
+              </p>
+            )}
           </div>
 
           {/* Location + Audience / Course */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             <Field
-              label="Location"
+              label="Room / Location Label"
               htmlFor="event-location"
               icon={MapPin}
               required
@@ -754,7 +1095,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                 type="text"
                 value={form.location}
                 onChange={(e) => setField("location", e.target.value)}
-                placeholder="e.g. Virtual Live Room / Main Hall"
+                placeholder="e.g. Backpack Live Room"
                 className={`${inputBase} ${borderFor(errors.location)}`}
               />
             </Field>
@@ -839,103 +1180,53 @@ export const EventCreation: React.FC<EventCreationProps> = ({
             )}
           </div>
 
-          {/* Event Mode & Assigned Facilitator (Instructor) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-            <div>
-              <label
-                htmlFor="event-mode"
-                className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5"
-              >
-                Delivery Mode
-              </label>
-              <div className="relative">
-                <Video className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
-                <ChevronDown className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
-                <select
-                  id="event-mode"
-                  value={form.mode}
-                  onChange={(e) => setField("mode", e.target.value)}
-                  className="w-full appearance-none rounded-xl border border-slate-200 dark:border-slate-700 focus:border-[#0078d4] bg-white dark:bg-slate-800/70 pl-10 pr-10 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30 transition"
-                >
-                  <option value="online">Online Live (Interactive Classroom)</option>
-                  <option value="onsite">Campus Onsite (Physical Lecture Hall)</option>
-                  <option value="allevent">Hybrid / General Symposium</option>
-                </select>
-              </div>
+          {/* Assigned Facilitator (Instructor) */}
+          <div>
+            <label
+              htmlFor="event-facilitator"
+              className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5"
+            >
+              Session Facilitator (Instructor)
+            </label>
+            <div className="relative">
+              <UserCheck className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+              <input
+                id="event-facilitator"
+                type="text"
+                list="instructors-datalist"
+                value={form.facilitatorName}
+                onChange={(e) => setField("facilitatorName", e.target.value)}
+                placeholder="e.g. Dr. Adaora Eze (or select instructor)"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 focus:border-[#0078d4] bg-white dark:bg-slate-800/70 pl-10 pr-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30 transition"
+              />
+              <datalist id="instructors-datalist">
+                {instructorsList.map((inst) => (
+                  <option key={inst.id} value={inst.name}>
+                    {inst.name} {inst.email ? `(${inst.email})` : ""}
+                  </option>
+                ))}
+              </datalist>
             </div>
-
-            <div>
-              <label
-                htmlFor="event-facilitator"
-                className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5"
-              >
-                Session Facilitator (Instructor)
-              </label>
-              <div className="relative">
-                <UserCheck className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
-                <input
-                  id="event-facilitator"
-                  type="text"
-                  list="instructors-datalist"
-                  value={form.facilitatorName}
-                  onChange={(e) => setField("facilitatorName", e.target.value)}
-                  placeholder="e.g. Dr. Adaora Eze (or select instructor)"
-                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 focus:border-[#0078d4] bg-white dark:bg-slate-800/70 pl-10 pr-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30 transition"
-                />
-                <datalist id="instructors-datalist">
-                  {instructorsList.map((inst) => (
-                    <option key={inst.id} value={inst.name}>
-                      {inst.name} {inst.email ? `(${inst.email})` : ""}
-                    </option>
-                  ))}
-                </datalist>
-              </div>
-            </div>
-          </div>
-
-          {/* Link */}
-          <Field
-            label="External Meeting Link (Optional)"
-            htmlFor="event-link"
-            icon={Link2}
-            error={errors.link}
-            hint="Leave empty to use the built-in Backpack live room with Waiting Room control."
-          >
-            <input
-              id="event-link"
-              type="url"
-              value={form.link}
-              onChange={(e) => setField("link", e.target.value)}
-              placeholder="https://meet.example.com/your-event"
-              className={`${inputBase} ${borderFor(errors.link)}`}
-            />
-          </Field>
-
-          {/* Info note */}
-          <div className="flex items-start gap-3 rounded-2xl border border-sky-200 dark:border-sky-500/20 bg-sky-50 dark:bg-sky-500/10 p-4 text-sky-700 dark:text-sky-300">
-            <Info className="w-5 h-5 shrink-0 mt-0.5" />
-            <p className="text-[11px] sm:text-xs leading-relaxed">
-              {effectiveEventType === "go_live"
-                ? "This Go Live event will be saved to the backend and visible on both the Home and Events pages once approved. Anyone can request to join, and they will wait in the Waiting Room until you accept them or accept everyone."
-                : "This Private event is saved securely to the backend and exclusive to accepted students and instructors of your organization."}
-              {!isEditMode && !isSuperAdminUser(currentUser) && (
-                <span className="block mt-1 font-semibold text-amber-700 dark:text-amber-300">
-                  Note: New events require Super Admin approval before they become visible to students and the public on the platform.
-                </span>
-              )}
-            </p>
           </div>
         </form>
 
         {/* ---------------- Footer ---------------- */}
-        <div className="flex items-center justify-end gap-3 p-6 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-          >
-            Cancel
-          </button>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-6 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50">
+          {!isSuperAdminUser(currentUser) ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Note: Events require Super Admin approval before publishing.
+            </p>
+          ) : (
+            <span />
+          )}
+          <div className="flex items-center justify-end gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+            >
+              Cancel
+            </button>
           <button
             type="submit"
             form="event-creation-form"
@@ -956,7 +1247,8 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                 : effectiveEventType === "go_live"
                   ? "Publish Go Live Event"
                   : "Create Private Event"}
-          </button>
+            </button>
+          </div>
         </div>
       </div>
     </div>

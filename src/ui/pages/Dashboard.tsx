@@ -24,12 +24,15 @@ import {
   Building2,
   Accessibility,
   Lock,
-  Sparkles,
   Timer,
   Video,
   Briefcase,
   ArrowRight,
   Banknote,
+  Users,
+  Send,
+  Copy,
+  Check,
 } from "lucide-react";
 import { AnalyticsOverview } from "../components/AnalyticsOverview";
 import { StudentReviewModal } from "../components/StudentReviewModal";
@@ -71,8 +74,26 @@ const Dashboard = () => {
     payrollSplitGroups,
     payrollDisbursements,
   } = useAppContext();
-  const { currentUser } = useAuth();
+  const { currentUser, updateCurrentUser } = useAuth();
   const [showDutyModal, setShowDutyModal] = useState(false);
+  const [guardianQuickName, setGuardianQuickName] = useState(
+    () => currentUser?.parentGuardian?.name || "",
+  );
+  const [guardianQuickRel, setGuardianQuickRel] = useState(
+    () => currentUser?.parentGuardian?.relationship || "Parent",
+  );
+  const [guardianQuickEmail, setGuardianQuickEmail] = useState(
+    () => currentUser?.parentGuardian?.email || "",
+  );
+  const [guardianQuickPhone, setGuardianQuickPhone] = useState(
+    () => currentUser?.parentGuardian?.phone || "",
+  );
+  const [editingGuardianOnDash, setEditingGuardianOnDash] = useState(false);
+  const [savingGuardian, setSavingGuardian] = useState(false);
+  const [sendingGuardianUpdate, setSendingGuardianUpdate] = useState(false);
+  const [guardianNotice, setGuardianNotice] = useState<string | null>(null);
+  const [guardianDispatchSummary, setGuardianDispatchSummary] = useState<string | null>(null);
+  const [copiedGuardianSummary, setCopiedGuardianSummary] = useState(false);
   const [selectedReviewReq, setSelectedReviewReq] =
     useState<EnrollmentRequest | null>(null);
   const [paymentModalReq, setPaymentModalReq] =
@@ -122,12 +143,28 @@ const Dashboard = () => {
       m.status === "invited" &&
       m.role === "student",
   );
+  const isStudentMemberWaived = (courseId: string) =>
+    orgMembers.some(
+      (m) =>
+        m.role === "student" &&
+        m.status === "active" &&
+        m.requiresPayment === false &&
+        m.courseIds?.includes(courseId) &&
+        (m.userId === currentUser.id ||
+          m.id === currentUser.id ||
+          (currentUser.email &&
+            m.email?.toLowerCase() === currentUser.email.toLowerCase())),
+    );
+
   const approvedCoursesIds = studentRequests
     .filter(
       (r) =>
         r.status === "approved" &&
         (courses.find((c) => c.id === r.courseId)?.price === 0 ||
-          r.paymentStatus === "paid"),
+          r.paymentStatus === "paid" ||
+          Boolean(r.feeWaived) ||
+          Boolean(r.isSponsored) ||
+          isStudentMemberWaived(r.courseId)),
     )
     .map((r) => r.courseId);
 
@@ -144,6 +181,178 @@ const Dashboard = () => {
           0,
         ) / studentProgressList.length
       : 0;
+
+  // Real student attendance, gradebook, and performance metrics for free parent/guardian updates
+  const studentAttendanceSessions = attendanceRecords.filter(
+    (rec) =>
+      approvedCoursesIds.includes(rec.courseId) ||
+      rec.entries?.some(
+        (e) =>
+          e.userId === currentUser.id ||
+          (currentUser.email &&
+            e.userEmail?.toLowerCase() === currentUser.email.toLowerCase()),
+      ) ||
+      Boolean(rec.records && currentUser.id in rec.records),
+  );
+  let studentAttendedCount = 0;
+  let studentTrackedCount = 0;
+  for (const rec of studentAttendanceSessions) {
+    const entry = rec.entries?.find(
+      (e) =>
+        e.userId === currentUser.id ||
+        (currentUser.email &&
+          e.userEmail?.toLowerCase() === currentUser.email.toLowerCase()),
+    );
+    if (entry) {
+      studentTrackedCount++;
+      if (entry.status === "present" || entry.status === "late") {
+        studentAttendedCount++;
+      }
+    } else if (rec.records && currentUser.id in rec.records) {
+      studentTrackedCount++;
+      if (rec.records[currentUser.id]) {
+        studentAttendedCount++;
+      }
+    }
+  }
+  const studentAttendancePct =
+    studentTrackedCount > 0
+      ? Math.round((studentAttendedCount / studentTrackedCount) * 100)
+      : null;
+
+  const studentSubs = submissions.filter(
+    (s) => s.userId === currentUser.id || s.studentId === currentUser.id,
+  );
+  const gradedSubs = studentSubs.filter(
+    (s) => typeof s.score === "number",
+  );
+  const gradebookPct = (() => {
+    if (gradedSubs.length === 0) return null;
+    let earned = 0;
+    let possible = 0;
+    for (const sub of gradedSubs) {
+      const assess = assessments.find((a) => a.id === sub.assessmentId);
+      const max = assess?.maxScore || 100;
+      earned += sub.score || 0;
+      possible += max;
+    }
+    return possible > 0 ? Math.round((earned / possible) * 100) : null;
+  })();
+
+  const totalCompletedModulesCount = studentProgressList.reduce(
+    (acc, curr) => acc + curr.completedModuleIds.length,
+    0,
+  );
+  const attendanceSummaryLine =
+    studentAttendancePct !== null
+      ? `${studentAttendancePct}% (${studentAttendedCount}/${studentTrackedCount} sessions attended)`
+      : "No attendance sessions logged yet";
+  const gradebookSummaryLine =
+    gradebookPct !== null
+      ? `${gradebookPct}% overall across ${gradedSubs.length} graded assessment${gradedSubs.length === 1 ? "" : "s"}`
+      : `${studentSubs.length} assessment${studentSubs.length === 1 ? "" : "s"} submitted (awaiting grades)`;
+  const performanceSummaryLine = `${enrolledCourses.length} enrolled course${enrolledCourses.length === 1 ? "" : "s"}, ${totalCompletedModulesCount} completed modules, ${averageScore.toFixed(0)}% average progress score`;
+
+  const activeGuardian = currentUser.parentGuardian;
+
+  const handleSaveOrConfirmGuardian = async (confirmNow: boolean) => {
+    const gName = (editingGuardianOnDash || !activeGuardian?.name
+      ? guardianQuickName
+      : activeGuardian.name
+    ).trim();
+    const gEmail = (editingGuardianOnDash || !activeGuardian?.email
+      ? guardianQuickEmail
+      : activeGuardian.email
+    ).trim();
+    const gRel = (editingGuardianOnDash || !activeGuardian?.relationship
+      ? guardianQuickRel
+      : activeGuardian.relationship
+    ).trim() || "Parent";
+    const gPhone = (editingGuardianOnDash || !activeGuardian?.phone
+      ? guardianQuickPhone
+      : activeGuardian.phone || ""
+    ).trim();
+
+    if (!gName || !gEmail) {
+      setGuardianNotice("Please enter both guardian name and email address.");
+      return;
+    }
+
+    setSavingGuardian(true);
+    setGuardianNotice(null);
+    const nowIso = new Date().toISOString();
+    try {
+      await updateCurrentUser({
+        parentGuardian: {
+          name: gName,
+          relationship: gRel,
+          email: gEmail,
+          phone: gPhone || undefined,
+          receiveAttendanceAlerts: activeGuardian?.receiveAttendanceAlerts ?? true,
+          receiveGradebookAlerts: activeGuardian?.receiveGradebookAlerts ?? true,
+          receivePerformanceSummaries: activeGuardian?.receivePerformanceSummaries ?? true,
+          confirmedByStudent: confirmNow ? true : Boolean(activeGuardian?.confirmedByStudent),
+          confirmedAt: confirmNow ? nowIso : activeGuardian?.confirmedAt,
+          lastUpdateSentAt: activeGuardian?.lastUpdateSentAt,
+          updatedAt: nowIso,
+        },
+      });
+      setEditingGuardianOnDash(false);
+      setGuardianNotice(
+        confirmNow
+          ? "Parent / guardian information saved and confirmed (100% free service)."
+          : "Parent / guardian information updated.",
+      );
+    } catch {
+      setGuardianNotice("Unable to save guardian details right now.");
+    } finally {
+      setSavingGuardian(false);
+    }
+  };
+
+  const handleSendFreeGuardianUpdate = async () => {
+    if (!activeGuardian?.name || !activeGuardian?.email) {
+      setGuardianNotice("Please add your parent or guardian details first.");
+      return;
+    }
+    setSendingGuardianUpdate(true);
+    setGuardianNotice(null);
+    try {
+      const res = await fetch("/api/guardian/send-update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          studentId: currentUser.id,
+          studentName: currentUser.name,
+          guardianName: activeGuardian.name,
+          guardianEmail: activeGuardian.email,
+          attendanceSummary: attendanceSummaryLine,
+          gradebookSummary: gradebookSummaryLine,
+          performanceSummary: performanceSummaryLine,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setGuardianNotice(json.error || "Failed to prepare guardian update.");
+        return;
+      }
+      await updateCurrentUser({
+        parentGuardian: {
+          ...activeGuardian,
+          lastUpdateSentAt: json.dispatchedAt,
+          updatedAt: json.dispatchedAt,
+        },
+      });
+      setGuardianDispatchSummary(json.summaryText || null);
+      setGuardianNotice(
+        `Free progress update prepared for ${activeGuardian.name} (${activeGuardian.email}) at zero cost.`,
+      );
+    } catch {
+      setGuardianNotice("Network error preparing guardian progress update.");
+    } finally {
+      setSendingGuardianUpdate(false);
+    }
+  };
 
   if (currentUser.role === "student") {
     return (
@@ -354,6 +563,232 @@ const Dashboard = () => {
           </div>
         </div>
 
+        {/* Parent / Guardian Confirmation & Free Progress Updates */}
+        <div
+          id="guardian-confirmation"
+          className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 p-6 sm:p-7 space-y-5 shadow-sm"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-700 pb-4">
+            <div className="flex items-center space-x-3">
+              <div className="p-2.5 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                <Users className="w-6 h-6" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                    Parent / Guardian Progress Updates
+                  </h2>
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 uppercase tracking-wider">
+                    100% Free
+                  </span>
+                  {activeGuardian?.confirmedByStudent && (
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] border border-[#0078d4]/20">
+                      Confirmed
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Confirm your parent or guardian contact so they stay informed on attendance, gradebook, and general performance for free.
+                </p>
+              </div>
+            </div>
+
+            {activeGuardian?.email && !editingGuardianOnDash && (
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGuardianQuickName(activeGuardian.name || "");
+                    setGuardianQuickRel(activeGuardian.relationship || "Parent");
+                    setGuardianQuickEmail(activeGuardian.email || "");
+                    setGuardianQuickPhone(activeGuardian.phone || "");
+                    setEditingGuardianOnDash(true);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-xs font-bold text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                >
+                  Edit Contact
+                </button>
+                <Link
+                  to="/settings"
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition"
+                >
+                  Settings
+                </Link>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/70">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                Attendance Report
+              </span>
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">
+                {attendanceSummaryLine}
+              </span>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/70">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                Gradebook Summary
+              </span>
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">
+                {gradebookSummaryLine}
+              </span>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/70">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                General Performance
+              </span>
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">
+                {performanceSummaryLine}
+              </span>
+            </div>
+          </div>
+
+          {!activeGuardian?.name || !activeGuardian?.email || editingGuardianOnDash ? (
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <input
+                  type="text"
+                  value={guardianQuickName}
+                  onChange={(e) => setGuardianQuickName(e.target.value)}
+                  placeholder="Parent / Guardian Full Name"
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+                <select
+                  value={guardianQuickRel}
+                  onChange={(e) => setGuardianQuickRel(e.target.value)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
+                >
+                  <option value="Parent">Parent</option>
+                  <option value="Mother">Mother</option>
+                  <option value="Father">Father</option>
+                  <option value="Legal Guardian">Legal Guardian</option>
+                  <option value="Sponsor / Relative">Sponsor / Relative</option>
+                </select>
+                <input
+                  type="email"
+                  value={guardianQuickEmail}
+                  onChange={(e) => setGuardianQuickEmail(e.target.value)}
+                  placeholder="Guardian Email"
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+                <input
+                  type="tel"
+                  value={guardianQuickPhone}
+                  onChange={(e) => setGuardianQuickPhone(e.target.value)}
+                  placeholder="Phone (Optional)"
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={savingGuardian}
+                  onClick={() => handleSaveOrConfirmGuardian(true)}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white rounded-xl text-xs font-bold transition cursor-pointer"
+                >
+                  {savingGuardian ? "Saving..." : "Save & Confirm Parent / Guardian (Free)"}
+                </button>
+                {editingGuardianOnDash && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingGuardianOnDash(false)}
+                    className="px-3 py-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-semibold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-slate-900 dark:text-white">
+                  {activeGuardian.name}{" "}
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    ({activeGuardian.relationship || "Guardian"})
+                  </span>
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  {activeGuardian.email}
+                  {activeGuardian.phone ? ` • ${activeGuardian.phone}` : ""}
+                </p>
+                {activeGuardian.lastUpdateSentAt && (
+                  <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                    Last free update sent: {new Date(activeGuardian.lastUpdateSentAt).toLocaleString()}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {!activeGuardian.confirmedByStudent && (
+                  <button
+                    type="button"
+                    disabled={savingGuardian}
+                    onClick={() => handleSaveOrConfirmGuardian(true)}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCircle className="w-3.5 h-3.5" />
+                    <span>{savingGuardian ? "Confirming..." : "Confirm Guardian Details"}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={sendingGuardianUpdate}
+                  onClick={handleSendFreeGuardianUpdate}
+                  className="px-4 py-2 bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-60 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{sendingGuardianUpdate ? "Sending Free Update..." : "Send Free Progress Update"}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {guardianNotice && (
+            <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 rounded-xl px-3.5 py-2.5">
+              {guardianNotice}
+            </p>
+          )}
+
+          {guardianDispatchSummary && (
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                  Generated Guardian Update Summary
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(guardianDispatchSummary);
+                      setCopiedGuardianSummary(true);
+                      setTimeout(() => setCopiedGuardianSummary(false), 2000);
+                    } catch {
+                      /* ignore */
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  {copiedGuardianSummary ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-500" /> Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" /> Copy Text
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-wrap font-sans leading-relaxed">
+                {guardianDispatchSummary}
+              </pre>
+            </div>
+          )}
+        </div>
+
         {/* Applications & Payment Status with Cancel Application capability */}
         {studentRequests.length > 0 && (
           <div className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 p-6 sm:p-8 space-y-5 shadow-sm">
@@ -377,7 +812,10 @@ const Dashboard = () => {
               {studentRequests.map((req) => {
                 const reqCourse = courses.find((c) => c.id === req.courseId);
                 const isFree = !reqCourse || reqCourse.price === 0;
-                const isPaid = req.paymentStatus === "paid";
+                const isWaived =
+                  Boolean(req.feeWaived) ||
+                  (isStudentMemberWaived(req.courseId) && req.paidViaBackpack !== true);
+                const isPaid = req.paymentStatus === "paid" || isWaived;
                 const canCancel =
                   req.status === "pending" ||
                   (req.status === "approved" && !isFree && !isPaid);
@@ -415,19 +853,30 @@ const Dashboard = () => {
                       </div>
 
                       <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center flex-wrap gap-x-3 gap-y-1">
-                        <span>
-                          Payment Plan:{" "}
-                          <strong className="text-slate-700 dark:text-slate-300 capitalize">
-                            {req.paymentMethod === "installment"
-                              ? "3-Split Installments"
-                              : "Pay in Full"}
-                          </strong>
-                        </span>
-                        {reqCourse && (
-                          <span className="font-bold text-indigo-600 dark:text-indigo-400">
-                            ({reqCourse.currency}{" "}
-                            {reqCourse.price.toLocaleString()})
+                        {isWaived ? (
+                          <span>
+                            Tuition:{" "}
+                            <strong className="text-sky-600 dark:text-sky-400">
+                              Waiver
+                            </strong>
                           </span>
+                        ) : (
+                          <>
+                            <span>
+                              Payment Plan:{" "}
+                              <strong className="text-slate-700 dark:text-slate-300 capitalize">
+                                {req.paymentMethod === "installment"
+                                  ? "3-Split Installments"
+                                  : "Pay in Full"}
+                              </strong>
+                            </span>
+                            {reqCourse && (
+                              <span className="font-bold text-indigo-600 dark:text-indigo-400">
+                                ({reqCourse.currency}{" "}
+                                {reqCourse.price.toLocaleString()})
+                              </span>
+                            )}
+                          </>
                         )}
                         {req.appliedAt && (
                           <span className="text-slate-400">
@@ -580,16 +1029,25 @@ const Dashboard = () => {
                 ).length;
 
                 course.modules.forEach((mod) => {
-                  if (mod.items) {
-                    totalTrackables += mod.items.length;
+                  const sectionItems = (mod.sections || []).flatMap(
+                    (sec) => sec.items || sec.lectures || [],
+                  );
+                  const allItems = sectionItems.length > 0 ? sectionItems : mod.items || [];
+                  if (allItems.length > 0) {
+                    totalTrackables += allItems.length;
                     const completedItemsCount = (
                       progress?.completedItemIds || []
                     ).filter((id) =>
-                      mod.items?.some((i) => i.id === id),
+                      allItems.some((i) => i.id === id),
                     ).length;
                     completedTrackables += completedItemsCount;
                   }
                 });
+
+                const matchingReq = studentRequests.find((r) => r.courseId === course.id);
+                const courseWaived =
+                  Boolean(matchingReq?.feeWaived) ||
+                  (isStudentMemberWaived(course.id) && matchingReq?.paidViaBackpack !== true);
 
                 const percent =
                   totalTrackables > 0
@@ -601,7 +1059,7 @@ const Dashboard = () => {
                     key={course.id}
                     className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 p-6 hover:border-indigo-400 transition group shadow-sm"
                   >
-                    <div className="flex justify-between items-start mb-4">
+                    <div className="flex justify-between items-start mb-4 gap-2">
                       <div>
                         <h3 className="font-bold text-lg text-slate-900 dark:text-white group-hover:text-indigo-500 transition-colors">
                           <Link to={`/course/${course.id}`}>
@@ -612,11 +1070,18 @@ const Dashboard = () => {
                           {course.modules.length} Modules
                         </p>
                       </div>
-                      {percent >= 100 && (
-                        <span className="px-2.5 py-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-bold rounded-full flex items-center border border-emerald-500/20">
-                          <Award className="w-3.5 h-3.5 mr-1" /> Mastered
-                        </span>
-                      )}
+                      <div className="flex items-center gap-2 shrink-0">
+                        {courseWaived && (
+                          <span className="px-2.5 py-1 bg-sky-500/10 text-sky-600 dark:text-sky-400 text-xs font-bold rounded-full border border-sky-500/20">
+                            Waiver
+                          </span>
+                        )}
+                        {percent >= 100 && (
+                          <span className="px-2.5 py-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-bold rounded-full flex items-center border border-emerald-500/20">
+                            <Award className="w-3.5 h-3.5 mr-1" /> Mastered
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <div className="w-full bg-slate-100 dark:bg-slate-900 rounded-full h-2.5 mb-4 border border-slate-200 dark:border-slate-700/50 overflow-hidden">
                       <div
@@ -695,11 +1160,22 @@ const Dashboard = () => {
               course={courses.find((c) => c.id === paymentModalReq.courseId)!}
               request={paymentModalReq}
               onClose={() => setPaymentModalReq(null)}
-              onPaymentSuccess={async () => {
+              onPaymentSuccess={async (paymentDetails) => {
                 await updateEnrollmentRequest(
                   paymentModalReq.id,
                   undefined,
                   "paid",
+                  undefined,
+                  {
+                    feeWaived: false,
+                    paidViaBackpack: true,
+                    paidAmount: paymentDetails?.paidAmount,
+                    paymentMethod:
+                      paymentDetails?.paymentMethod ||
+                      paymentModalReq.paymentMethod,
+                    paymentReference: paymentDetails?.paymentReference,
+                    paidAt: new Date().toISOString(),
+                  },
                 );
                 setPaymentModalReq(null);
               }}
@@ -737,11 +1213,20 @@ const Dashboard = () => {
       (currentUser.id && m.id === currentUser.id),
   );
   let assignedCourseIds: string[] = [];
-  myOrgMemberRecords.forEach((record) => {
-    if (record.courseIds) {
-      assignedCourseIds = [...assignedCourseIds, ...record.courseIds];
-    }
-  });
+  if (currentUser.role === "instructor") {
+    myOrgMemberRecords.forEach((record) => {
+      if (
+        record.role === "instructor" &&
+        record.status !== "graduated" &&
+        record.status !== "completed" &&
+        record.status !== "ended" &&
+        record.status !== "removed" &&
+        record.courseIds
+      ) {
+        assignedCourseIds = [...assignedCourseIds, ...record.courseIds];
+      }
+    });
+  }
 
   const myCourses =
     currentUser.role === "organization" || currentUser.role === "org_admin"
@@ -751,7 +1236,8 @@ const Dashboard = () => {
             c.orgId === `org_${currentUser.id}` ||
             (myOrg && (c.orgId === myOrg.id || c.orgId === myOrg.ownerId)),
         )
-      : courses.filter(
+      : currentUser.role === "instructor"
+      ? courses.filter(
           (c) =>
             assignedCourseIds.includes(c.id) ||
             c.instructorId === currentUser.id ||
@@ -761,7 +1247,8 @@ const Dashboard = () => {
               currentUser.name &&
               c.instructorName.toLowerCase().trim() ===
                 currentUser.name.toLowerCase().trim()),
-        );
+        )
+      : [];
 
   const isPaidOrg = myOrg?.plan === "paid" || currentUser.plan === "paid";
   const orgCourseLimitReached =
@@ -1127,15 +1614,40 @@ const Dashboard = () => {
                             Reapplication #{req.reapplicationHistory.length + 1}
                           </span>
                         )}
-                      {req.paymentMethod && (
-                        <span className="ml-2 text-indigo-500 dark:text-indigo-400 font-medium">
-                          (
-                          {req.paymentMethod === "installment"
-                            ? "Installments"
-                            : "Full Payment"}
+                      {(() => {
+                        const matchingMember = orgMembers.find(
+                          (m) =>
+                            m.role === "student" &&
+                            m.courseIds?.includes(req.courseId) &&
+                            (m.userId === req.userId ||
+                              m.id === req.userId ||
+                              (req.userEmail &&
+                                m.email?.toLowerCase() ===
+                                  req.userEmail.toLowerCase())),
+                        );
+                        const reqWaived =
+                          Boolean(req.feeWaived) ||
+                          (matchingMember?.requiresPayment === false &&
+                            req.paidViaBackpack !== true);
+                        if (reqWaived) {
+                          return (
+                            <span className="ml-2 text-sky-600 dark:text-sky-400 font-semibold">
+                              (Waiver)
+                            </span>
+                          );
+                        }
+                        return (
+                          req.paymentMethod && (
+                            <span className="ml-2 text-indigo-500 dark:text-indigo-400 font-medium">
+                              (
+                              {req.paymentMethod === "installment"
+                                ? "Installments"
+                                : "Full Payment"}
+                              )
+                            </span>
                           )
-                        </span>
-                      )}
+                        );
+                      })()}
                     </p>
                   </div>
 
@@ -1229,7 +1741,7 @@ const Dashboard = () => {
                 onClick={() => setShowOrgUpgradeModal(true)}
                 className="px-3.5 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center space-x-1.5 cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
+                <TrendingUp className="w-3.5 h-3.5" />
                 <span>Upgrade Plan</span>
               </button>
             )}
@@ -1427,7 +1939,7 @@ const Dashboard = () => {
             sessionId,
             sessionName,
           ) => {
-            if (!currentUser) return;
+            if (!currentUser || currentUser.role !== "student") return;
             const course = courses.find((c) => c.id === reapplyReq.courseId)!;
             await addEnrollmentRequest({
               id: generateId("req"),

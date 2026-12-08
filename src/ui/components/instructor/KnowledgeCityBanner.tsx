@@ -1,6 +1,5 @@
-import React, { useState } from "react";
+import React from "react";
 import { Sparkles, ArrowRight, ExternalLink } from "lucide-react";
-import { KnowledgeCityModal } from "../KnowledgeCityModal";
 
 interface KnowledgeCityBannerProps {
   variant?: "student" | "instructor" | "compact";
@@ -11,121 +10,89 @@ interface KnowledgeCityBannerProps {
 export const KnowledgeCityBanner: React.FC<KnowledgeCityBannerProps> = ({
   variant = "student",
   className = "",
-  disableExploreButton = false,
+  disableExploreButton = true,
 }) => {
-  const [modalOpen, setModalOpen] = useState(false);
+  const isButtonDisabled = Boolean(disableExploreButton || true);
 
   if (variant === "compact") {
     return (
-      <>
-        <div
-          className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-gradient-to-r from-indigo-900/40 via-blue-900/30 to-purple-900/30 border border-indigo-500/30 rounded-2xl ${className}`}
-        >
-          <div className="flex items-start sm:items-center space-x-3 min-w-0">
-            <div className="p-2 bg-indigo-500/20 rounded-xl text-indigo-400 shrink-0">
-              <Sparkles className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-slate-900 dark:text-white">
-                Looking for individual courses?
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Visit our sister marketplace Knowledge City for standalone
-                masterclasses.
-              </p>
-            </div>
+      <div
+        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-gradient-to-r from-indigo-900/40 via-blue-900/30 to-purple-900/30 border border-indigo-500/30 rounded-2xl ${className}`}
+      >
+        <div className="flex items-start sm:items-center space-x-3 min-w-0">
+          <div className="p-2 bg-indigo-500/20 rounded-xl text-indigo-400 shrink-0">
+            <Sparkles className="w-4 h-4" />
           </div>
-          <button
-            type="button"
-            disabled={disableExploreButton}
-            onClick={() => {
-              if (!disableExploreButton) setModalOpen(true);
-            }}
-            className={`px-3.5 py-2 sm:py-1.5 rounded-lg text-xs font-bold transition flex items-center justify-center space-x-1 shrink-0 w-full sm:w-auto sm:ml-2 ${
-              disableExploreButton
-                ? "bg-slate-700/60 text-slate-300 border border-slate-500/30 opacity-60 cursor-not-allowed"
-                : "bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
-            }`}
-          >
-            <span>Knowledge City</span>
-            <ArrowRight className="w-3 h-3" />
-          </button>
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-slate-900 dark:text-white">
+              Looking for individual courses?
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Visit our sister marketplace Knowledge City for standalone
+              masterclasses.
+            </p>
+          </div>
         </div>
-        {!disableExploreButton && (
-          <KnowledgeCityModal
-            isOpen={modalOpen}
-            onClose={() => setModalOpen(false)}
-            defaultTab="student"
-          />
-        )}
-      </>
+        <button
+          type="button"
+          disabled={isButtonDisabled}
+          aria-disabled="true"
+          className="px-3.5 py-2 sm:py-1.5 rounded-lg text-xs font-bold transition flex items-center justify-center space-x-1 shrink-0 w-full sm:w-auto sm:ml-2 bg-slate-700/60 text-slate-300 border border-slate-500/30 opacity-60 cursor-not-allowed"
+        >
+          <span>Knowledge City</span>
+          <ArrowRight className="w-3 h-3" />
+        </button>
+      </div>
     );
   }
 
   return (
-    <>
-      <div
-        className={`relative overflow-hidden p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-indigo-950 via-slate-900 to-blue-950 border border-indigo-500/30 text-white shadow-md ${className}`}
-      >
-        <div className="absolute -right-8 -top-8 w-36 h-36 bg-indigo-500/10 rounded-full blur-2xl pointer-events-none" />
+    <div
+      className={`relative overflow-hidden p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-indigo-950 via-slate-900 to-blue-950 border border-indigo-500/30 text-white shadow-md ${className}`}
+    >
+      <div className="absolute -right-8 -top-8 w-36 h-36 bg-indigo-500/10 rounded-full blur-2xl pointer-events-none" />
 
-        <div className="relative z-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-          <div className="flex items-start space-x-3 sm:space-x-3.5 min-w-0 flex-1">
-            <div className="p-2 sm:p-2.5 bg-indigo-500/20 text-indigo-300 rounded-xl border border-indigo-500/30 shrink-0 mt-0.5">
-              <Sparkles className="w-4 h-4 sm:w-5 sm:h-5" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[10px] uppercase tracking-wider font-bold px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                  Knowledge City App
-                </span>
-                <span className="text-xs text-indigo-200/60 font-medium">
-                  Individual Courses Portal
-                </span>
-              </div>
-              <h3 className="text-sm sm:text-base font-bold text-white mt-1.5 leading-snug">
-                {variant === "instructor"
-                  ? "Looking to upload individual freelance courses without an organization?"
-                  : "Looking to buy individual self-paced courses or masterclasses?"}
-              </h3>
-              <p className="text-xs text-slate-300 max-w-xl mt-1 leading-relaxed">
-                {variant === "instructor"
-                  ? "Backpack is reserved for accredited organizations and institutions. Independent instructors can publish, monetize, and sell courses freely on Knowledge City."
-                  : "Backpack handles institutional and organization-backed cohorts. For individual a-la-carte learning with immediate access, visit Knowledge City."}
-              </p>
-            </div>
+      <div className="relative z-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+        <div className="flex items-start space-x-3 sm:space-x-3.5 min-w-0 flex-1">
+          <div className="p-2 sm:p-2.5 bg-indigo-500/20 text-indigo-300 rounded-xl border border-indigo-500/30 shrink-0 mt-0.5">
+            <Sparkles className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
-
-          <button
-            type="button"
-            disabled={disableExploreButton}
-            aria-disabled={disableExploreButton}
-            onClick={() => {
-              if (!disableExploreButton) setModalOpen(true);
-            }}
-            className={`w-full md:w-auto px-4 sm:px-5 py-2.5 text-xs font-bold rounded-xl transition flex items-center justify-center space-x-2 shrink-0 ${
-              disableExploreButton
-                ? "bg-slate-800/80 text-slate-400 border border-slate-600/40 opacity-65 cursor-not-allowed shadow-none"
-                : "bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white shadow-lg shadow-indigo-600/30 cursor-pointer"
-            }`}
-          >
-            <span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[10px] uppercase tracking-wider font-bold px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                Knowledge City App
+              </span>
+              <span className="text-xs text-indigo-200/60 font-medium">
+                Individual Courses Portal
+              </span>
+            </div>
+            <h3 className="text-sm sm:text-base font-bold text-white mt-1.5 leading-snug">
               {variant === "instructor"
-                ? "Open Knowledge City Creator"
-                : "Explore Knowledge City"}
-            </span>
-            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-          </button>
+                ? "Looking to upload individual freelance courses without an organization?"
+                : "Looking to buy individual self-paced courses or masterclasses?"}
+            </h3>
+            <p className="text-xs text-slate-300 max-w-xl mt-1 leading-relaxed">
+              {variant === "instructor"
+                ? "Backpack is reserved for accredited organizations and institutions. Independent instructors can publish, monetize, and sell courses freely on Knowledge City."
+                : "Backpack handles institutional and organization-backed cohorts. For individual a-la-carte learning with immediate access, visit Knowledge City."}
+            </p>
+          </div>
         </div>
-      </div>
 
-      {!disableExploreButton && (
-        <KnowledgeCityModal
-          isOpen={modalOpen}
-          onClose={() => setModalOpen(false)}
-          defaultTab={variant === "instructor" ? "instructor" : "student"}
-        />
-      )}
-    </>
+        <button
+          type="button"
+          disabled={isButtonDisabled}
+          aria-disabled="true"
+          className="w-full md:w-auto px-4 sm:px-5 py-2.5 text-xs font-bold rounded-xl transition flex items-center justify-center space-x-2 shrink-0 bg-slate-800/80 text-slate-400 border border-slate-600/40 opacity-65 cursor-not-allowed shadow-none"
+        >
+          <span>
+            {variant === "instructor"
+              ? "Open Knowledge City Creator"
+              : "Explore Knowledge City"}
+          </span>
+          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+        </button>
+      </div>
+    </div>
   );
 };

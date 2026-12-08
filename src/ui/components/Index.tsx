@@ -3,6 +3,8 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import Dashboard from "../pages/Dashboard";
 import ExploreOrgs from "../pages/ExploreOrgs";
 import Events from "../pages/Events";
+import EventDetailsPage from "../pages/EventDetailsPage";
+import MyCourses from "../pages/MyCourses";
 import Home from "../pages/Home";
 import Onboarding from "../pages/Onboarding";
 import CourseUpload from "../pages/CourseUpload";
@@ -32,6 +34,7 @@ import BlogManagePage from "../pages/BlogManagePage";
 import { LiveRoomPage } from "../pages/LiveRoomPage";
 import { ShortLiveRedirectPage } from "../pages/ShortLiveRedirectPage";
 import { IncomingLiveClassCallModal } from "./IncomingLiveClassCallModal";
+import { EventReminderWatcher } from "./EventReminderWatcher";
 import { GlobalLoader } from "./GlobalLoader";
 import SuperAdmin from "../pages/SuperAdmin";
 import ScrollToTop from "./ScrollToTop";
@@ -79,6 +82,7 @@ const AppShell: React.FC = () => {
     <div className="min-h-screen bg-[#f8fafd] dark:bg-[#0a1824] text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200">
       <Navbar />
       <IncomingLiveClassCallModal />
+      <EventReminderWatcher />
       <UniversalAccessibilityModal />
       <main className="flex-1 w-full flex flex-col">
         <Routes>
@@ -103,6 +107,14 @@ const AppShell: React.FC = () => {
             element={
               <ProtectedRoute>
                 <PageWrapper><Dashboard /></PageWrapper>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/my-courses"
+            element={
+              <ProtectedRoute>
+                <PageWrapper><MyCourses /></PageWrapper>
               </ProtectedRoute>
             }
           />
@@ -191,6 +203,8 @@ const AppShell: React.FC = () => {
             }
           />
           <Route path="/events" element={<PageWrapper><Events /></PageWrapper>} />
+          <Route path="/events/:eventId" element={<PageWrapper><EventDetailsPage /></PageWrapper>} />
+          <Route path="/events/:eventId/register" element={<PageWrapper><EventDetailsPage autoOpenRegister /></PageWrapper>} />
           <Route path="/blog" element={<PageWrapper><Blog /></PageWrapper>} />
           <Route
             path="/blog/manage"

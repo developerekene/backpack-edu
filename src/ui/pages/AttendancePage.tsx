@@ -864,7 +864,7 @@ export const AttendancePage: React.FC = () => {
             courseTitle: evt.courseTitle || "Scheduled Class Event",
             courseId: evt.courseId || "event_course",
             pin: evtPin,
-            mode: evt.mode === "onsite" ? "physical" : "online",
+            mode: "online",
             location: evt.location || "Scheduled Venue",
             time: evt.startTime || evt.time || "Scheduled Class",
             isCheckedIn,
@@ -966,13 +966,13 @@ export const AttendancePage: React.FC = () => {
     if (!match) {
       if (matchingEvent) {
         const nowTime = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-        const channelType = matchingEvent.mode === "onsite" ? "offline" : "online";
+        const channelType = "online";
         const newRecord: AttendanceRecord = {
           id: `att_event_${matchingEvent.id}_${today}`,
           courseId: matchingEvent.courseId || "event_course",
           courseTitle: matchingEvent.courseTitle || matchingEvent.title,
           date: today,
-          mode: matchingEvent.mode === "onsite" ? "physical" : "online",
+          mode: "online",
           sessionStatus: "live",
           sessionTitle: matchingEvent.title,
           location: matchingEvent.location || "Scheduled Class Event",

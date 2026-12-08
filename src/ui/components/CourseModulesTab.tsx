@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import { useState } from "react";
 import {
   CheckCircle,
@@ -9,35 +8,95 @@ import {
   Plus,
   CheckCircle2,
   Save,
-  GripVertical,
   Eye,
   EyeOff,
   BookOpen,
+  Layers,
+  ChevronDown,
+  ChevronUp,
+  X,
 } from "lucide-react";
-import { Course, CourseModule } from "../../types";
+import { Course, CourseModule, CourseModuleItem, CourseSection } from "../../types";
 import { useAppContext } from "../../store/AppContext";
 import { useAuth } from "../../store/AuthContext";
 import { FileUpload } from "./FileUpload";
+import { SpeechToTextButton } from "./SpeechToTextButton";
 import { generateId } from "../../lib/id";
 import { CustomAlert } from "./CustomAlert";
 
 const getYouTubeEmbedUrl = (url: string) => {
-  if (!url) return '';
-  if (url.includes('youtube.com/watch?v=')) {
-    const videoId = url.split('watch?v=')[1].split('&')[0];
+  if (!url) return "";
+  if (url.includes("youtube.com/watch?v=")) {
+    const videoId = url.split("watch?v=")[1].split("&")[0];
     return `https://www.youtube.com/embed/${videoId}`;
   }
-  if (url.includes('youtu.be/')) {
-    const videoId = url.split('youtu.be/')[1].split('?')[0];
+  if (url.includes("youtu.be/")) {
+    const videoId = url.split("youtu.be/")[1].split("?")[0];
     return `https://www.youtube.com/embed/${videoId}`;
   }
   return url;
 };
 
 const isYouTubeUrl = (url: string) => {
-  return url && (url.includes('youtube.com') || url.includes('youtu.be'));
+  return Boolean(url && (url.includes("youtube.com") || url.includes("youtu.be")));
 };
 
+const createDefaultLecture = (
+  type: CourseModuleItem["type"] = "text",
+): CourseModuleItem => ({
+  id: generateId("lec"),
+  title: "",
+  description: "",
+  learningOutcome: "",
+  duration: "",
+  type,
+  formats: [type],
+  content: "",
+  url: "",
+});
+
+const createDefaultSection = (): CourseSection => ({
+  id: generateId("sec"),
+  title: "",
+  description: "",
+  learningObjectives: "",
+  items: [createDefaultLecture()],
+});
+
+const normalizeModulesForEditor = (modules: CourseModule[]): CourseModule[] =>
+  (modules || []).map((mod) => {
+    if (mod.sections && mod.sections.length > 0) {
+      return mod;
+    }
+    if (mod.items && mod.items.length > 0) {
+      return {
+        ...mod,
+        sections: [
+          {
+            id: generateId("sec"),
+            title: "Core Lessons",
+            description: "",
+            learningObjectives: "",
+            items: mod.items,
+          },
+        ],
+        items: [],
+      };
+    }
+    return {
+      ...mod,
+      sections: [createDefaultSection()],
+      items: [],
+    };
+  });
+
+const getAllModuleItems = (mod: CourseModule): CourseModuleItem[] => {
+  const fromSections = (mod.sections || []).flatMap(
+    (sec) => sec.items || sec.lectures || [],
+  );
+  const legacyItems = mod.items || [];
+  return fromSections.length > 0 ? fromSections : legacyItems;
+};
 
 interface CourseModulesTabProps {
   course: Course;
@@ -58,6 +117,7 @@ export const CourseModulesTab = ({
   const { userProgress, updateProgress, updateCourse, addMaterial } = useAppContext();
 
   const [draftModules, setDraftModules] = useState<CourseModule[] | null>(null);
+  const [collapsedModuleIds, setCollapsedModuleIds] = useState<Record<string, boolean>>({});
   const [internalPreviewMode, setInternalPreviewMode] = useState(false);
   const isPreviewMode = isPreview !== undefined ? isPreview : internalPreviewMode;
   const setPreviewMode = (val: boolean) => {
@@ -66,7 +126,9 @@ export const CourseModulesTab = ({
       onTogglePreview(val);
     }
   };
-  const localModules = draftModules ?? (course.modules || []);
+
+  const localModules = draftModules ?? normalizeModulesForEditor(course.modules || []);
+  const rawDisplayModules = draftModules ?? (course.modules || []);
   const isDirty = draftModules !== null;
   const [isSaving, setIsSaving] = useState(false);
   const [alertConfig, setAlertConfig] = useState<{
@@ -130,22 +192,20 @@ export const CourseModulesTab = ({
         id: generateId("mod"),
         title: "",
         description: "",
+        learningGoals: "",
+        sections: [createDefaultSection()],
         items: [],
       },
     ]);
   };
 
-  const updateModule = (
-    index: number,
-    field: keyof CourseModule,
-    value: any,
-  ) => {
-    const newModules = [...localModules];
-    newModules[index] = { ...newModules[index], [field]: value };
-    updateDraftModules(newModules);
+  const updateModulePatch = (mIdx: number, patch: Partial<CourseModule>) => {
+    updateDraftModules(
+      localModules.map((m, idx) => (idx === mIdx ? { ...m, ...patch } : m)),
+    );
   };
 
-  const removeModule = (index: number) => {
+  const removeModule = (mIdx: number) => {
     setAlertConfig({
       isOpen: true,
       title: "Delete Module",
@@ -154,60 +214,158 @@ export const CourseModulesTab = ({
       confirmText: "Yes, Delete Module",
       type: "danger",
       onConfirm: async () => {
-        await new Promise((r) => setTimeout(r, 400));
-        const newModules = [...localModules];
-        newModules.splice(index, 1);
-        updateDraftModules(newModules);
+        updateDraftModules(localModules.filter((_, idx) => idx !== mIdx));
       },
     });
   };
 
-  const addModuleItem = (
-    moduleIndex: number,
-    type: "video" | "document" | "link" | "text" | "embed",
-  ) => {
-    const newModules = [...localModules];
-    const newItems = [...(newModules[moduleIndex].items || [])];
-    newItems.push({
-      id: generateId("item"),
-      title: "",
-      type,
-      content: "",
-      url: "",
-    });
-    newModules[moduleIndex] = { ...newModules[moduleIndex], items: newItems };
-    updateDraftModules(newModules);
+  const addSection = (mIdx: number) => {
+    updateDraftModules(
+      localModules.map((m, idx) =>
+        idx === mIdx
+          ? {
+              ...m,
+              sections: [...(m.sections || []), createDefaultSection()],
+              items: [],
+            }
+          : m,
+      ),
+    );
   };
 
-  const updateModuleItem = (
-    moduleIndex: number,
-    itemIndex: number,
-    field: string,
-    value: any,
+  const updateSection = (
+    mIdx: number,
+    sIdx: number,
+    patch: Partial<CourseSection>,
   ) => {
-    const newModules = [...localModules];
-    const newItems = [...(newModules[moduleIndex].items || [])];
-    const item = newItems[itemIndex];
-    newItems[itemIndex] = { ...item, [field]: value };
-    newModules[moduleIndex] = { ...newModules[moduleIndex], items: newItems };
-    updateDraftModules(newModules);
+    updateDraftModules(
+      localModules.map((m, idx) => {
+        if (idx !== mIdx) return m;
+        const nextSections = (m.sections || []).map((s, si) =>
+          si === sIdx ? { ...s, ...patch } : s,
+        );
+        return { ...m, sections: nextSections, items: [] };
+      }),
+    );
   };
 
-  const removeModuleItem = (moduleIndex: number, itemIndex: number) => {
+  const removeSection = (mIdx: number, sIdx: number) => {
     setAlertConfig({
       isOpen: true,
-      title: "Delete Item",
-      message:
-        "Are you sure you want to delete this curriculum item? This action cannot be undone.",
-      confirmText: "Yes, Delete Item",
+      title: "Remove Section",
+      message: "Remove this section and its lectures from the module?",
+      confirmText: "Remove Section",
       type: "danger",
       onConfirm: async () => {
-        await new Promise((r) => setTimeout(r, 400));
-        const newModules = [...localModules];
-        const newItems = [...(newModules[moduleIndex].items || [])];
-        newItems.splice(itemIndex, 1);
-        newModules[moduleIndex] = { ...newModules[moduleIndex], items: newItems };
-        updateDraftModules(newModules);
+        updateDraftModules(
+          localModules.map((m, idx) => {
+            if (idx !== mIdx) return m;
+            return {
+              ...m,
+              sections: (m.sections || []).filter((_, si) => si !== sIdx),
+              items: [],
+            };
+          }),
+        );
+      },
+    });
+  };
+
+  const addLecture = (
+    mIdx: number,
+    sIdx: number,
+    type: CourseModuleItem["type"] = "text",
+  ) => {
+    updateDraftModules(
+      localModules.map((m, idx) => {
+        if (idx !== mIdx) return m;
+        const nextSections = (m.sections || []).map((s, si) => {
+          if (si !== sIdx) return s;
+          return {
+            ...s,
+            items: [...(s.items || []), createDefaultLecture(type)],
+          };
+        });
+        return { ...m, sections: nextSections, items: [] };
+      }),
+    );
+  };
+
+  const updateLecture = (
+    mIdx: number,
+    sIdx: number,
+    lIdx: number,
+    patch: Partial<CourseModuleItem>,
+  ) => {
+    updateDraftModules(
+      localModules.map((m, idx) => {
+        if (idx !== mIdx) return m;
+        const nextSections = (m.sections || []).map((s, si) => {
+          if (si !== sIdx) return s;
+          const nextItems = (s.items || []).map((l, li) =>
+            li === lIdx ? { ...l, ...patch } : l,
+          );
+          return { ...s, items: nextItems };
+        });
+        return { ...m, sections: nextSections, items: [] };
+      }),
+    );
+  };
+
+  const toggleLectureFormat = (
+    mIdx: number,
+    sIdx: number,
+    lIdx: number,
+    fmt: NonNullable<CourseModuleItem["formats"]>[number],
+  ) => {
+    updateDraftModules(
+      localModules.map((m, idx) => {
+        if (idx !== mIdx) return m;
+        const nextSections = (m.sections || []).map((s, si) => {
+          if (si !== sIdx) return s;
+          const nextItems = (s.items || []).map((l, li) => {
+            if (li !== lIdx) return l;
+            const currentFormats = l.formats?.length ? l.formats : [l.type];
+            const exists = currentFormats.includes(fmt);
+            const updatedFormats = exists
+              ? currentFormats.length > 1
+                ? currentFormats.filter((f) => f !== fmt)
+                : currentFormats
+              : [...currentFormats, fmt];
+            return {
+              ...l,
+              formats: updatedFormats,
+              type: updatedFormats[0] || l.type,
+            };
+          });
+          return { ...s, items: nextItems };
+        });
+        return { ...m, sections: nextSections, items: [] };
+      }),
+    );
+  };
+
+  const removeLecture = (mIdx: number, sIdx: number, lIdx: number) => {
+    setAlertConfig({
+      isOpen: true,
+      title: "Delete Lecture",
+      message: "Are you sure you want to delete this lecture?",
+      confirmText: "Yes, Delete Lecture",
+      type: "danger",
+      onConfirm: async () => {
+        updateDraftModules(
+          localModules.map((m, idx) => {
+            if (idx !== mIdx) return m;
+            const nextSections = (m.sections || []).map((s, si) => {
+              if (si !== sIdx) return s;
+              return {
+                ...s,
+                items: (s.items || []).filter((_, li) => li !== lIdx),
+              };
+            });
+            return { ...m, sections: nextSections, items: [] };
+          }),
+        );
       },
     });
   };
@@ -219,36 +377,223 @@ export const CourseModulesTab = ({
     setIsSaving(false);
   };
 
-  if (isStudent || isPreviewMode) {
-    // Calculate granular progress
-    let totalTrackables = localModules.length;
-    let completedTrackables = (progress?.completedModuleIds || []).filter(id => localModules.some(m => m.id === id)).length;
+  const renderLectureCard = (item: CourseModuleItem, itemIndex: number) => {
+    const isItemCompleted = progress?.completedItemIds?.includes(item.id);
+    const activeFormats = item.formats && item.formats.length > 0 ? item.formats : [item.type];
+    const videoSrc = item.videoUrl || (activeFormats.includes("video") ? item.url : "");
+    const embedSrc = item.embedUrl || (activeFormats.includes("embed") ? item.url : "");
+    const docSrc = item.documentUrl || (activeFormats.includes("document") ? item.url : "");
+    const linkSrc = item.url && !activeFormats.includes("video") && !activeFormats.includes("document") && !activeFormats.includes("embed")
+      ? item.url
+      : activeFormats.includes("link")
+        ? item.url
+        : "";
 
-    localModules.forEach(mod => {
-      if (mod.items) {
-        totalTrackables += mod.items.length;
-        const completedItemsCount = (progress?.completedItemIds || []).filter(id => mod.items?.some(i => i.id === id)).length;
+    return (
+      <div
+        key={item.id}
+        className={`p-4 sm:p-5 rounded-2xl border space-y-3 shadow-sm transition-colors ${
+          isItemCompleted
+            ? "bg-[#f0f7fd]/50 dark:bg-[#0078d4]/10 border-[#d6e9f8] dark:border-[#0078d4]/30"
+            : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-[#0078d4]/50 dark:hover:border-[#04a4ec]/50"
+        }`}
+        onClick={() => handleCompleteItem(item.id)}
+      >
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex items-start gap-3 font-bold text-sm text-slate-900 dark:text-white cursor-pointer group">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleCompleteItem(item.id);
+              }}
+              className={`flex-shrink-0 w-5 h-5 rounded-full border flex items-center justify-center transition-colors mt-0.5 ${
+                isItemCompleted
+                  ? "bg-[#0078d4] border-[#0078d4] text-white"
+                  : "bg-slate-50 dark:bg-slate-900 border-slate-300 dark:border-slate-600 hover:border-[#0078d4]"
+              }`}
+            >
+              {isItemCompleted && <CheckCircle2 className="w-3.5 h-3.5" />}
+            </button>
+
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2 mb-1 flex-wrap">
+                <span className="text-[11px] text-slate-400 dark:text-slate-500 uppercase tracking-wider font-heading">
+                  Lecture {itemIndex + 1}
+                </span>
+                {activeFormats.includes("video") && (
+                  <span className="inline-flex items-center text-[10px] font-bold text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/40 px-2 py-0.5 rounded-md border border-purple-200 dark:border-purple-800/60 uppercase tracking-wider font-heading">
+                    <Video className="w-3 h-3 mr-1" /> Video
+                  </span>
+                )}
+                {activeFormats.includes("document") && (
+                  <span className="inline-flex items-center text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800/60 uppercase tracking-wider font-heading">
+                    <FileText className="w-3 h-3 mr-1" /> Document
+                  </span>
+                )}
+                {(activeFormats.includes("embed") || activeFormats.includes("link")) && (
+                  <span className="inline-flex items-center text-[10px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-800/60 uppercase tracking-wider font-heading">
+                    <LinkIcon className="w-3 h-3 mr-1" /> Link
+                  </span>
+                )}
+                {activeFormats.includes("text") && (
+                  <span className="inline-flex items-center text-[10px] font-bold text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 uppercase tracking-wider font-heading">
+                    <FileText className="w-3 h-3 mr-1" /> Text
+                  </span>
+                )}
+                {item.duration && (
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {item.duration}
+                  </span>
+                )}
+              </div>
+              <span className="group-hover:text-[#0078d4] dark:group-hover:text-[#04a4ec] transition-colors font-heading text-base">
+                {item.title || `Lecture ${itemIndex + 1}`}
+              </span>
+            </div>
+          </div>
+          {isItemCompleted && (
+            <span className="text-[10px] font-bold text-[#0078d4] dark:text-[#04a4ec] bg-[#d6e9f8]/60 dark:bg-[#0078d4]/15 px-2 py-1 rounded-full uppercase tracking-wider font-heading border border-[#0078d4]/20 shrink-0 mt-1">
+              Completed
+            </span>
+          )}
+        </div>
+
+        {item.description && (
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-body pl-8">
+            {item.description}
+          </p>
+        )}
+
+        {item.learningOutcome && (
+          <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium pl-8">
+            Outcome: {item.learningOutcome}
+          </p>
+        )}
+
+        {videoSrc && (
+          <div className="pl-8 mt-3">
+            {isYouTubeUrl(videoSrc) ? (
+              <div className="aspect-video w-full rounded-xl overflow-hidden bg-black border border-slate-200 dark:border-slate-700 shadow-sm">
+                <iframe
+                  src={getYouTubeEmbedUrl(videoSrc)}
+                  className="w-full h-full"
+                  allowFullScreen
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  onLoad={() => handleCompleteItem(item.id)}
+                ></iframe>
+              </div>
+            ) : (
+              <video
+                src={videoSrc}
+                controls
+                className="w-full max-h-96 rounded-xl bg-black border border-slate-200 dark:border-slate-700 shadow-sm"
+                onPlay={() => handleCompleteItem(item.id)}
+              />
+            )}
+          </div>
+        )}
+
+        {embedSrc && (
+          <div className="pl-8 mt-3">
+            <div className="aspect-video w-full rounded-xl overflow-hidden bg-black border border-slate-200 dark:border-slate-700 shadow-sm">
+              <iframe
+                src={getYouTubeEmbedUrl(embedSrc)}
+                className="w-full h-full"
+                allowFullScreen
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                onLoad={() => handleCompleteItem(item.id)}
+              ></iframe>
+            </div>
+          </div>
+        )}
+
+        {docSrc && (
+          <div className="pl-8 mt-3">
+            <a
+              href={docSrc}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleCompleteItem(item.id);
+              }}
+              className="inline-flex items-center px-4 py-2.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-[#0078d4] dark:text-[#04a4ec] rounded-xl text-xs font-bold transition border border-slate-200 dark:border-slate-700 shadow-xs font-heading"
+            >
+              <FileText className="w-4 h-4 mr-2" /> View Document
+            </a>
+          </div>
+        )}
+
+        {linkSrc && (
+          <div className="pl-8 mt-3">
+            <a
+              href={linkSrc}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleCompleteItem(item.id);
+              }}
+              className="inline-flex items-center px-4 py-2.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-[#0078d4] dark:text-[#04a4ec] rounded-xl text-xs font-bold transition border border-slate-200 dark:border-slate-700 shadow-xs font-heading"
+            >
+              <LinkIcon className="w-4 h-4 mr-2" /> Open Resource
+            </a>
+          </div>
+        )}
+
+        {item.content && (
+          <div className="pl-8 mt-3">
+            <div
+              className="text-sm text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/50 p-5 rounded-xl border border-slate-200 dark:border-slate-700 font-body cursor-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <p className="whitespace-pre-wrap leading-relaxed">{item.content}</p>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  if (isStudent || isPreviewMode) {
+    let totalTrackables = rawDisplayModules.length;
+    let completedTrackables = (progress?.completedModuleIds || []).filter((id) =>
+      rawDisplayModules.some((m) => m.id === id),
+    ).length;
+
+    rawDisplayModules.forEach((mod) => {
+      const items = getAllModuleItems(mod);
+      if (items.length > 0) {
+        totalTrackables += items.length;
+        const completedItemsCount = (progress?.completedItemIds || []).filter((id) =>
+          items.some((i) => i.id === id),
+        ).length;
         completedTrackables += completedItemsCount;
       }
     });
 
-    const progressPercentage = totalTrackables > 0 ? (completedTrackables / totalTrackables) * 100 : 0;
+    const progressPercentage =
+      totalTrackables > 0 ? (completedTrackables / totalTrackables) * 100 : 0;
 
-    // Read-only student view
     return (
       <div className="space-y-8 animate-in fade-in">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
           <div className="flex-1 w-full">
             <h2 className="text-xl font-bold text-slate-900 dark:text-white font-heading">
-              Course Modules
+              Course Content
             </h2>
             <div className="max-w-md w-full mt-4 space-y-2">
               <div className="flex justify-between items-center text-xs font-bold font-heading">
-                <span className="text-slate-500 dark:text-slate-400 uppercase tracking-wider">Course Progress</span>
-                <span className="text-[#0078d4] dark:text-[#04a4ec]">{progressPercentage.toFixed(0)}%</span>
+                <span className="text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                  Course Progress
+                </span>
+                <span className="text-[#0078d4] dark:text-[#04a4ec]">
+                  {progressPercentage.toFixed(0)}%
+                </span>
               </div>
               <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
-                <div 
+                <div
                   className="bg-[#0078d4] h-full rounded-full transition-all duration-1000 ease-out"
                   style={{ width: `${Math.min(progressPercentage, 100)}%` }}
                 />
@@ -266,15 +611,17 @@ export const CourseModulesTab = ({
           )}
         </div>
 
-        {localModules.length === 0 ? (
+        {rawDisplayModules.length === 0 ? (
           <div className="text-center py-16 text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/50 rounded-3xl border border-slate-200 dark:border-slate-700 border-dashed font-body">
             <BookOpen className="w-10 h-10 mx-auto mb-3 text-slate-400" />
             <p>No modules have been published yet.</p>
           </div>
         ) : (
           <div className="space-y-6">
-            {localModules.map((mod, index) => {
+            {rawDisplayModules.map((mod, index) => {
               const isCompleted = progress?.completedModuleIds.includes(mod.id);
+              const hasSections = mod.sections && mod.sections.length > 0;
+
               return (
                 <div
                   key={mod.id}
@@ -288,14 +635,14 @@ export const CourseModulesTab = ({
                         </span>
                         {mod.title}
                       </div>
-                      {mod.description && (
-                        <p className="text-sm text-slate-600 dark:text-slate-400 mt-2 font-body leading-relaxed">
-                          {mod.description}
+                      {mod.learningGoals && (
+                        <p className="text-xs font-medium text-[#0078d4] dark:text-[#04a4ec] mt-1">
+                          Learning Goals: {mod.learningGoals}
                         </p>
                       )}
-                      {mod.content && !mod.description && (
+                      {(mod.description || mod.content) && (
                         <p className="text-sm text-slate-600 dark:text-slate-400 mt-2 font-body leading-relaxed">
-                          {mod.content}
+                          {mod.description || mod.content}
                         </p>
                       )}
                     </div>
@@ -314,131 +661,59 @@ export const CourseModulesTab = ({
                     )}
                   </div>
 
-                  {mod.items && mod.items.length > 0 && (
-                    <div className="p-5 sm:p-6">
-                      <h4 className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-4 font-heading">
-                        Module Items
-                      </h4>
-                      <div className="space-y-4">
-                        {mod.items.map((item, itemIndex) => {
-                          const isItemCompleted = progress?.completedItemIds?.includes(item.id);
-                          return (
+                  {hasSections ? (
+                    <div className="p-5 sm:p-6 space-y-6">
+                      {mod.sections!.map((sec, sIdx) => {
+                        const secItems = sec.items || sec.lectures || [];
+                        return (
                           <div
-                            key={item.id}
-                            className={`p-4 sm:p-5 rounded-2xl border space-y-3 shadow-sm transition-colors ${isItemCompleted ? 'bg-[#f0f7fd]/50 dark:bg-[#0078d4]/10 border-[#d6e9f8] dark:border-[#0078d4]/30' : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-[#0078d4]/50 dark:hover:border-[#04a4ec]/50'}`}
-                            onClick={() => handleCompleteItem(item.id)}
+                            key={sec.id || sIdx}
+                            className="space-y-4 rounded-2xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/50 dark:bg-slate-900/30 p-4 sm:p-5"
                           >
-                            <div className="flex items-start justify-between gap-4">
-                              <div className="flex items-start gap-3 font-bold text-sm text-slate-900 dark:text-white cursor-pointer group">
-                                <button 
-                                  type="button"
-                                  onClick={(e) => { e.stopPropagation(); handleCompleteItem(item.id); }}
-                                  className={`flex-shrink-0 w-5 h-5 rounded-full border flex items-center justify-center transition-colors mt-0.5 ${isItemCompleted ? 'bg-[#0078d4] border-[#0078d4] text-white' : 'bg-slate-50 dark:bg-slate-900 border-slate-300 dark:border-slate-600 hover:border-[#0078d4]'}`}
-                                >
-                                  {isItemCompleted && <CheckCircle2 className="w-3.5 h-3.5" />}
-                                </button>
-                                
-                                <div className="flex-1 min-w-0">
-                                  <div className="flex items-center gap-2 mb-1 flex-wrap">
-                                    <span className="text-[11px] text-slate-400 dark:text-slate-500 uppercase tracking-wider font-heading">
-                                      Item {itemIndex + 1}
-                                    </span>
-                                    {item.type === "video" && (
-                                      <span className="inline-flex items-center text-[10px] font-bold text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/40 px-2 py-0.5 rounded-md border border-purple-200 dark:border-purple-800/60 uppercase tracking-wider font-heading"><Video className="w-3 h-3 mr-1" /> Video</span>
-                                    )}
-                                    {item.type === "document" && (
-                                      <span className="inline-flex items-center text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800/60 uppercase tracking-wider font-heading"><FileText className="w-3 h-3 mr-1" /> Document</span>
-                                    )}
-                                    {item.type === "embed" && (
-                                      <span className="inline-flex items-center text-[10px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-800/60 uppercase tracking-wider font-heading"><LinkIcon className="w-3 h-3 mr-1" /> Link</span>
-                                    )}
-                                    {item.type === "text" && (
-                                      <span className="inline-flex items-center text-[10px] font-bold text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 uppercase tracking-wider font-heading"><FileText className="w-3 h-3 mr-1" /> Text</span>
-                                    )}
-                                  </div>
-                                  <span className="group-hover:text-[#0078d4] dark:group-hover:text-[#04a4ec] transition-colors font-heading text-base">{item.title}</span>
-                                </div>
-                              </div>
-                              {isItemCompleted && (
-                                <span className="text-[10px] font-bold text-[#0078d4] dark:text-[#04a4ec] bg-[#d6e9f8]/60 dark:bg-[#0078d4]/15 px-2 py-1 rounded-full uppercase tracking-wider font-heading border border-[#0078d4]/20 shrink-0 mt-1">Completed</span>
+                            <div>
+                              <h4 className="text-sm font-bold text-slate-900 dark:text-white font-heading flex items-center gap-2">
+                                <Layers className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                                <span>
+                                  Section {index + 1}.{sIdx + 1}
+                                  {sec.title ? `: ${sec.title}` : ""}
+                                </span>
+                              </h4>
+                              {sec.learningObjectives && (
+                                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                                  Objectives: {sec.learningObjectives}
+                                </p>
+                              )}
+                              {sec.description && (
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                                  {sec.description}
+                                </p>
                               )}
                             </div>
-                            
-                            {/* Lecture Description if present */}
-                            {item.description && (
-                              <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 font-body pl-8">
-                                {item.description}
-                              </p>
-                            )}
-
-                            {/* Video Content */}
-                            {(item.type === "video" || item.videoUrl || (item.formats?.includes("video") && item.url)) && (item.videoUrl || item.url) && (
-                              <div className="pl-8 mt-3">
-                                {isYouTubeUrl(item.videoUrl || item.url || "") ? (
-                                  <div className="aspect-video w-full rounded-xl overflow-hidden bg-black border border-slate-200 dark:border-slate-700 shadow-sm">
-                                    <iframe
-                                      src={getYouTubeEmbedUrl(item.videoUrl || item.url || "")}
-                                      className="w-full h-full"
-                                      allowFullScreen
-                                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                                      onLoad={() => handleCompleteItem(item.id)}
-                                    ></iframe>
-                                  </div>
-                                ) : (
-                                  <video
-                                    src={item.videoUrl || item.url}
-                                    controls
-                                    className="w-full max-h-96 rounded-xl bg-black border border-slate-200 dark:border-slate-700 shadow-sm"
-                                    onPlay={() => handleCompleteItem(item.id)}
-                                  />
+                            {secItems.length > 0 && (
+                              <div className="space-y-3">
+                                {secItems.map((item, itemIndex) =>
+                                  renderLectureCard(item, itemIndex),
                                 )}
                               </div>
                             )}
-
-                            {/* Embed Content */}
-                            {(item.type === "embed" || item.embedUrl || (item.formats?.includes("embed") && item.url)) && (item.embedUrl || item.url) && (
-                              <div className="pl-8 mt-3">
-                                <div className="aspect-video w-full rounded-xl overflow-hidden bg-black border border-slate-200 dark:border-slate-700 shadow-sm">
-                                  <iframe
-                                    src={getYouTubeEmbedUrl(item.embedUrl || item.url || "")}
-                                    className="w-full h-full"
-                                    allowFullScreen
-                                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                                    onLoad={() => handleCompleteItem(item.id)}
-                                  ></iframe>
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Document Content */}
-                            {(item.type === "document" || item.documentUrl || (item.formats?.includes("document") && item.url)) && (item.documentUrl || item.url) && (
-                              <div className="pl-8 mt-3">
-                                <a
-                                  href={item.documentUrl || item.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  onClick={(e) => { e.stopPropagation(); handleCompleteItem(item.id); }}
-                                  className="inline-flex items-center px-4 py-2.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-[#0078d4] dark:text-[#04a4ec] rounded-xl text-xs font-bold transition border border-slate-200 dark:border-slate-700 shadow-xs font-heading"
-                                >
-                                  <FileText className="w-4 h-4 mr-2" /> View Document
-                                </a>
-                              </div>
-                            )}
-
-                            {/* Text Content */}
-                            {(item.type === "text" || item.content) && item.content && (
-                              <div className="pl-8 mt-3">
-                                <div className="text-sm text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/50 p-5 rounded-xl border border-slate-200 dark:border-slate-700 font-body cursor-auto" onClick={(e) => e.stopPropagation()}>
-                                  <p className="whitespace-pre-wrap leading-relaxed">
-                                    {item.content}
-                                  </p>
-                                </div>
-                              </div>
-                            )}
                           </div>
-                        )})}
-                      </div>
+                        );
+                      })}
                     </div>
+                  ) : (
+                    mod.items &&
+                    mod.items.length > 0 && (
+                      <div className="p-5 sm:p-6">
+                        <h4 className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-4 font-heading">
+                          Module Items
+                        </h4>
+                        <div className="space-y-4">
+                          {mod.items.map((item, itemIndex) =>
+                            renderLectureCard(item, itemIndex),
+                          )}
+                        </div>
+                      </div>
+                    )
                   )}
                 </div>
               );
@@ -449,38 +724,46 @@ export const CourseModulesTab = ({
     );
   }
 
-  // Instructor / Org View (Editable - Udemy Style Curriculum Builder)
+  // Instructor / Org View (Module -> Section -> Lectures)
   return (
     <div className="space-y-6 animate-in fade-in">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white dark:bg-slate-800 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-slate-200 dark:border-slate-700">
         <div>
-          <h2 className="text-xl font-bold text-slate-900 dark:text-white font-heading">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white font-heading flex items-center">
+            <BookOpen className="w-4 h-4 mr-2 text-[#0078d4] dark:text-[#04a4ec]" />
             Curriculum Builder
-          </h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 font-body">
-            Build and arrange your course modules, video lectures, and learning items.
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Organize your syllabus sequentially into Modules, Sections, and multi-format Lectures.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => setPreviewMode(true)}
-            className="px-4 py-2.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold transition-colors flex items-center shrink-0 border border-slate-200 dark:border-slate-700 cursor-pointer font-heading shadow-xs"
+            className="px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold transition-colors flex items-center border border-slate-200 dark:border-slate-700 cursor-pointer font-heading shadow-xs"
           >
-            <Eye className="w-4 h-4 mr-2" /> Preview as Student
+            <Eye className="w-3.5 h-3.5 mr-1.5" /> Preview as Student
+          </button>
+          <button
+            type="button"
+            onClick={addModule}
+            className="px-4 py-2 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs font-bold transition shadow-2xs flex items-center cursor-pointer font-heading"
+          >
+            <Plus className="w-4 h-4 mr-1.5" /> Add Module
           </button>
           {isDirty && !onModulesChange && (
             <button
               type="button"
               onClick={handleSaveChanges}
               disabled={isSaving}
-              className="px-5 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs font-bold transition-colors shadow-sm hover:shadow-md flex items-center shrink-0 font-heading cursor-pointer disabled:opacity-50"
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-colors shadow-sm flex items-center font-heading cursor-pointer disabled:opacity-50"
             >
               {isSaving ? (
                 <>Saving...</>
               ) : (
                 <>
-                  <Save className="w-4 h-4 mr-2" /> Save Changes
+                  <Save className="w-3.5 h-3.5 mr-1.5" /> Save Changes
                 </>
               )}
             </button>
@@ -488,279 +771,540 @@ export const CourseModulesTab = ({
         </div>
       </div>
 
-      <div className="space-y-8">
-        {localModules.map((mod, index) => (
-          <div
-            key={mod.id}
-            className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl overflow-hidden shadow-xs"
-          >
-            {/* Module Header */}
-            <div className="bg-white dark:bg-slate-800 p-5 sm:p-6 border-b border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-start gap-4">
-              <div className="font-bold text-slate-900 dark:text-white shrink-0 flex items-center font-heading">
-                <span className="text-sm">Module {index + 1}:</span>
-              </div>
-              <div className="flex-1 space-y-4">
-                <div className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 focus-within:ring-2 focus-within:ring-[#0078d4]/30 focus-within:border-[#0078d4] transition shadow-2xs">
-                  <input
-                    type="text"
-                    required
-                    value={mod.title}
-                    onChange={(e) => updateModule(index, "title", e.target.value)}
-                    className="w-full bg-transparent border-none p-0 text-sm font-bold focus:ring-0 text-slate-900 dark:text-white placeholder:font-normal placeholder:text-slate-400 font-heading"
-                    placeholder="Enter a title for this module (e.g. Introduction to the Course)"
-                  />
-                </div>
-                <div>
-                  <textarea
-                    value={mod.description || mod.content || ""}
-                    onChange={(e) =>
-                      updateModule(index, "description", e.target.value)
-                    }
-                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30 focus:border-[#0078d4] text-slate-900 dark:text-white font-body leading-relaxed shadow-2xs resize-none"
-                    placeholder="Brief summary of what students will learn in this module..."
-                    rows={2}
-                  />
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => removeModule(index)}
-                className="text-slate-400 hover:text-red-500 p-2 rounded-xl hover:bg-red-50 dark:hover:bg-red-950/40 transition shrink-0 cursor-pointer self-start border border-transparent hover:border-red-200 dark:hover:border-red-900"
-                title="Delete Module"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
-            </div>
+      <div className="space-y-6">
+        {localModules.length === 0 && (
+          <div className="p-12 text-center border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-2xl space-y-3 bg-white dark:bg-slate-800">
+            <BookOpen className="w-8 h-8 text-slate-400 mx-auto" />
+            <p className="text-sm font-semibold text-slate-600 dark:text-slate-400">
+              No modules created yet. Click &quot;Add Module&quot; to start structuring your curriculum.
+            </p>
+            <button
+              type="button"
+              onClick={addModule}
+              className="px-4 py-2 bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold rounded-xl shadow-2xs font-heading cursor-pointer inline-flex items-center"
+            >
+              <Plus className="w-4 h-4 mr-1.5" /> Add First Module
+            </button>
+          </div>
+        )}
 
-            {/* Module Body (Items List) */}
-            <div className="p-5 sm:p-6 bg-slate-50/50 dark:bg-slate-900/50">
-              <div className="space-y-4">
-                {mod.items &&
-                  mod.items.map((item, itemIndex) => (
-                    <div
-                      key={item.id}
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData("text/plain", JSON.stringify({ moduleIndex: index, itemIndex }));
-                        e.dataTransfer.effectAllowed = "move";
-                      }}
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = "move";
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        try {
-                          const data = JSON.parse(e.dataTransfer.getData("text/plain"));
-                          if (data.moduleIndex === index && data.itemIndex !== itemIndex) {
-                             const newModules = [...localModules];
-                             const items = [...(newModules[index].items || [])];
-                             const [draggedItem] = items.splice(data.itemIndex, 1);
-                             items.splice(itemIndex, 0, draggedItem);
-                             newModules[index] = { ...newModules[index], items };
-                             updateDraftModules(newModules);
+        {localModules.map((mod, mIdx) => {
+          const sections = mod.sections || [];
+          const isCollapsed = Boolean(collapsedModuleIds[mod.id]);
+          const totalLecturesCount = sections.reduce(
+            (acc, sec) => acc + (sec.items?.length || 0),
+            0,
+          );
+
+          return (
+            <div
+              key={mod.id || mIdx}
+              className="bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xs overflow-hidden"
+            >
+              {/* Module Header Bar */}
+              <div className="p-4 sm:p-5 bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3">
+                <div className="flex items-center space-x-3 min-w-0">
+                  <span className="px-3 py-1 rounded-lg bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] border border-[#0078d4]/20 text-[11px] font-extrabold uppercase tracking-wider font-heading shrink-0">
+                    Module {mIdx + 1}
+                  </span>
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-white font-heading truncate">
+                      {mod.title?.trim() || `Untitled Module ${mIdx + 1}`}
+                    </h4>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {sections.length} {sections.length === 1 ? "Section" : "Sections"} · {totalLecturesCount}{" "}
+                      {totalLecturesCount === 1 ? "Lecture" : "Lectures"}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center space-x-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollapsedModuleIds((prev) => ({
+                        ...prev,
+                        [mod.id]: !prev[mod.id],
+                      }))
+                    }
+                    className="p-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-800 dark:hover:text-white transition cursor-pointer"
+                    title={isCollapsed ? "Expand Module" : "Collapse Module"}
+                  >
+                    {isCollapsed ? (
+                      <ChevronDown className="w-4 h-4" />
+                    ) : (
+                      <ChevronUp className="w-4 h-4" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removeModule(mIdx)}
+                    className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-red-500 hover:border-red-200 transition cursor-pointer"
+                    title="Delete Module"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {!isCollapsed && (
+                <div className="p-4 sm:p-6 space-y-6">
+                  {/* Module Metadata Fields */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 font-heading">
+                        Module Title <span className="text-red-500">*</span>
+                      </label>
+                      <div className="relative group">
+                        <input
+                          type="text"
+                          value={mod.title}
+                          onChange={(e) =>
+                            updateModulePatch(mIdx, { title: e.target.value })
                           }
-                        } catch (err) {
-                          console.error("Failed to parse drop data:", err);
-                        }
-                      }}
-                      className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl overflow-hidden shadow-sm hover:shadow transition-shadow group/item"
-                    >
-                      {/* Item Header */}
-                      <div className="p-3 sm:px-5 flex justify-between items-center bg-white dark:bg-slate-800 border-b border-slate-100 dark:border-slate-700/60">
-                        <div className="flex items-center gap-3 flex-1">
-                          <div className="cursor-grab active:cursor-grabbing text-slate-300 hover:text-slate-500 dark:text-slate-600 dark:hover:text-slate-400 p-1 shrink-0 -ml-2 transition-colors">
-                             <GripVertical className="w-5 h-5" />
-                          </div>
-                          
-                          {/* Item Type Badge */}
-                          <div className="flex items-center shrink-0">
-                            {item.type === "video" && (
-                              <span className="inline-flex items-center text-[10px] font-bold text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/40 px-2 py-1 rounded border border-purple-200 dark:border-purple-800/60 uppercase tracking-wider font-heading"><Video className="w-3 h-3 mr-1" /> Video</span>
-                            )}
-                            {item.type === "document" && (
-                              <span className="inline-flex items-center text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-1 rounded border border-emerald-200 dark:border-emerald-800/60 uppercase tracking-wider font-heading"><FileText className="w-3 h-3 mr-1" /> Document</span>
-                            )}
-                            {item.type === "embed" && (
-                              <span className="inline-flex items-center text-[10px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 px-2 py-1 rounded border border-amber-200 dark:border-amber-800/60 uppercase tracking-wider font-heading"><LinkIcon className="w-3 h-3 mr-1" /> Link</span>
-                            )}
-                            {item.type === "text" && (
-                              <span className="inline-flex items-center text-[10px] font-bold text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 uppercase tracking-wider font-heading"><FileText className="w-3 h-3 mr-1" /> Text</span>
-                            )}
-                          </div>
-                          
-                          <input
-                            type="text"
-                            required
-                            value={item.title}
-                            onChange={(e) =>
-                              updateModuleItem(
-                                index,
-                                itemIndex,
-                                "title",
-                                e.target.value,
-                              )
+                          placeholder={`e.g. Module ${mIdx + 1}: Foundations & Architecture`}
+                          className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl pl-4 pr-11 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0078d4] transition shadow-2xs text-slate-900 dark:text-white"
+                        />
+                        <div className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400">
+                          <SpeechToTextButton
+                            onTranscript={(text) =>
+                              updateModulePatch(mIdx, {
+                                title: mod.title ? `${mod.title} ${text}` : text,
+                              })
                             }
-                            placeholder={`Enter ${item.type} title`}
-                            className="flex-1 bg-transparent border-none p-0 text-sm font-semibold focus:ring-0 text-slate-900 dark:text-white placeholder:font-normal placeholder:text-slate-400 font-heading"
                           />
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => removeModuleItem(index, itemIndex)}
-                          className="text-slate-400 hover:text-red-500 ml-3 transition-colors p-1.5 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 shrink-0 cursor-pointer"
-                          title="Delete Item"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
                       </div>
+                    </div>
 
-                      {/* Item Content Area */}
-                      <div className="p-4 sm:p-5 bg-slate-50 dark:bg-slate-900/40 space-y-4">
-                        {/* Text Editor for Content */}
-                        {item.type === "text" && (
-                          <div className="space-y-1.5">
-                            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 font-heading block">Text Content</label>
-                            <textarea
-                              required
-                              value={item.content || ""}
-                              onChange={(e) =>
-                                updateModuleItem(
-                                  index,
-                                  itemIndex,
-                                  "content",
-                                  e.target.value,
-                                )
-                              }
-                              className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-4 text-sm focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30 focus:border-[#0078d4] leading-relaxed text-slate-900 dark:text-white font-body shadow-2xs"
-                              placeholder="Write your article or text content here..."
-                              rows={5}
-                            />
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 font-heading">
+                        Module Learning Goals
+                      </label>
+                      <div className="relative group">
+                        <input
+                          type="text"
+                          value={mod.learningGoals || ""}
+                          onChange={(e) =>
+                            updateModulePatch(mIdx, { learningGoals: e.target.value })
+                          }
+                          placeholder="Key competencies achieved upon finishing this module..."
+                          className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl pl-4 pr-11 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0078d4] transition shadow-2xs text-slate-900 dark:text-white"
+                        />
+                        <div className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400">
+                          <SpeechToTextButton
+                            onTranscript={(text) =>
+                              updateModulePatch(mIdx, {
+                                learningGoals: mod.learningGoals
+                                  ? `${mod.learningGoals} ${text}`
+                                  : text,
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 font-heading">
+                      Module Overview
+                    </label>
+                    <div className="relative group">
+                      <textarea
+                        value={mod.description || mod.content || ""}
+                        onChange={(e) =>
+                          updateModulePatch(mIdx, { description: e.target.value })
+                        }
+                        placeholder="Brief academic overview of this module..."
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 pt-2.5 pb-10 text-sm focus:outline-none focus:ring-2 focus:ring-[#0078d4] transition shadow-2xs h-20 resize-none text-slate-900 dark:text-white"
+                      />
+                      <div className="absolute right-3 bottom-2.5 text-slate-400">
+                        <SpeechToTextButton
+                          onTranscript={(text) =>
+                            updateModulePatch(mIdx, {
+                              description: mod.description
+                                ? `${mod.description} ${text}`
+                                : text,
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Sections inside Module */}
+                  <div className="space-y-4 pt-2 border-t border-slate-200 dark:border-slate-700">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 font-heading flex items-center">
+                        <Layers className="w-3.5 h-3.5 mr-1.5 text-[#0078d4] dark:text-[#04a4ec]" />
+                        Sections in Module {mIdx + 1}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => addSection(mIdx)}
+                        className="px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[#0078d4] dark:text-[#04a4ec] rounded-lg text-[11px] font-bold transition flex items-center cursor-pointer font-heading"
+                      >
+                        <Plus className="w-3.5 h-3.5 mr-1" /> Add Section
+                      </button>
+                    </div>
+
+                    {sections.map((sec, sIdx) => {
+                      const lectures = sec.items || [];
+                      return (
+                        <div
+                          key={sec.id || sIdx}
+                          className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-4 sm:p-5 space-y-4 shadow-2xs"
+                        >
+                          <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-700/70">
+                            <div className="flex items-center space-x-2.5">
+                              <span className="px-2.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 text-[10px] font-bold uppercase tracking-wider font-heading border border-slate-200 dark:border-slate-700">
+                                Section {mIdx + 1}.{sIdx + 1}
+                              </span>
+                              <span className="text-xs font-bold text-slate-800 dark:text-slate-200 font-heading">
+                                {sec.title?.trim() || `Section ${mIdx + 1}.${sIdx + 1}`}
+                              </span>
+                            </div>
+
+                            {sections.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => removeSection(mIdx, sIdx)}
+                                className="p-1.5 text-slate-400 hover:text-red-500 rounded-lg transition cursor-pointer"
+                                title="Remove Section"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
-                        )}
-                        
-                        {/* URL / Embed Input */}
-                        {(item.type === "embed" || item.type === "video") && (
-                          <div className="space-y-1.5">
-                            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 font-heading block">
-                              {item.type === "video" ? "Video URL (YouTube, Vimeo, etc.)" : "External Link URL"}
-                            </label>
-                            <div className="flex items-center gap-3">
-                              <div className="p-2.5 bg-white dark:bg-slate-800 rounded-xl shrink-0 border border-slate-200 dark:border-slate-700 shadow-2xs">
-                                <LinkIcon className="w-4 h-4 text-slate-400" />
-                              </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                            <div>
+                              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1 font-heading">
+                                Section Title
+                              </label>
                               <input
-                                type="url"
-                                required={item.type === "embed"}
-                                value={item.url || ""}
+                                type="text"
+                                value={sec.title}
                                 onChange={(e) =>
-                                  updateModuleItem(
-                                    index,
-                                    itemIndex,
-                                    "url",
-                                    e.target.value,
-                                  )
+                                  updateSection(mIdx, sIdx, {
+                                    title: e.target.value,
+                                  })
                                 }
-                                className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30 focus:border-[#0078d4] text-slate-900 dark:text-white shadow-2xs font-body"
-                                placeholder={item.type === "video" ? "Paste video link here..." : "Paste external resource link..."}
+                                placeholder={`e.g. Section ${sIdx + 1}: Core Concepts`}
+                                className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#0078d4] transition text-slate-900 dark:text-white"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1 font-heading">
+                                Section Learning Objectives
+                              </label>
+                              <input
+                                type="text"
+                                value={sec.learningObjectives || ""}
+                                onChange={(e) =>
+                                  updateSection(mIdx, sIdx, {
+                                    learningObjectives: e.target.value,
+                                  })
+                                }
+                                placeholder="What students master in this section..."
+                                className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#0078d4] transition text-slate-900 dark:text-white"
                               />
                             </div>
                           </div>
-                        )}
 
-                        {/* File Uploader for Video / Document */}
-                        {(item.type === "video" || item.type === "document") && (
-                          <div className="space-y-1.5">
-                            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 font-heading block">
-                              {item.type === "video" ? "Or Upload Video File Directly" : "Upload Document File (PDF, DOCX, etc.)"}
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1 font-heading">
+                              Section Description (Optional)
                             </label>
-                            <div className="border-2 border-dashed border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 rounded-2xl p-6 text-center hover:bg-slate-50 dark:hover:bg-slate-700/50 transition duration-200">
-                              <div className="max-w-xs mx-auto">
-                                <FileUpload
-                                  label={`Upload ${item.type === "video" ? "Video" : "Document"}`}
-                                  accept={
-                                    item.type === "video"
-                                      ? "video/*"
-                                      : ".pdf,.doc,.docx,.txt"
-                                  }
-                                  onUpload={(url) => {
-                                    updateModuleItem(index, itemIndex, "url", url);
-                                    if (item.type === "document") {
-                                      addMaterial({
-                                        courseId: course.id,
-                                        title: item.title || "Module Document",
-                                        url: url,
-                                        type: "doc",
-                                      });
-                                    }
-                                  }}
-                                />
-                              </div>
-                              {item.url && (
-                                <div className="mt-4 inline-flex items-center px-4 py-2 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 rounded-xl text-xs font-bold border border-emerald-200 dark:border-emerald-800/60 font-heading">
-                                  <CheckCircle2 className="w-4 h-4 mr-1.5" /> Resource Added Successfully
-                                </div>
-                              )}
-                              {!item.url && (
-                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-3 font-medium font-body">
-                                  No file selected. Please upload a valid {item.type}.
-                                </p>
-                              )}
-                            </div>
+                            <input
+                              type="text"
+                              value={sec.description || ""}
+                              onChange={(e) =>
+                                updateSection(mIdx, sIdx, {
+                                  description: e.target.value,
+                                })
+                              }
+                              placeholder="Summary of topics covered in this section..."
+                              className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#0078d4] transition text-slate-900 dark:text-white"
+                            />
                           </div>
-                        )}
-                      </div>
-                    </div>
-                  ))}
 
-                {/* Add Item Actions (Coursera / Udemy Style) */}
-                <div className="pt-4 mt-4 border-t border-slate-200 dark:border-slate-700/60">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider font-heading flex items-center">
-                      <Plus className="w-3.5 h-3.5 mr-1" /> Add Curriculum Item
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => addModuleItem(index, "video")}
-                        className="px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-purple-300 dark:hover:border-purple-800 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold transition flex items-center shadow-2xs cursor-pointer font-heading hover:text-purple-600 dark:hover:text-purple-400"
-                      >
-                        <Video className="w-3.5 h-3.5 mr-1.5 text-purple-500" /> Video
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => addModuleItem(index, "document")}
-                        className="px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-emerald-800 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold transition flex items-center shadow-2xs cursor-pointer font-heading hover:text-emerald-600 dark:hover:text-emerald-400"
-                      >
-                        <FileText className="w-3.5 h-3.5 mr-1.5 text-emerald-500" /> Document
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => addModuleItem(index, "embed")}
-                        className="px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-amber-300 dark:hover:border-amber-800 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold transition flex items-center shadow-2xs cursor-pointer font-heading hover:text-amber-600 dark:hover:text-amber-400"
-                      >
-                        <LinkIcon className="w-3.5 h-3.5 mr-1.5 text-amber-500" /> Link
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => addModuleItem(index, "text")}
-                        className="px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-slate-400 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold transition flex items-center shadow-2xs cursor-pointer font-heading hover:text-slate-900 dark:hover:text-white"
-                      >
-                        <FileText className="w-3.5 h-3.5 mr-1.5 text-slate-400" /> Article
-                      </button>
-                    </div>
+                          {/* Lectures inside Section */}
+                          <div className="space-y-3 pt-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 font-heading">
+                                Lectures ({lectures.length})
+                              </span>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => addLecture(mIdx, sIdx, "text")}
+                                  className="px-2.5 py-1 bg-slate-100 dark:bg-slate-900 hover:bg-[#0078d4]/10 hover:text-[#0078d4] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-lg text-[11px] font-bold transition flex items-center cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3 mr-1" /> Text Lecture
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => addLecture(mIdx, sIdx, "video")}
+                                  className="px-2.5 py-1 bg-slate-100 dark:bg-slate-900 hover:bg-[#0078d4]/10 hover:text-[#0078d4] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-lg text-[11px] font-bold transition flex items-center cursor-pointer"
+                                >
+                                  <Video className="w-3 h-3 mr-1" /> Video Lecture
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => addLecture(mIdx, sIdx, "document")}
+                                  className="px-2.5 py-1 bg-slate-100 dark:bg-slate-900 hover:bg-[#0078d4]/10 hover:text-[#0078d4] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-lg text-[11px] font-bold transition flex items-center cursor-pointer"
+                                >
+                                  <FileText className="w-3 h-3 mr-1" /> Document
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => addLecture(mIdx, sIdx, "link")}
+                                  className="px-2.5 py-1 bg-slate-100 dark:bg-slate-900 hover:bg-[#0078d4]/10 hover:text-[#0078d4] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-lg text-[11px] font-bold transition flex items-center cursor-pointer"
+                                >
+                                  <LinkIcon className="w-3 h-3 mr-1" /> Link
+                                </button>
+                              </div>
+                            </div>
+
+                            {lectures.map((lec, lIdx) => {
+                              const activeFormats =
+                                lec.formats && lec.formats.length > 0
+                                  ? lec.formats
+                                  : [lec.type];
+                              return (
+                                <div
+                                  key={lec.id || lIdx}
+                                  className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80 space-y-3"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[11px] font-bold text-[#0078d4] dark:text-[#04a4ec] font-heading">
+                                      Lecture {mIdx + 1}.{sIdx + 1}.{lIdx + 1}
+                                    </span>
+                                    {lectures.length > 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => removeLecture(mIdx, sIdx, lIdx)}
+                                        className="p-1 text-slate-400 hover:text-red-500 rounded-md transition cursor-pointer"
+                                        title="Remove Lecture"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                    <div className="sm:col-span-2">
+                                      <input
+                                        type="text"
+                                        value={lec.title}
+                                        onChange={(e) =>
+                                          updateLecture(mIdx, sIdx, lIdx, {
+                                            title: e.target.value,
+                                          })
+                                        }
+                                        placeholder="Lecture Title (e.g. Introduction to System Modeling)"
+                                        className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#0078d4] transition text-slate-900 dark:text-white"
+                                      />
+                                    </div>
+                                    <div>
+                                      <input
+                                        type="text"
+                                        value={lec.duration || ""}
+                                        onChange={(e) =>
+                                          updateLecture(mIdx, sIdx, lIdx, {
+                                            duration: e.target.value,
+                                          })
+                                        }
+                                        placeholder="Duration (e.g. 20 mins)"
+                                        className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#0078d4] transition text-slate-900 dark:text-white"
+                                      />
+                                    </div>
+                                  </div>
+
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <input
+                                      type="text"
+                                      value={lec.description || ""}
+                                      onChange={(e) =>
+                                        updateLecture(mIdx, sIdx, lIdx, {
+                                          description: e.target.value,
+                                        })
+                                      }
+                                      placeholder="Lecture Description (Optional)"
+                                      className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#0078d4] transition text-slate-900 dark:text-white"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={lec.learningOutcome || ""}
+                                      onChange={(e) =>
+                                        updateLecture(mIdx, sIdx, lIdx, {
+                                          learningOutcome: e.target.value,
+                                        })
+                                      }
+                                      placeholder="Lecture Learning Outcome (Optional)"
+                                      className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#0078d4] transition text-slate-900 dark:text-white"
+                                    />
+                                  </div>
+
+                                  {/* Lecture Format Selector */}
+                                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1 font-heading">
+                                      Formats:
+                                    </span>
+                                    {(
+                                      ["text", "video", "document", "link", "embed"] as const
+                                    ).map((fmt) => {
+                                      const isSelected = activeFormats.includes(fmt);
+                                      return (
+                                        <button
+                                          key={fmt}
+                                          type="button"
+                                          onClick={() =>
+                                            toggleLectureFormat(mIdx, sIdx, lIdx, fmt)
+                                          }
+                                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold capitalize transition cursor-pointer border ${
+                                            isSelected
+                                              ? "bg-[#0078d4] text-white border-[#0078d4]"
+                                              : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#0078d4]/50"
+                                          }`}
+                                        >
+                                          {fmt}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+
+                                  {/* Active Format Editors */}
+                                  {activeFormats.includes("text") && (
+                                    <div className="relative group">
+                                      <textarea
+                                        value={lec.content || ""}
+                                        onChange={(e) =>
+                                          updateLecture(mIdx, sIdx, lIdx, {
+                                            content: e.target.value,
+                                          })
+                                        }
+                                        placeholder="Write lecture notes, reading material, or assignment prompt..."
+                                        className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 pt-2.5 pb-9 text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#0078d4] h-24 resize-none text-slate-900 dark:text-white"
+                                      />
+                                      <div className="absolute right-2.5 bottom-2 text-slate-400">
+                                        <SpeechToTextButton
+                                          onTranscript={(text) =>
+                                            updateLecture(mIdx, sIdx, lIdx, {
+                                              content: lec.content
+                                                ? `${lec.content} ${text}`
+                                                : text,
+                                            })
+                                          }
+                                        />
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {activeFormats.includes("video") && (
+                                    <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 p-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                                      <input
+                                        type="url"
+                                        value={lec.videoUrl || ""}
+                                        onChange={(e) =>
+                                          updateLecture(mIdx, sIdx, lIdx, {
+                                            videoUrl: e.target.value,
+                                          })
+                                        }
+                                        placeholder="Paste Video / YouTube URL or upload MP4..."
+                                        className="flex-1 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#0078d4] text-slate-900 dark:text-white"
+                                      />
+                                      <FileUpload
+                                        accept="video/*"
+                                        label={lec.videoUrl ? "Replace Video" : "Upload Video"}
+                                        onUpload={(url) =>
+                                          updateLecture(mIdx, sIdx, lIdx, {
+                                            videoUrl: url,
+                                          })
+                                        }
+                                      />
+                                    </div>
+                                  )}
+
+                                  {activeFormats.includes("document") && (
+                                    <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 p-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                                      <input
+                                        type="url"
+                                        value={lec.documentUrl || ""}
+                                        onChange={(e) =>
+                                          updateLecture(mIdx, sIdx, lIdx, {
+                                            documentUrl: e.target.value,
+                                          })
+                                        }
+                                        placeholder="Document / PDF URL or upload handout..."
+                                        className="flex-1 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#0078d4] text-slate-900 dark:text-white"
+                                      />
+                                      <FileUpload
+                                        accept=".pdf,.doc,.docx,.ppt,.pptx,.txt"
+                                        label={lec.documentUrl ? "Replace PDF/Doc" : "Upload Document"}
+                                        onUpload={(url) => {
+                                          updateLecture(mIdx, sIdx, lIdx, {
+                                            documentUrl: url,
+                                          });
+                                          addMaterial({
+                                            courseId: course.id,
+                                            title: lec.title || "Module Document",
+                                            url,
+                                            type: "doc",
+                                          });
+                                        }}
+                                      />
+                                    </div>
+                                  )}
+
+                                  {activeFormats.includes("link") && (
+                                    <input
+                                      type="url"
+                                      value={lec.url || ""}
+                                      onChange={(e) =>
+                                        updateLecture(mIdx, sIdx, lIdx, {
+                                          url: e.target.value,
+                                        })
+                                      }
+                                      placeholder="External resource URL (https://...)"
+                                      className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#0078d4] text-slate-900 dark:text-white"
+                                    />
+                                  )}
+
+                                  {activeFormats.includes("embed") && (
+                                    <input
+                                      type="url"
+                                      value={lec.embedUrl || ""}
+                                      onChange={(e) =>
+                                        updateLecture(mIdx, sIdx, lIdx, {
+                                          embedUrl: e.target.value,
+                                        })
+                                      }
+                                      placeholder="Interactive Embed / Slide Deck URL (https://...)"
+                                      className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#0078d4] text-slate-900 dark:text-white"
+                                    />
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
-              </div>
+              )}
             </div>
-          </div>
-        ))}
+          );
+        })}
 
-        {/* Global Add Module Button */}
         <button
           type="button"
           onClick={addModule}
-          className="w-full py-5 border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-[#0078d4] dark:hover:border-[#04a4ec] text-slate-500 hover:text-[#0078d4] dark:text-slate-400 dark:hover:text-[#04a4ec] hover:bg-[#f0f7fd] dark:hover:bg-[#0078d4]/10 rounded-2xl text-sm font-bold transition flex items-center justify-center cursor-pointer font-heading"
+          className="w-full py-4 border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-[#0078d4] dark:hover:border-[#04a4ec] text-slate-500 hover:text-[#0078d4] dark:text-slate-400 dark:hover:text-[#04a4ec] hover:bg-[#f0f7fd] dark:hover:bg-[#0078d4]/10 rounded-2xl text-sm font-bold transition flex items-center justify-center cursor-pointer font-heading"
         >
           <Plus className="w-5 h-5 mr-2" /> Add New Module
         </button>

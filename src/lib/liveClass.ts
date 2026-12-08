@@ -108,6 +108,190 @@ export const isEventLiveActive = (event?: Partial<ScheduleEvent> | null): boolea
   return true;
 };
 
+export interface ScheduleSlotWindowEvaluation {
+  canStart: boolean;
+  status: 'upcoming' | 'open' | 'ended' | 'invalid';
+  windowStartMs: number;
+  windowEndMs: number;
+  earlyOpenMins: number;
+  graceEndMins: number;
+  message: string;
+}
+
+const parseScheduleSlotStartMs = (dateStr?: string, timeStr?: string): number | null => {
+  if (!dateStr || !timeStr) return null;
+  const trimmedDate = dateStr.trim();
+  const trimmedTime = timeStr.trim();
+
+  // Match YYYY-MM-DD
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmedDate);
+  if (!dateMatch) {
+    const parsedFallback = Date.parse(`${trimmedDate} ${trimmedTime}`);
+    return Number.isNaN(parsedFallback) ? null : parsedFallback;
+  }
+
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]) - 1;
+  const day = Number(dateMatch[3]);
+
+  // Support "HH:mm" and "h:mm AM/PM"
+  let hours: number;
+  let minutes: number;
+  const amPmMatch = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(trimmedTime);
+  const twentyFourMatch = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(trimmedTime);
+
+  if (amPmMatch) {
+    hours = Number(amPmMatch[1]) % 12;
+    if (amPmMatch[3].toUpperCase() === 'PM') hours += 12;
+    minutes = Number(amPmMatch[2]);
+  } else if (twentyFourMatch) {
+    hours = Number(twentyFourMatch[1]);
+    minutes = Number(twentyFourMatch[2]);
+  } else {
+    const parsedFallback = Date.parse(`${trimmedDate} ${trimmedTime}`);
+    return Number.isNaN(parsedFallback) ? null : parsedFallback;
+  }
+
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
+  const dt = new Date(year, month, day, hours, minutes, 0, 0);
+  const ms = dt.getTime();
+  return Number.isNaN(ms) ? null : ms;
+};
+
+/**
+ * Validates whether a preset timetable class can be started at `nowMs`.
+ * Enforces that only preset timetable entries (never impromptu/ad-hoc calls)
+ * can be started within their scheduled window (up to 10 mins early until scheduled end + 15 mins grace).
+ */
+export const evaluateScheduleSlotWindow = (
+  event?: Partial<ScheduleEvent> | null,
+  nowMs: number = Date.now(),
+): ScheduleSlotWindowEvaluation => {
+  const earlyOpenMins = 10;
+  const graceEndMins = 15;
+
+  if (!event || !event.id || event.id.startsWith('live_') || !event.date || !event.time) {
+    return {
+      canStart: false,
+      status: 'invalid',
+      windowStartMs: 0,
+      windowEndMs: 0,
+      earlyOpenMins,
+      graceEndMins,
+      message: 'Only a preset timetable class can be started during its scheduled date and time.',
+    };
+  }
+
+  if (event.endedAt && !event.isActive) {
+    return {
+      canStart: false,
+      status: 'ended',
+      windowStartMs: 0,
+      windowEndMs: 0,
+      earlyOpenMins,
+      graceEndMins,
+      message: 'This scheduled session has already been completed.',
+    };
+  }
+
+  const slotStartMs = parseScheduleSlotStartMs(event.date, event.time);
+  if (!slotStartMs) {
+    return {
+      canStart: false,
+      status: 'invalid',
+      windowStartMs: 0,
+      windowEndMs: 0,
+      earlyOpenMins,
+      graceEndMins,
+      message: 'Scheduled date or start time is invalid.',
+    };
+  }
+
+  const durationMins = Math.max(5, Number(event.durationMins || 60));
+  const windowStartMs = slotStartMs - earlyOpenMins * 60 * 1000;
+  const windowEndMs = slotStartMs + (durationMins + graceEndMins) * 60 * 1000;
+
+  if (isEventLiveActive(event)) {
+    return {
+      canStart: true,
+      status: 'open',
+      windowStartMs,
+      windowEndMs,
+      earlyOpenMins,
+      graceEndMins,
+      message: 'Live class is currently in progress.',
+    };
+  }
+
+  if (nowMs < windowStartMs) {
+    const minsUntilOpen = Math.ceil((windowStartMs - nowMs) / 60000);
+    const openTimeStr = new Date(windowStartMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return {
+      canStart: false,
+      status: 'upcoming',
+      windowStartMs,
+      windowEndMs,
+      earlyOpenMins,
+      graceEndMins,
+      message:
+        minsUntilOpen >= 60
+          ? `Scheduled for ${event.date} at ${event.time} (opens ${earlyOpenMins} mins before at ${openTimeStr}).`
+          : `Opens in ${minsUntilOpen} min${minsUntilOpen === 1 ? '' : 's'} at ${openTimeStr} for ${event.date} ${event.time}.`,
+    };
+  }
+
+  if (nowMs > windowEndMs) {
+    return {
+      canStart: false,
+      status: 'ended',
+      windowStartMs,
+      windowEndMs,
+      earlyOpenMins,
+      graceEndMins,
+      message: `Scheduled window for ${event.date} at ${event.time} has elapsed. Schedule a new timetable slot to start a class.`,
+    };
+  }
+
+  return {
+    canStart: true,
+    status: 'open',
+    windowStartMs,
+    windowEndMs,
+    earlyOpenMins,
+    graceEndMins,
+    message: 'Within scheduled timetable window. Ready to start.',
+  };
+};
+
+export const findStartableTimetableSlot = (
+  events: ScheduleEvent[],
+  courseId: string,
+  nowMs: number = Date.now(),
+): { event: ScheduleEvent | null; nextUpcoming: ScheduleEvent | null } => {
+  const coursePresets = events.filter(
+    (e) => e.courseId === courseId && e.id && !e.id.startsWith('live_'),
+  );
+  let openEvent: ScheduleEvent | null = null;
+  let nextUpcoming: ScheduleEvent | null = null;
+  let nextStartMs = Number.POSITIVE_INFINITY;
+
+  for (const evt of coursePresets) {
+    const evalResult = evaluateScheduleSlotWindow(evt, nowMs);
+    if (evalResult.canStart) {
+      if (isEventLiveActive(evt)) return { event: evt, nextUpcoming: null };
+      if (!openEvent) openEvent = evt;
+    } else if (evalResult.status === 'upcoming') {
+      const startMs = parseScheduleSlotStartMs(evt.date, evt.time) ?? Number.POSITIVE_INFINITY;
+      if (startMs < nextStartMs) {
+        nextStartMs = startMs;
+        nextUpcoming = evt;
+      }
+    }
+  }
+
+  return { event: openEvent, nextUpcoming };
+};
+
 /**
  * Destroys a LiveKit room permanently on the server and kicks out lingering connections.
  */
