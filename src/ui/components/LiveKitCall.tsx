@@ -53,6 +53,9 @@ import {
   Square,
   Eye,
   Languages,
+  ChevronDown,
+  Headphones,
+  FileText,
 } from 'lucide-react';
 import { LiveClassRecorder, type LiveClassRecorderHandle } from './LiveClassRecorder';
 import { LiveClassTranscript, type TranscriptEntry } from './LiveClassTranscript';
@@ -128,6 +131,156 @@ const stripParticipantIdentitySuffix = (raw: string): string =>
  * and labeled "Close", and strips internal random suffixes from rendered participant names
  * without altering LiveKit's blue speaking tile frame.
  */
+type MicAudioPreset = 'default' | 'speaker' | 'headset';
+type CameraPreset = 'front' | 'back' | 'external';
+
+const MIC_PRESET_OPTIONS: Array<{ id: MicAudioPreset; label: string; subtitle: string }> = [
+  { id: 'default', label: 'Default', subtitle: 'System standard microphone & audio' },
+  { id: 'speaker', label: 'Speaker', subtitle: 'Built-in device mic & speaker' },
+  { id: 'headset', label: 'Headset', subtitle: 'Wired or Bluetooth headset' },
+];
+
+const CAMERA_PRESET_OPTIONS: Array<{ id: CameraPreset; label: string; subtitle: string }> = [
+  { id: 'front', label: 'Front', subtitle: 'Front / built-in user camera' },
+  { id: 'back', label: 'Back', subtitle: 'Rear / environment camera' },
+  { id: 'external', label: 'External Camera', subtitle: 'USB, HDMI, or external webcam' },
+];
+
+const VIRTUAL_DEVICE_REGEX =
+  /\b(microsoft teams|teams audio|zoom\s*audio|zoomaudio|obs\b|virtual|blackhole|soundflower|vb-cable|cable output|cable input|voicemeeter|krisp|loopback|ndi\b|snap camera|manycam|droidcam|iriun|epoccam|mmhmm|camo|stereo mix|what u hear)\b/i;
+
+const HEADSET_DEVICE_REGEX =
+  /\b(headset|headphone|airpods|buds|earbuds|earphone|bluetooth|hands-free|handsfree|hfp|jabra|plantronics|poly\b|bose|sony\s*wh|sony\s*wf|beats|anker|soundcore|jbl|sennheiser|hyperx|steelseries|corsair|razer|usb\s*audio|usb\s*headset|wired)\b/i;
+
+const SPEAKER_DEVICE_REGEX =
+  /\b(built-in|builtin|internal|macbook|imac|laptop|speakerphone|speaker|realtek|array|microphone array)\b/i;
+
+const FRONT_CAMERA_REGEX =
+  /\b(front|user|facetime|integrated|internal|built-in|builtin|selfie|truedepth|hd webcam|laptop)\b/i;
+
+const BACK_CAMERA_REGEX =
+  /\b(back|rear|environment|world|telephoto|ultra\s*wide|triple|dual\s*back|camera2\s*0)\b/i;
+
+const EXTERNAL_CAMERA_REGEX =
+  /\b(external|usb|logitech|c920|c922|c930|brio|elgato|cam\s*link|razer\s*kiyo|anker|insta360|obsbot|sony|canon|nikon|capture|hdmi|webcam)\b/i;
+
+const StandardizedPresetDropdown: React.FC<{
+  kind: 'mic' | 'camera';
+  selectedId: string;
+  isOpen: boolean;
+  onToggle: () => void;
+  onSelect: (id: string) => void;
+  onClose: () => void;
+  compact?: boolean;
+}> = ({ kind, selectedId, isOpen, onToggle, onSelect, onClose, compact = false }) => {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const options = kind === 'mic' ? MIC_PRESET_OPTIONS : CAMERA_PRESET_OPTIONS;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleOutside = (event: MouseEvent | TouchEvent) => {
+      if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
+        onClose();
+      }
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [isOpen, onClose]);
+
+  return (
+    <div ref={wrapperRef} className="relative inline-flex items-center">
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggle();
+        }}
+        className={
+          compact
+            ? `h-9 w-6 sm:h-10 sm:w-7 flex items-center justify-center rounded-r-lg sm:rounded-r-xl border border-l-0 transition-all cursor-pointer shrink-0 ${
+                isOpen
+                  ? 'bg-indigo-600 border-indigo-500 text-white'
+                  : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-white'
+              }`
+            : `lk-button !rounded-l-none !rounded-r-lg !px-1.5 !min-w-[28px] !border-l !border-slate-600/80 flex items-center justify-center cursor-pointer shrink-0 ${
+                isOpen ? '!bg-indigo-600 !text-white' : ''
+              }`
+        }
+        title={kind === 'mic' ? 'Microphone options (Default, Speaker, Headset)' : 'Camera options (Front, Back, External Camera)'}
+        aria-label={kind === 'mic' ? 'Microphone options' : 'Camera options'}
+        aria-expanded={isOpen}
+      >
+        <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}`} />
+      </button>
+
+      {isOpen && (
+        <div
+          role="menu"
+          className="fixed bottom-[76px] left-1/2 -translate-x-1/2 w-[min(92vw,270px)] sm:absolute sm:bottom-full sm:mb-2.5 sm:left-0 sm:translate-x-0 sm:w-60 rounded-xl bg-slate-900 border border-slate-700/90 shadow-2xl p-1.5 z-[99999] text-left"
+        >
+          <div className="px-2.5 py-1.5 border-b border-slate-800 flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-slate-300 flex items-center gap-1.5">
+              {kind === 'mic' ? (
+                <>
+                  <Headphones className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Microphone Option</span>
+                </>
+              ) : (
+                <>
+                  <Video className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Camera Option</span>
+                </>
+              )}
+            </span>
+          </div>
+          <div className="py-1 space-y-0.5">
+            {options.map((opt) => {
+              const active = selectedId === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={active}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelect(opt.id);
+                    onClose();
+                  }}
+                  className={`w-full px-2.5 py-2 rounded-lg text-left transition flex items-center justify-between gap-2 cursor-pointer ${
+                    active
+                      ? 'bg-indigo-600/20 text-white border border-indigo-500/40'
+                      : 'text-slate-200 hover:bg-slate-800 border border-transparent'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold leading-tight">{opt.label}</div>
+                    <div className="text-[10px] text-slate-400 leading-tight mt-0.5 truncate">{opt.subtitle}</div>
+                  </div>
+                  {active && <Check className="w-3.5 h-3.5 text-indigo-400 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
+ * Portals Backpack controls directly into LiveKit's bottom control bar so standardized
+ * Mic/Camera menus, Share Screen, Chat, Leave, and End for All stay aligned on every device.
+ */
 const LiveKitDomPortalController: React.FC<{
   containerRef: React.RefObject<HTMLDivElement | null>;
   onLeave: () => void;
@@ -139,6 +292,13 @@ const LiveKitDomPortalController: React.FC<{
   isChatOpen?: boolean;
   onToggleChat?: () => void;
   unreadChatCount?: number;
+  selectedMicPreset: MicAudioPreset;
+  selectedCameraPreset: CameraPreset;
+  openDeviceMenu: 'mic' | 'camera' | null;
+  onToggleDeviceMenu: (menu: 'mic' | 'camera') => void;
+  onCloseDeviceMenu: () => void;
+  onSelectMicPreset: (preset: MicAudioPreset) => void;
+  onSelectCameraPreset: (preset: CameraPreset) => void;
 }> = ({
   containerRef,
   onLeave,
@@ -150,8 +310,17 @@ const LiveKitDomPortalController: React.FC<{
   isChatOpen = false,
   onToggleChat,
   unreadChatCount = 0,
+  selectedMicPreset,
+  selectedCameraPreset,
+  openDeviceMenu,
+  onToggleDeviceMenu,
+  onCloseDeviceMenu,
+  onSelectMicPreset,
+  onSelectCameraPreset,
 }) => {
   const [controlBarTarget, setControlBarTarget] = useState<HTMLElement | null>(null);
+  const [micGroupTarget, setMicGroupTarget] = useState<HTMLElement | null>(null);
+  const [camGroupTarget, setCamGroupTarget] = useState<HTMLElement | null>(null);
 
   useEffect(() => {
     const root = containerRef.current;
@@ -160,6 +329,19 @@ const LiveKitDomPortalController: React.FC<{
     const syncDom = () => {
       const bar = root.querySelector('.lk-video-conference .lk-control-bar') as HTMLElement | null;
       setControlBarTarget((prev) => (prev === bar ? prev : bar));
+
+      if (bar) {
+        const micBtn = bar.querySelector('[data-lk-source="microphone"]');
+        const micGroup = (micBtn?.closest('.lk-button-group') as HTMLElement | null) || null;
+        setMicGroupTarget((prev) => (prev === micGroup ? prev : micGroup));
+
+        const camBtn = bar.querySelector('[data-lk-source="camera"]');
+        const camGroup = (camBtn?.closest('.lk-button-group') as HTMLElement | null) || null;
+        setCamGroupTarget((prev) => (prev === camGroup ? prev : camGroup));
+      } else {
+        setMicGroupTarget(null);
+        setCamGroupTarget(null);
+      }
 
       // Strip internal suffix hashes from rendered participant name labels
       const nameNodes = root.querySelectorAll('.lk-participant-name');
@@ -178,74 +360,103 @@ const LiveKitDomPortalController: React.FC<{
     return () => observer.disconnect();
   }, [containerRef]);
 
-  if (!controlBarTarget) return null;
+  return (
+    <>
+      {micGroupTarget &&
+        createPortal(
+          <StandardizedPresetDropdown
+            kind="mic"
+            selectedId={selectedMicPreset}
+            isOpen={openDeviceMenu === 'mic'}
+            onToggle={() => onToggleDeviceMenu('mic')}
+            onSelect={(id) => onSelectMicPreset(id as MicAudioPreset)}
+            onClose={onCloseDeviceMenu}
+          />,
+          micGroupTarget
+        )}
 
-  return createPortal(
-    <div className="flex items-center gap-1 sm:gap-1.5 ml-0.5 sm:ml-1 shrink-0" data-bp-bottom-leave="true">
-      {canShareScreen && onToggleScreenShare && (
-        <button
-          type="button"
-          onClick={onToggleScreenShare}
-          className={`lk-button !border !rounded-lg !px-2 !py-1.5 sm:!px-3 sm:!py-2 text-xs font-bold flex items-center justify-center sm:space-x-1.5 cursor-pointer shrink-0 ${
-            isScreenSharing
-              ? '!bg-indigo-600 hover:!bg-indigo-500 !text-white !border-indigo-500'
-              : '!bg-slate-800 hover:!bg-slate-700 !text-white !border-slate-600'
-          }`}
-          title={isScreenSharing ? 'Stop sharing screen' : 'Share screen'}
-          aria-label={isScreenSharing ? 'Stop sharing screen' : 'Share screen'}
-        >
-          <Monitor className="w-4 h-4 shrink-0" />
-          <span className="hidden sm:inline">{isScreenSharing ? 'Stop Share' : 'Share Screen'}</span>
-        </button>
-      )}
+      {camGroupTarget &&
+        createPortal(
+          <StandardizedPresetDropdown
+            kind="camera"
+            selectedId={selectedCameraPreset}
+            isOpen={openDeviceMenu === 'camera'}
+            onToggle={() => onToggleDeviceMenu('camera')}
+            onSelect={(id) => onSelectCameraPreset(id as CameraPreset)}
+            onClose={onCloseDeviceMenu}
+          />,
+          camGroupTarget
+        )}
 
-      {onToggleChat && (
-        <button
-          type="button"
-          onClick={onToggleChat}
-          className={`lk-button relative !border !rounded-lg !px-2 !py-1.5 sm:!px-3 sm:!py-2 text-xs font-bold flex items-center justify-center sm:space-x-1.5 cursor-pointer shrink-0 ${
-            isChatOpen
-              ? '!bg-indigo-600 hover:!bg-indigo-500 !text-white !border-indigo-500'
-              : '!bg-slate-800 hover:!bg-slate-700 !text-white !border-slate-600'
-          }`}
-          title="Toggle Persistent Call Chat"
-          aria-label="Toggle call chat"
-        >
-          <MessageSquare className="w-4 h-4 shrink-0" />
-          <span className="hidden sm:inline">Chat</span>
-          {unreadChatCount > 0 && !isChatOpen && (
-            <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-indigo-500 text-white text-[10px] font-extrabold leading-tight">
-              {unreadChatCount > 99 ? '99+' : unreadChatCount}
-            </span>
-          )}
-        </button>
-      )}
+      {controlBarTarget &&
+        createPortal(
+          <div className="flex items-center gap-1 sm:gap-1.5 ml-0.5 sm:ml-1 shrink-0" data-bp-bottom-leave="true">
+            {canShareScreen && onToggleScreenShare && (
+              <button
+                type="button"
+                onClick={onToggleScreenShare}
+                className={`lk-button !border !rounded-lg !px-2 !py-1.5 sm:!px-3 sm:!py-2 text-xs font-bold flex items-center justify-center sm:space-x-1.5 cursor-pointer shrink-0 ${
+                  isScreenSharing
+                    ? '!bg-indigo-600 hover:!bg-indigo-500 !text-white !border-indigo-500'
+                    : '!bg-slate-800 hover:!bg-slate-700 !text-white !border-slate-600'
+                }`}
+                title={isScreenSharing ? 'Stop sharing screen' : 'Share screen'}
+                aria-label={isScreenSharing ? 'Stop sharing screen' : 'Share screen'}
+              >
+                <Monitor className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">{isScreenSharing ? 'Stop Share' : 'Share Screen'}</span>
+              </button>
+            )}
 
-      <button
-        type="button"
-        onClick={onLeave}
-        className="lk-button !bg-slate-700 hover:!bg-slate-600 !text-white !border !border-slate-600 !rounded-lg !px-2 !py-1.5 sm:!px-3 sm:!py-2 text-xs font-bold flex items-center justify-center sm:space-x-1.5 cursor-pointer shrink-0"
-        title="Leave call (call stays open for others)"
-        aria-label="Leave call"
-      >
-        <LogOut className="w-4 h-4 shrink-0" />
-        <span className="hidden sm:inline">Leave</span>
-      </button>
+            {onToggleChat && (
+              <button
+                type="button"
+                onClick={onToggleChat}
+                className={`lk-button relative !border !rounded-lg !px-2 !py-1.5 sm:!px-3 sm:!py-2 text-xs font-bold flex items-center justify-center sm:space-x-1.5 cursor-pointer shrink-0 ${
+                  isChatOpen
+                    ? '!bg-indigo-600 hover:!bg-indigo-500 !text-white !border-indigo-500'
+                    : '!bg-slate-800 hover:!bg-slate-700 !text-white !border-slate-600'
+                }`}
+                title="Toggle Persistent Call Chat"
+                aria-label="Toggle call chat"
+              >
+                <MessageSquare className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Chat</span>
+                {unreadChatCount > 0 && !isChatOpen && (
+                  <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-indigo-500 text-white text-[10px] font-extrabold leading-tight">
+                    {unreadChatCount > 99 ? '99+' : unreadChatCount}
+                  </span>
+                )}
+              </button>
+            )}
 
-      {canEndCallForEveryone && (
-        <button
-          type="button"
-          onClick={onEndForAll}
-          className="lk-button !bg-red-600 hover:!bg-red-500 !text-white !border !border-red-500 !rounded-lg !px-2 !py-1.5 sm:!px-3 sm:!py-2 text-xs font-bold flex items-center justify-center sm:space-x-1.5 cursor-pointer shrink-0"
-          title="End call for everyone permanently"
-          aria-label="End call for everyone"
-        >
-          <PhoneOff className="w-4 h-4 shrink-0" />
-          <span className="hidden sm:inline">End for All</span>
-        </button>
-      )}
-    </div>,
-    controlBarTarget,
+            <button
+              type="button"
+              onClick={onLeave}
+              className="lk-button !bg-slate-700 hover:!bg-slate-600 !text-white !border !border-slate-600 !rounded-lg !px-2 !py-1.5 sm:!px-3 sm:!py-2 text-xs font-bold flex items-center justify-center sm:space-x-1.5 cursor-pointer shrink-0"
+              title="Leave call (call stays open for others)"
+              aria-label="Leave call"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Leave</span>
+            </button>
+
+            {canEndCallForEveryone && (
+              <button
+                type="button"
+                onClick={onEndForAll}
+                className="lk-button !bg-red-600 hover:!bg-red-500 !text-white !border !border-red-500 !rounded-lg !px-2 !py-1.5 sm:!px-3 sm:!py-2 text-xs font-bold flex items-center justify-center sm:space-x-1.5 cursor-pointer shrink-0"
+                title="End call for everyone permanently"
+                aria-label="End call for everyone"
+              >
+                <PhoneOff className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">End for All</span>
+              </button>
+            )}
+          </div>,
+          controlBarTarget
+        )}
+    </>
   );
 };
 
@@ -1862,6 +2073,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const [sessionAccessError, setSessionAccessError] = useState<string | null>(null);
   const [callEndedByHostNotice, setCallEndedByHostNotice] = useState<boolean>(false);
   const [mediaDeviceWarning, setMediaDeviceWarning] = useState<string | null>(null);
+  const [selectedMicPreset, setSelectedMicPreset] = useState<MicAudioPreset>('default');
+  const [selectedCameraPreset, setSelectedCameraPreset] = useState<CameraPreset>('front');
+  const [openDeviceMenu, setOpenDeviceMenu] = useState<'mic' | 'camera' | null>(null);
   const [isNativeAudioBlocked, setIsNativeAudioBlocked] = useState<boolean>(false);
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState<boolean>(false);
   const [sessionInstanceId] = useState<string>(() => Math.random().toString(36).substring(2, 10));
@@ -4163,6 +4377,254 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     }
   };
 
+  // Standardized Microphone Option switcher (Default / Speaker / Headset) — filters out virtual OS drivers like Microsoft Teams Audio
+  const handleSelectMicPreset = useCallback(async (preset: MicAudioPreset) => {
+    setSelectedMicPreset(preset);
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices) return;
+
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices().catch(() => [] as MediaDeviceInfo[]);
+      const realInputs = devices.filter(
+        (d) => d.kind === 'audioinput' && d.deviceId && !VIRTUAL_DEVICE_REGEX.test(d.label || '')
+      );
+      const realOutputs = devices.filter(
+        (d) => d.kind === 'audiooutput' && d.deviceId && !VIRTUAL_DEVICE_REGEX.test(d.label || '')
+      );
+
+      let targetInput: MediaDeviceInfo | undefined;
+      let targetOutput: MediaDeviceInfo | undefined;
+      let fallbackNotice: string | null = null;
+
+      if (preset === 'headset') {
+        targetInput = realInputs.find((d) => HEADSET_DEVICE_REGEX.test(d.label || ''));
+        targetOutput = realOutputs.find((d) => HEADSET_DEVICE_REGEX.test(d.label || ''));
+        if (!targetInput && !targetOutput) {
+          targetInput = realInputs.find((d) => d.deviceId === 'default') || realInputs[0];
+          targetOutput = realOutputs.find((d) => d.deviceId === 'default') || realOutputs[0];
+          fallbackNotice = 'Headset selected — using default audio until a wired or Bluetooth headset is connected.';
+        }
+      } else if (preset === 'speaker') {
+        targetInput =
+          realInputs.find(
+            (d) =>
+              SPEAKER_DEVICE_REGEX.test(d.label || '') &&
+              !HEADSET_DEVICE_REGEX.test(d.label || '')
+          ) ||
+          realInputs.find((d) => !HEADSET_DEVICE_REGEX.test(d.label || '') && d.deviceId !== 'communications') ||
+          realInputs[0];
+        targetOutput =
+          realOutputs.find(
+            (d) =>
+              SPEAKER_DEVICE_REGEX.test(d.label || '') &&
+              !HEADSET_DEVICE_REGEX.test(d.label || '')
+          ) ||
+          realOutputs.find((d) => d.deviceId === 'default') ||
+          realOutputs[0];
+      } else {
+        targetInput =
+          realInputs.find((d) => d.deviceId === 'default' && !VIRTUAL_DEVICE_REGEX.test(d.label || '')) ||
+          realInputs.find((d) => d.deviceId !== 'communications') ||
+          realInputs[0];
+        targetOutput =
+          realOutputs.find((d) => d.deviceId === 'default' && !VIRTUAL_DEVICE_REGEX.test(d.label || '')) ||
+          realOutputs[0];
+      }
+
+      if (useLiveKitRoomRef.current && lkRoomRef.current && lkRoomRef.current.state === ConnectionState.Connected) {
+        const room = lkRoomRef.current;
+        if (targetInput?.deviceId) {
+          await room.switchActiveDevice('audioinput', targetInput.deviceId).catch(async () => {
+            const micPub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
+            const micTrack = micPub?.track as LocalAudioTrack | undefined;
+            if (micTrack) {
+              await micTrack.restartTrack({
+                deviceId: { ideal: targetInput!.deviceId },
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true,
+              });
+            }
+          });
+        }
+        if (targetOutput?.deviceId && 'setSinkId' in HTMLMediaElement.prototype) {
+          await room.switchActiveDevice('audiooutput', targetOutput.deviceId).catch(() => {});
+        }
+      } else {
+        const audioConstraints: MediaTrackConstraints = {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          ...(targetInput?.deviceId ? { deviceId: { ideal: targetInput.deviceId } } : {}),
+        };
+        const result = await requestUserMediaPermission({ audio: audioConstraints });
+        if (result.ok) {
+          const newAudioTrack = result.stream.getAudioTracks()[0];
+          if (newAudioTrack) {
+            newAudioTrack.enabled = !isMutedRef.current;
+            if (localStreamRef.current) {
+              localStreamRef.current.getAudioTracks().forEach((old) => {
+                localStreamRef.current?.removeTrack(old);
+                old.stop();
+              });
+              localStreamRef.current.addTrack(newAudioTrack);
+            } else {
+              localStreamRef.current = result.stream;
+            }
+            for (const pc of peerConnectionsRef.current.values()) {
+              const audioSender = pc.getSenders().find((s) => s.track?.kind === 'audio');
+              if (audioSender) {
+                await audioSender.replaceTrack(newAudioTrack).catch(() => {});
+              }
+            }
+          }
+        }
+        if (targetOutput?.deviceId && typeof document !== 'undefined') {
+          const mediaEls = document.querySelectorAll('audio, video');
+          mediaEls.forEach((el) => {
+            const sinkEl = el as HTMLMediaElement & { setSinkId?: (id: string) => Promise<void> };
+            if (typeof sinkEl.setSinkId === 'function') {
+              void sinkEl.setSinkId(targetOutput!.deviceId).catch(() => {});
+            }
+          });
+        }
+      }
+
+      if (fallbackNotice) {
+        setMediaDeviceWarning(fallbackNotice);
+      } else {
+        setMediaDeviceWarning(null);
+      }
+    } catch {
+      setMediaDeviceWarning('Could not switch microphone option right now. Your current audio remains active.');
+    }
+  }, []);
+
+  // Standardized Camera Option switcher (Front / Back / External Camera) — excludes virtual cameras
+  const handleSelectCameraPreset = useCallback(
+    async (preset: CameraPreset) => {
+      setSelectedCameraPreset(preset);
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices) return;
+
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices().catch(() => [] as MediaDeviceInfo[]);
+        const realCameras = devices.filter(
+          (d) => d.kind === 'videoinput' && d.deviceId && !VIRTUAL_DEVICE_REGEX.test(d.label || '')
+        );
+
+        let targetCam: MediaDeviceInfo | undefined;
+        let facingMode: 'user' | 'environment' | undefined;
+
+        if (preset === 'front') {
+          facingMode = 'user';
+          targetCam =
+            realCameras.find(
+              (d) =>
+                FRONT_CAMERA_REGEX.test(d.label || '') &&
+                !BACK_CAMERA_REGEX.test(d.label || '') &&
+                !EXTERNAL_CAMERA_REGEX.test(d.label || '')
+            ) || realCameras.find((d) => !BACK_CAMERA_REGEX.test(d.label || ''));
+        } else if (preset === 'back') {
+          facingMode = 'environment';
+          targetCam = realCameras.find((d) => BACK_CAMERA_REGEX.test(d.label || ''));
+        } else {
+          targetCam =
+            realCameras.find((d) => EXTERNAL_CAMERA_REGEX.test(d.label || '')) ||
+            realCameras.find(
+              (d) => !FRONT_CAMERA_REGEX.test(d.label || '') && !BACK_CAMERA_REGEX.test(d.label || '')
+            ) ||
+            (realCameras.length > 1 ? realCameras[realCameras.length - 1] : undefined);
+
+          if (!targetCam) {
+            setMediaDeviceWarning(
+              'No external camera detected. Connect a USB or external webcam and select External Camera again.'
+            );
+            return;
+          }
+        }
+
+        if (useLiveKitRoomRef.current && lkRoomRef.current && lkRoomRef.current.state === ConnectionState.Connected) {
+          const room = lkRoomRef.current;
+          const camPub = room.localParticipant.getTrackPublication(Track.Source.Camera);
+          const camTrack = camPub?.track as LocalVideoTrack | undefined;
+
+          if (targetCam?.deviceId && preset === 'external') {
+            await room.switchActiveDevice('videoinput', targetCam.deviceId).catch(async () => {
+              if (camTrack) {
+                await camTrack.restartTrack({ deviceId: { exact: targetCam!.deviceId } });
+              }
+            });
+          } else if (camTrack) {
+            await camTrack
+              .restartTrack(
+                targetCam?.deviceId
+                  ? { deviceId: { ideal: targetCam.deviceId }, ...(facingMode ? { facingMode } : {}) }
+                  : { facingMode: facingMode || 'user' }
+              )
+              .catch(async () => {
+                if (targetCam?.deviceId) {
+                  await room.switchActiveDevice('videoinput', targetCam.deviceId).catch(() => {});
+                }
+              });
+          } else if (targetCam?.deviceId) {
+            await room.switchActiveDevice('videoinput', targetCam.deviceId).catch(() => {});
+          }
+          setMediaDeviceWarning(null);
+          return;
+        }
+
+        const videoConstraints: MediaTrackConstraints =
+          preset === 'external' && targetCam?.deviceId
+            ? { deviceId: { exact: targetCam.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+            : targetCam?.deviceId
+              ? {
+                  deviceId: { ideal: targetCam.deviceId },
+                  ...(facingMode ? { facingMode: { ideal: facingMode } } : {}),
+                  width: { ideal: 1280 },
+                  height: { ideal: 720 },
+                }
+              : {
+                  facingMode: { ideal: facingMode || 'user' },
+                  width: { ideal: 1280 },
+                  height: { ideal: 720 },
+                };
+
+        const result = await requestUserMediaPermission({ video: videoConstraints });
+        if (!result.ok) {
+          setMediaDeviceWarning(
+            preset === 'back'
+              ? 'Back camera is not available on this device. Keeping your current camera active.'
+              : 'Could not switch camera. Please check camera permission and try again.'
+          );
+          return;
+        }
+
+        const newCamTrack = result.stream.getVideoTracks()[0];
+        if (newCamTrack) {
+          newCamTrack.enabled = !isVideoOffRef.current;
+          if (localStreamRef.current) {
+            localStreamRef.current.getVideoTracks().forEach((old) => {
+              localStreamRef.current?.removeTrack(old);
+              old.stop();
+            });
+            localStreamRef.current.addTrack(newCamTrack);
+          } else {
+            localStreamRef.current = result.stream;
+          }
+          if (localVideoRef.current) {
+            localVideoRef.current.srcObject = localStreamRef.current;
+          }
+          if (!screenStreamRef.current) {
+            await pushVideoTrackToAllPeers(newCamTrack, localStreamRef.current);
+          }
+          setMediaDeviceWarning(null);
+        }
+      } catch {
+        setMediaDeviceWarning('Could not switch camera option right now. Your current video remains active.');
+      }
+    },
+    [pushVideoTrackToAllPeers]
+  );
+
   // Native browser screen share control
   const toggleScreenShare = async () => {
     const stopSharingCleanup = async () => {
@@ -5205,11 +5667,17 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     broadcastLiveCaptionRef.current = broadcastLiveCaption;
   }, [broadcastLiveCaption]);
 
+  const recentTranscriptTextsRef = useRef<string[]>([]);
+  useEffect(() => {
+    recentTranscriptTextsRef.current = transcriptEntries.slice(-3).map((e) => e.text);
+  }, [transcriptEntries]);
+
   const speakRemoteTranslationIfEnabled = useCallback(
     async (text: string, dedupeKey: string) => {
       const target = translateToLangRef.current;
       if (!audioTranslationEnabledRef.current || !target || target === 'off') return;
-      const translated = (await translateLiveText(text, target)) || text;
+      const translated =
+        (await translateLiveText(text, target, 'auto', recentTranscriptTextsRef.current)) || text;
       if (!audioTranslationEnabledRef.current || translateToLangRef.current !== target) return;
       speakTranslatedText(translated, target, {
         key: dedupeKey,
@@ -5457,7 +5925,14 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
     const timer = window.setTimeout(
       () => {
-        translateLiveText(sourceText, targetLang).then((translated) => {
+        const sourceHint =
+          liveCaptionBanner.speaker === displayName ? captionsLanguage || 'auto' : 'auto';
+        translateLiveText(
+          sourceText,
+          targetLang,
+          sourceHint,
+          recentTranscriptTextsRef.current
+        ).then((translated) => {
           if (cancelled || !translated) return;
           setTranslatedBannerState({
             sourceText,
@@ -5473,34 +5948,41 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [liveCaptionBanner, translateToLang]);
+  }, [liveCaptionBanner, translateToLang, displayName, captionsLanguage]);
 
-  // Translate persisted/incoming Transcript Entries asynchronously in batches when translation language is enabled
+  // Translate persisted/incoming Transcript Entries asynchronously in batches with preceding context
   useEffect(() => {
     if (translateToLang === 'off' || transcriptEntries.length === 0) return;
     let cancelled = false;
     const targetLang = translateToLang;
-    const pendingEntries = transcriptEntries
-      .slice(-160)
-      .filter((entry) => {
+    const recentSlice = transcriptEntries.slice(-160);
+    const pendingItems = recentSlice
+      .map((entry, idx) => ({
+        entry,
+        context: recentSlice
+          .slice(Math.max(0, idx - 2), idx)
+          .map((prev) => prev.text),
+      }))
+      .filter(({ entry }) => {
         const key = `${targetLang}::${entry.id}`;
         return !requestedTranslationKeysRef.current.has(key) && !inFlightTranslationKeysRef.current.has(key);
       });
 
-    if (pendingEntries.length === 0) return;
+    if (pendingItems.length === 0) return;
 
     void (async () => {
       // Process newest entries first so visible bottom items translate right away, then backfill older ones
-      const ordered = [...pendingEntries].reverse();
-      for (let i = 0; i < ordered.length; i += 12) {
+      const ordered = [...pendingItems].reverse();
+      for (let i = 0; i < ordered.length; i += 8) {
         if (cancelled) return;
-        const chunk = ordered.slice(i, i + 12);
+        const chunk = ordered.slice(i, i + 8);
         const results = await Promise.all(
-          chunk.map(async (entry) => {
+          chunk.map(async ({ entry, context }) => {
             const key = `${targetLang}::${entry.id}`;
             inFlightTranslationKeysRef.current.add(key);
             try {
-              const translated = await translateLiveText(entry.text, targetLang);
+              const sourceHint = entry.speaker === displayName ? captionsLanguage || 'auto' : 'auto';
+              const translated = await translateLiveText(entry.text, targetLang, sourceHint, context);
               if (translated) {
                 requestedTranslationKeysRef.current.add(key);
               }
@@ -5526,7 +6008,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [transcriptEntries, translateToLang]);
+  }, [transcriptEntries, translateToLang, displayName, captionsLanguage]);
 
   const displayedLiveCaptionText = useMemo(() => {
     if (!liveCaptionBanner) return '';
@@ -6942,6 +7424,13 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               isChatOpen={isLiveKitChatOpen}
               onToggleChat={handleToggleLiveKitChat}
               unreadChatCount={unreadChatCount}
+              selectedMicPreset={selectedMicPreset}
+              selectedCameraPreset={selectedCameraPreset}
+              openDeviceMenu={openDeviceMenu}
+              onToggleDeviceMenu={(menu) => setOpenDeviceMenu((prev) => (prev === menu ? null : menu))}
+              onCloseDeviceMenu={() => setOpenDeviceMenu(null)}
+              onSelectMicPreset={(preset) => void handleSelectMicPreset(preset)}
+              onSelectCameraPreset={(preset) => void handleSelectCameraPreset(preset)}
             />
             <LiveKitParticipantsPanel
               isOpen={isParticipantsDrawerOpen}
@@ -7035,21 +7524,21 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               </div>
             )}
 
-            {/* Slide-Over Live Transcript Drawer */}
+            {/* Slide-Over Official Meeting Minutes Drawer */}
             {isTranscriptDrawerOpen && (
-              <div className="absolute inset-y-0 right-0 w-80 max-w-[85vw] bg-slate-900/95 backdrop-blur-md border-l border-slate-800 shadow-2xl z-40 flex flex-col animate-in slide-in-from-right duration-200">
+              <div className="absolute inset-y-0 right-0 w-96 max-w-[92vw] bg-slate-900/98 backdrop-blur-md border-l border-slate-800 shadow-2xl z-40 flex flex-col animate-in slide-in-from-right duration-200">
                 <div className="p-3.5 border-b border-slate-800 flex items-center justify-between">
                   <div className="flex items-center space-x-2">
-                    <Subtitles className="w-4 h-4 text-indigo-400" />
-                    <h4 className="text-xs font-bold text-white uppercase tracking-wider">
-                      Live Transcript
+                    <FileText className="w-4 h-4 text-indigo-400" />
+                    <h4 className="text-xs font-bold text-white tracking-wide">
+                      Meeting Minutes
                     </h4>
                   </div>
                   <button
                     type="button"
                     onClick={handleCloseTranscriptDrawer}
-                    className="px-2 py-1 text-slate-300 hover:text-white rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold flex items-center space-x-1 transition cursor-pointer"
-                    aria-label="Close transcript"
+                    className="px-2.5 py-1 text-slate-300 hover:text-white rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold flex items-center space-x-1 transition cursor-pointer"
+                    aria-label="Close meeting minutes"
                   >
                     <X className="w-3.5 h-3.5" />
                     <span>Close</span>
@@ -7702,9 +8191,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               <h4 className="text-sm font-bold text-white capitalize flex items-center space-x-2">
                 {activeSidebarTab === 'chat' && <MessageSquare className="w-4 h-4 text-indigo-400" />}
                 {activeSidebarTab === 'participants' && <Users className="w-4 h-4 text-indigo-400" />}
-                {activeSidebarTab === 'transcript' && <Subtitles className="w-4 h-4 text-indigo-400" />}
+                {activeSidebarTab === 'transcript' && <FileText className="w-4 h-4 text-indigo-400" />}
                 {activeSidebarTab === 'settings' && <Settings className="w-4 h-4 text-indigo-400" />}
-                <span>{activeSidebarTab === 'transcript' ? 'Live Transcript' : activeSidebarTab}</span>
+                <span>{activeSidebarTab === 'transcript' ? 'Meeting Minutes' : activeSidebarTab}</span>
               </h4>
               <button
                 type="button"
@@ -8115,32 +8604,54 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       </div>
 
       {/* Bottom Thumb-Friendly Call Control Bar */}
-      <div className="bg-slate-900 border-t border-slate-800 px-2 sm:px-5 py-2 sm:py-2.5 flex items-center justify-center sm:justify-between gap-1.5 sm:gap-2 z-20 shrink-0">
-        <div className="flex flex-nowrap sm:flex-wrap items-center justify-center gap-1.5 sm:gap-2.5 overflow-x-auto no-scrollbar max-w-full">
-          <button
-            type="button"
-            onClick={toggleMute}
-            className={`h-9 px-2.5 sm:h-10 sm:px-3 flex items-center justify-center gap-1.5 rounded-lg sm:rounded-xl border transition-all cursor-pointer shrink-0 ${isMuted ? 'bg-red-500/20 border-red-500 text-red-400' : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'}`}
-            title={isMuted ? 'Unmute Mic' : 'Mute Mic'}
-          >
-            {isMuted ? <MicOff className="w-4 h-4 sm:w-[18px] sm:h-[18px]" /> : <Mic className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />}
-            {!isMuted && (
-              <span className="flex items-end space-x-0.5 h-3.5" aria-hidden="true">
-                <span className={`w-0.5 rounded-full transition-all duration-150 ${localIsSpeaking ? 'h-3 bg-emerald-400' : 'h-1 bg-slate-500'}`} />
-                <span className={`w-0.5 rounded-full transition-all duration-150 ${localIsSpeaking ? 'h-3.5 bg-emerald-400' : 'h-1.5 bg-slate-500'}`} />
-                <span className={`w-0.5 rounded-full transition-all duration-150 ${localIsSpeaking ? 'h-2 bg-emerald-400' : 'h-1 bg-slate-500'}`} />
-              </span>
-            )}
-          </button>
+      <div className="bg-slate-900 border-t border-slate-800 px-2 sm:px-5 py-2 sm:py-2.5 flex items-center justify-center sm:justify-between gap-1.5 sm:gap-2 z-20 shrink-0 overflow-visible">
+        <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2.5 max-w-full overflow-visible">
+          <div className="inline-flex items-center shrink-0">
+            <button
+              type="button"
+              onClick={toggleMute}
+              className={`h-9 px-2.5 sm:h-10 sm:px-3 flex items-center justify-center gap-1.5 rounded-l-lg sm:rounded-l-xl border transition-all cursor-pointer shrink-0 ${isMuted ? 'bg-red-500/20 border-red-500 text-red-400' : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'}`}
+              title={isMuted ? 'Unmute Mic' : 'Mute Mic'}
+            >
+              {isMuted ? <MicOff className="w-4 h-4 sm:w-[18px] sm:h-[18px]" /> : <Mic className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />}
+              {!isMuted && (
+                <span className="flex items-end space-x-0.5 h-3.5" aria-hidden="true">
+                  <span className={`w-0.5 rounded-full transition-all duration-150 ${localIsSpeaking ? 'h-3 bg-emerald-400' : 'h-1 bg-slate-500'}`} />
+                  <span className={`w-0.5 rounded-full transition-all duration-150 ${localIsSpeaking ? 'h-3.5 bg-emerald-400' : 'h-1.5 bg-slate-500'}`} />
+                  <span className={`w-0.5 rounded-full transition-all duration-150 ${localIsSpeaking ? 'h-2 bg-emerald-400' : 'h-1 bg-slate-500'}`} />
+                </span>
+              )}
+            </button>
+            <StandardizedPresetDropdown
+              kind="mic"
+              compact={true}
+              selectedId={selectedMicPreset}
+              isOpen={openDeviceMenu === 'mic'}
+              onToggle={() => setOpenDeviceMenu((prev) => (prev === 'mic' ? null : 'mic'))}
+              onSelect={(id) => void handleSelectMicPreset(id as MicAudioPreset)}
+              onClose={() => setOpenDeviceMenu(null)}
+            />
+          </div>
 
-          <button
-            type="button"
-            onClick={toggleVideo}
-            className={`h-9 w-9 sm:h-10 sm:w-10 flex items-center justify-center rounded-lg sm:rounded-xl border transition-all cursor-pointer shrink-0 ${isVideoOff ? 'bg-red-500/20 border-red-500 text-red-400' : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'}`}
-            title={isVideoOff ? 'Turn Video On' : 'Turn Video Off'}
-          >
-            {isVideoOff ? <VideoOff className="w-4 h-4 sm:w-[18px] sm:h-[18px]" /> : <Video className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />}
-          </button>
+          <div className="inline-flex items-center shrink-0">
+            <button
+              type="button"
+              onClick={toggleVideo}
+              className={`h-9 w-9 sm:h-10 sm:w-10 flex items-center justify-center rounded-l-lg sm:rounded-l-xl border transition-all cursor-pointer shrink-0 ${isVideoOff ? 'bg-red-500/20 border-red-500 text-red-400' : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'}`}
+              title={isVideoOff ? 'Turn Video On' : 'Turn Video Off'}
+            >
+              {isVideoOff ? <VideoOff className="w-4 h-4 sm:w-[18px] sm:h-[18px]" /> : <Video className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />}
+            </button>
+            <StandardizedPresetDropdown
+              kind="camera"
+              compact={true}
+              selectedId={selectedCameraPreset}
+              isOpen={openDeviceMenu === 'camera'}
+              onToggle={() => setOpenDeviceMenu((prev) => (prev === 'camera' ? null : 'camera'))}
+              onSelect={(id) => void handleSelectCameraPreset(id as CameraPreset)}
+              onClose={() => setOpenDeviceMenu(null)}
+            />
+          </div>
 
           {(canShareScreen || isScreenSharing) && (
             <button

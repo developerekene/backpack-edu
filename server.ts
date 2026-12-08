@@ -8,8 +8,73 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 import { createServer as createViteServer } from "vite";
 import { AccessToken, RoomServiceClient, TrackType } from "livekit-server-sdk";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 
 const execFileAsync = promisify(execFile);
+
+let cachedGeminiClient: GoogleGenAI | null = null;
+const getGeminiClient = (): GoogleGenAI | null => {
+  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+  if (!apiKey) return null;
+  if (!cachedGeminiClient) {
+    cachedGeminiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
+      },
+    });
+  }
+  return cachedGeminiClient;
+};
+
+const TRANSLATION_LANGUAGE_NAMES: Record<string, string> = {
+  en: "English",
+  es: "Spanish",
+  fr: "French",
+  de: "German",
+  pt: "Portuguese",
+  it: "Italian",
+  ar: "Arabic",
+  "zh-cn": "Chinese (Simplified)",
+  zh: "Chinese (Simplified)",
+  hi: "Hindi",
+  ja: "Japanese",
+  ko: "Korean",
+  ru: "Russian",
+  tr: "Turkish",
+  nl: "Dutch",
+  pl: "Polish",
+  sw: "Swahili",
+  yo: "Yoruba",
+  ig: "Igbo",
+  ha: "Hausa",
+  id: "Indonesian",
+  vi: "Vietnamese",
+  th: "Thai",
+  uk: "Ukrainian",
+  bn: "Bengali",
+};
+
+const resolveLanguageDisplayName = (code: string): string => {
+  const normalized = (code || "").trim().toLowerCase();
+  if (!normalized || normalized === "auto") return "auto-detected language";
+  return (
+    TRANSLATION_LANGUAGE_NAMES[normalized] ||
+    TRANSLATION_LANGUAGE_NAMES[normalized.split("-")[0]] ||
+    code
+  );
+};
+
+const decodeBasicHtmlEntities = (input: string): string =>
+  input
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'");
 
 const app = express();
 const PORT = 3000;
@@ -3672,19 +3737,50 @@ app.post("/api/webrtc/transcribe", async (req, res) => {
       }
     }
 
-    const sttResult = await (sttExecutionQueue = sttExecutionQueue
-      .catch(() => {})
-      .then(async () => {
-        const stt = await getWhisperPipeline();
-        return stt(pcm, {
-          ...(whisperLanguage ? { language: whisperLanguage } : {}),
-          task: "transcribe",
+    let rawText = "";
+    const geminiAi = getGeminiClient();
+    if (geminiAi) {
+      try {
+        const langHint = resolveLanguageDisplayName(langRaw);
+        const transcribeResp = await geminiAi.models.generateContent({
+          model: "gemini-3.5-transcribe",
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: mimeRaw || "audio/webm",
+                  data: audioBuffer.toString("base64"),
+                },
+              },
+              {
+                text: `Transcribe the spoken speech in this live meeting audio verbatim with accurate capitalization and punctuation. Expected primary language: ${langHint}. Return ONLY the spoken words. If there is only silence or background noise with no clear speech, return an empty string.`,
+              },
+            ],
+          },
         });
-      })) as { text?: string } | Array<{ text?: string }>;
+        rawText = String(transcribeResp.text || "")
+          .replace(/^["'`]+|["'`]+$/g, "")
+          .trim();
+      } catch (geminiErr) {
+        console.warn("[Transcribe] Gemini transcription fallback to Whisper:", geminiErr);
+      }
+    }
 
-    const rawText = Array.isArray(sttResult)
-      ? sttResult.map((s) => s?.text || "").join(" ").trim()
-      : String(sttResult?.text || "").trim();
+    if (!rawText) {
+      const sttResult = (await (sttExecutionQueue = sttExecutionQueue
+        .catch(() => {})
+        .then(async () => {
+          const stt = await getWhisperPipeline();
+          return stt(pcm, {
+            ...(whisperLanguage ? { language: whisperLanguage } : {}),
+            task: "transcribe",
+          });
+        }))) as { text?: string } | Array<{ text?: string }>;
+
+      rawText = Array.isArray(sttResult)
+        ? sttResult.map((s) => s?.text || "").join(" ").trim()
+        : String(sttResult?.text || "").trim();
+    }
 
     if (!rawText || isWhisperSilenceHallucination(rawText)) {
       return res.json({ success: true, text: "", skipped: "noise" });
@@ -4200,6 +4296,14 @@ app.post("/api/translate", async (req, res) => {
     const text = String(req.body?.text || "").trim();
     const targetLang = String(req.body?.targetLang || "").trim();
     const sourceLang = String(req.body?.sourceLang || "auto").trim() || "auto";
+    const rawContext = Array.isArray(req.body?.context)
+      ? req.body.context
+          .map((item: unknown) => String(item || "").trim())
+          .filter(Boolean)
+          .slice(-3)
+      : typeof req.body?.context === "string" && req.body.context.trim()
+        ? [req.body.context.trim()]
+        : [];
 
     if (!text) {
       return res.status(400).json({ success: false, error: "text is required" });
@@ -4216,7 +4320,8 @@ app.post("/api/translate", async (req, res) => {
       return res.json({ success: true, translatedText: boundedText, detectedSourceLang: sourceLang, cached: false });
     }
 
-    const cacheKey = `${sourceLang}::${targetLang}::${boundedText}`;
+    const contextSignature = rawContext.length > 0 ? rawContext[rawContext.length - 1].slice(-80) : "";
+    const cacheKey = `${sourceLang}::${targetLang}::${contextSignature}::${boundedText}`;
     const cached = liveTranslationCache.get(cacheKey);
     if (cached) {
       return res.json({ success: true, translatedText: cached, cached: true });
@@ -4225,36 +4330,75 @@ app.post("/api/translate", async (req, res) => {
     let translatedText = "";
     let detectedSourceLang = sourceLang;
 
-    // Primary: Free Google Translate GTX endpoint (non-AI NMT)
-    try {
-      const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
-        sourceLang,
-      )}&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(boundedText)}`;
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000);
-      const gtxRes = await fetch(gtxUrl, {
-        signal: controller.signal,
-        headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" },
-      });
-      clearTimeout(timeoutId);
+    // Primary: High-accuracy context-aware Gemini translation (gemini-4-hydrogen, LOW thinking for real-time speed)
+    const geminiAi = getGeminiClient();
+    if (geminiAi) {
+      try {
+        const targetName = resolveLanguageDisplayName(targetLang);
+        const sourceHint =
+          sourceLang !== "auto" ? resolveLanguageDisplayName(sourceLang) : "auto-detect";
+        const contextBlock =
+          rawContext.length > 0
+            ? `Preceding lines (reference context ONLY — do NOT translate or repeat these):\n${rawContext
+                .map((line: string) => `- ${line.slice(0, 240)}`)
+                .join("\n")}\n\n`
+            : "";
 
-      if (gtxRes.ok) {
-        const gtxJson = (await gtxRes.json()) as unknown[];
-        if (Array.isArray(gtxJson?.[0])) {
-          translatedText = (gtxJson[0] as unknown[])
-            .map((segment) => (Array.isArray(segment) && typeof segment[0] === "string" ? segment[0] : ""))
-            .join("")
-            .trim();
+        const geminiResp = await geminiAi.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: `${contextBlock}Source language hint: ${sourceHint}\nTarget language: ${targetName} (${targetLang})\nUtterance to translate:\n${boundedText}`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            systemInstruction:
+              "You are a precision real-time simultaneous interpreter for live classes and official meetings. Translate ONLY the text under 'Utterance to translate' accurately, idiomatically, and faithfully into the requested target language. Preserve exact meaning, speaker intent, proper nouns, numbers, dates, and technical/academic terms. If the utterance is already in the target language, return it cleanly with proper punctuation. Output ONLY the translated text — no explanations, no labels, no markdown, and no surrounding quotes.",
+          },
+        });
+        const candidate = String(geminiResp.text || "")
+          .replace(/^```[\w-]*\n?|\n?```$/g, "")
+          .replace(/^["'“”]+|["'“”]+$/g, "")
+          .trim();
+        if (candidate) {
+          translatedText = candidate;
         }
-        if (typeof gtxJson?.[2] === "string" && gtxJson[2]) {
-          detectedSourceLang = gtxJson[2];
-        }
+      } catch (geminiErr) {
+        console.warn("[Translate] Gemini translation fallback to NMT:", geminiErr);
       }
-    } catch {
-      /* fallback below */
     }
 
-    // Fallback #1: Google Translate clients5 dict-chrome-ex endpoint (non-AI NMT)
+    // Fallback #1: Google Translate GTX endpoint
+    if (!translatedText) {
+      try {
+        const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+          sourceLang,
+        )}&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(boundedText)}`;
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
+        const gtxRes = await fetch(gtxUrl, {
+          signal: controller.signal,
+          headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" },
+        });
+        clearTimeout(timeoutId);
+
+        if (gtxRes.ok) {
+          const gtxJson = (await gtxRes.json()) as unknown[];
+          if (Array.isArray(gtxJson?.[0])) {
+            translatedText = decodeBasicHtmlEntities(
+              (gtxJson[0] as unknown[])
+                .map((segment) => (Array.isArray(segment) && typeof segment[0] === "string" ? segment[0] : ""))
+                .join("")
+                .trim(),
+            );
+          }
+          if (typeof gtxJson?.[2] === "string" && gtxJson[2]) {
+            detectedSourceLang = gtxJson[2];
+          }
+        }
+      } catch {
+        /* fallback below */
+      }
+    }
+
+    // Fallback #2: Google Translate clients5 dict-chrome-ex endpoint
     if (!translatedText) {
       try {
         const c5Url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(
@@ -4271,10 +4415,10 @@ app.post("/api/translate", async (req, res) => {
           const c5Json = (await c5Res.json()) as unknown;
           if (Array.isArray(c5Json)) {
             if (Array.isArray(c5Json[0]) && typeof c5Json[0][0] === "string") {
-              translatedText = String(c5Json[0][0]).trim();
+              translatedText = decodeBasicHtmlEntities(String(c5Json[0][0]).trim());
               if (typeof c5Json[0][1] === "string") detectedSourceLang = c5Json[0][1];
             } else if (typeof c5Json[0] === "string") {
-              translatedText = String(c5Json[0]).trim();
+              translatedText = decodeBasicHtmlEntities(String(c5Json[0]).trim());
             }
           }
         }
@@ -4283,7 +4427,7 @@ app.post("/api/translate", async (req, res) => {
       }
     }
 
-    // Fallback #2: Free MyMemory Translation API (non-AI)
+    // Fallback #3: MyMemory Translation API
     if (!translatedText) {
       try {
         const pairSource = sourceLang === "auto" ? "en" : sourceLang.split("-")[0];
@@ -4301,7 +4445,7 @@ app.post("/api/translate", async (req, res) => {
               responseStatus?: number;
               responseData?: { translatedText?: string };
             };
-            const candidate = String(mmJson?.responseData?.translatedText || "").trim();
+            const candidate = decodeBasicHtmlEntities(String(mmJson?.responseData?.translatedText || "").trim());
             if (candidate && mmJson?.responseStatus !== 403 && !candidate.toUpperCase().includes("MYMEMORY WARNING")) {
               translatedText = candidate;
             }

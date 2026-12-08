@@ -3,7 +3,7 @@ import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import { useEventContext } from "../../store/EventContext";
 import { isEventApproved } from "../../lib/approval";
-import { normaliseEventType } from "../../lib/eventMeta";
+import { getEventDetailsPath, normaliseEventType } from "../../lib/eventMeta";
 import {
   canJoinEvent,
   getStoredGuestIdentity,
@@ -26,7 +26,7 @@ export const EventReminderWatcher: React.FC = () => {
     courses,
     addNotification,
   } = useAppContext();
-  const { events, isAttending } = useEventContext();
+  const { events, isAttending, isRegisteredForEvent } = useEventContext();
   const { myCourseIds, myCourseTypes } = useMyCourses();
 
   const firedKeysRef = useRef<Set<string>>(new Set());
@@ -43,7 +43,9 @@ export const EventReminderWatcher: React.FC = () => {
         const isOrgHost = isEventOrganizer(evt, currentUser, organizations);
         const isPublicGoLive = normaliseEventType(evt) === "go_live";
         const isAlreadyAttending = Boolean(
-          participantId && isAttending(evt.id, participantId),
+          participantId &&
+            (isAttending(evt.id, participantId) ||
+              isRegisteredForEvent(evt.id, participantId)),
         );
         const isEligiblePrivate = currentUser
           ? canJoinEvent(evt, myCourseIds, myCourseTypes, {
@@ -94,18 +96,20 @@ export const EventReminderWatcher: React.FC = () => {
               : `"${evt.title}" begins at ${timeLabel}. Joining is now unlocked.`
             : `"${evt.title}" is starting now (${timeLabel}). Open Events to ${isOrgHost ? "start or enter" : "join"}.`;
 
+        const eventUrlPath = getEventDetailsPath(evt.id);
+
         if (currentUser?.id) {
           addNotification({
             userId: currentUser.id,
             title,
             message,
             type: "live_class",
-            linkUrl: "/events",
+            linkUrl: eventUrlPath,
           });
         } else {
           sendPushNotification(title, {
             body: message,
-            linkUrl: "/events",
+            linkUrl: eventUrlPath,
             tag: `bp-event-${evt.id}-${trigger.kind}`,
             requireInteraction: true,
           });
@@ -127,6 +131,7 @@ export const EventReminderWatcher: React.FC = () => {
     myCourseIds,
     myCourseTypes,
     isAttending,
+    isRegisteredForEvent,
     addNotification,
   ]);
 

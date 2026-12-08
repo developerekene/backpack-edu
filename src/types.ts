@@ -1123,6 +1123,14 @@ export interface EventWaitingParticipant {
   admittedAt?: string;
 }
 
+export interface EventRegistration {
+  userId: string;
+  name: string;
+  email?: string;
+  role?: Role;
+  registeredAt: string;
+}
+
 export interface AppEvent {
   id: string;
   title: string;
@@ -1159,6 +1167,7 @@ export interface AppEvent {
   createdBy: EventCreator;
   attendees: EventAttendee[];
   waitingRoom?: EventWaitingParticipant[];
+  registrations?: EventRegistration[];
   approvalStatus?: "pending" | "approved" | "rejected";
   submittedAt?: string;
   approvedAt?: string;

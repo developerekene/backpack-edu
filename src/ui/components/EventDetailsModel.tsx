@@ -28,6 +28,10 @@ import {
   Trash2,
   Flag,
   Star,
+  Share2,
+  Link2,
+  UserPlus,
+  ExternalLink,
 } from "lucide-react";
 import { ReportAbuseModal } from "./ReportAbuseModal";
 import { useNavigate } from "react-router-dom";
@@ -38,11 +42,15 @@ import type { AppEvent } from "../../store/EventContext";
 import {
   courseTypeLabel,
   EVENT_FORMAT_LABELS,
+  getEventDetailsPath,
+  getEventDetailsUrl,
   normaliseEventFormat,
   normaliseEventType,
+  supportsEventRegistration,
 } from "../../lib/eventMeta";
 import {
   evaluateEventAvailability,
+  evaluateEventRegistrationWindow,
   formatEventScheduleSummary,
   formatEventTimeRangeLabel,
   isEventDateToday,
@@ -132,6 +140,8 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     rejectEvent,
     deleteEvent,
     addEventReview,
+    getRegistrationCount,
+    isRegisteredForEvent,
   } = useEventContext();
 
   // Read live snapshot of this event from context so waiting-room approvals update in real time
@@ -146,6 +156,7 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   const approvalStatus = getEventApprovalStatus(event);
 
   const [isBusy, setIsBusy] = useState(false);
+  const [copiedModalLink, setCopiedModalLink] = useState<"event" | "register" | null>(null);
 
   const activeParticipantId = currentUser?.id;
 
@@ -153,6 +164,11 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     activeParticipantId && isAttending(event.id, activeParticipantId),
   );
   const attendanceCount = getAttendanceCount(event.id);
+  const registrationSupported = supportsEventRegistration(event);
+  const registrationCount = getRegistrationCount(event.id);
+  const isRegistered = Boolean(
+    activeParticipantId && isRegisteredForEvent(event.id, activeParticipantId),
+  );
   const waitingStatus = getWaitingRoomStatus(event.id, activeParticipantId);
   const waitingParticipants = getWaitingParticipants(event.id);
   const roomSlug = normalizeLiveRoomName(event.roomName || `evt-${event.id}`);
@@ -174,6 +190,20 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   }, []);
 
   const availability = evaluateEventAvailability(event, new Date(nowMs));
+  const registrationWindow = evaluateEventRegistrationWindow(event, new Date(nowMs));
+
+  const handleCopyModalLink = async (mode: "event" | "register") => {
+    const url = getEventDetailsUrl(event.id, { register: mode === "register" });
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(url);
+      }
+      setCopiedModalLink(mode);
+      window.setTimeout(() => setCopiedModalLink(null), 2000);
+    } catch {
+      /* ignore */
+    }
+  };
 
   useEffect(() => {
     if (!roomSlug) return;
@@ -463,6 +493,55 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
               {event.subject}
             </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyModalLink("event")}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-[#0078d4] text-slate-700 dark:text-slate-200 text-xs font-semibold transition cursor-pointer"
+              >
+                {copiedModalLink === "event" ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    <span className="text-emerald-600 dark:text-emerald-400">Event Link Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>Share Event Link</span>
+                  </>
+                )}
+              </button>
+              {registrationSupported && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyModalLink("register")}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#0078d4]/25 bg-[#0078d4]/10 hover:bg-[#0078d4]/15 text-[#0078d4] dark:text-[#04a4ec] text-xs font-semibold transition cursor-pointer"
+                >
+                  {copiedModalLink === "register" ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                      <span className="text-emerald-600 dark:text-emerald-400">Registration Link Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Link2 className="w-3.5 h-3.5" />
+                      <span>Copy Registration Link</span>
+                    </>
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  navigate(getEventDetailsPath(event.id));
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-[#0078d4] text-slate-600 dark:text-slate-300 text-xs font-semibold transition cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Open Full Page</span>
+              </button>
+            </div>
           </div>
 
           <button
@@ -537,6 +616,15 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
               label="Eligibility"
               value={courseLabel}
             />
+            {registrationSupported && (
+              <DetailRow
+                icon={UserPlus}
+                label="Registered"
+                value={`${registrationCount} ${
+                  registrationCount === 1 ? "person" : "people"
+                } registered · ${registrationWindow.statusLabel}`}
+              />
+            )}
             <DetailRow
               icon={Users}
               label="Attendance"
@@ -1115,15 +1203,45 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                   : "Waiting for Super Admin Approval"}
               </button>
             ) : !availability.canJoinOrStart ? (
-              <button
-                type="button"
-                disabled
-                title={availability.lockReason}
-                className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-sm font-semibold cursor-not-allowed border border-slate-200 dark:border-slate-700"
-              >
-                <Lock className="w-4 h-4" />
-                {availability.isExpired ? "Event Ended (Disabled)" : availability.statusLabel}
-              </button>
+              !availability.isExpired &&
+              registrationSupported &&
+              registrationWindow.isOpen &&
+              !isHostUser ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    navigate(getEventDetailsPath(event.id, { register: true }));
+                  }}
+                  className={`inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl text-white text-sm font-semibold transition shadow-sm cursor-pointer ${
+                    isRegistered
+                      ? "bg-emerald-600 hover:bg-emerald-700"
+                      : "bg-[#0078d4] hover:bg-[#006cbd]"
+                  }`}
+                >
+                  {isRegistered ? (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      Registered — View Details
+                    </>
+                  ) : (
+                    <>
+                      <UserPlus className="w-4 h-4" />
+                      Register for this {formatLabel}
+                    </>
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  title={availability.lockReason}
+                  className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-sm font-semibold cursor-not-allowed border border-slate-200 dark:border-slate-700"
+                >
+                  <Lock className="w-4 h-4" />
+                  {availability.isExpired ? "Event Ended (Disabled)" : availability.statusLabel}
+                </button>
+              )
             ) : isHostUser ? (
               <button
                 type="button"

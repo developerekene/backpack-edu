@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import Dashboard from "../pages/Dashboard";
 import ExploreOrgs from "../pages/ExploreOrgs";
 import Events from "../pages/Events";
+import EventDetailsPage from "../pages/EventDetailsPage";
 import MyCourses from "../pages/MyCourses";
 import Home from "../pages/Home";
 import Onboarding from "../pages/Onboarding";
@@ -201,6 +202,8 @@ const AppShell: React.FC = () => {
             }
           />
           <Route path="/events" element={<PageWrapper><Events /></PageWrapper>} />
+          <Route path="/events/:eventId" element={<PageWrapper><EventDetailsPage /></PageWrapper>} />
+          <Route path="/events/:eventId/register" element={<PageWrapper><EventDetailsPage autoOpenRegister /></PageWrapper>} />
           <Route path="/blog" element={<PageWrapper><Blog /></PageWrapper>} />
           <Route
             path="/blog/create"

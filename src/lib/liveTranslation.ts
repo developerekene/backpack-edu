@@ -1,3 +1,5 @@
+import { centralApiClient } from './centralApiClient';
+
 export interface TranslationLanguageOption {
   code: string;
   label: string;
@@ -55,14 +57,25 @@ const setCachedTranslation = (cacheKey: string, value: string) => {
 export async function translateLiveText(
   text: string,
   targetLang: string,
-  sourceLang: string = 'auto'
+  sourceLang: string = 'auto',
+  context?: string[]
 ): Promise<string | null> {
   const cleaned = (text || '').trim();
   if (!cleaned || !targetLang || targetLang === 'off') {
     return null;
   }
 
-  const cacheKey = `${sourceLang}::${targetLang}::${cleaned}`;
+  const normalizedContext = Array.isArray(context)
+    ? context
+        .map((line) => (line || '').trim())
+        .filter((line) => line.length > 0 && line !== cleaned)
+        .slice(-3)
+    : [];
+  const contextKey =
+    normalizedContext.length > 0
+      ? normalizedContext[normalizedContext.length - 1].slice(-60)
+      : '';
+  const cacheKey = `${sourceLang}::${targetLang}::${contextKey}::${cleaned}`;
   const cached = clientTranslationCache.get(cacheKey);
   if (cached) {
     return cached;
@@ -75,13 +88,14 @@ export async function translateLiveText(
 
   const requestPromise = (async () => {
     try {
-      const response = await fetch('/api/translate', {
+      const response = await centralApiClient('/api/translate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: cleaned.slice(0, 1500),
           targetLang,
           sourceLang,
+          context: normalizedContext,
         }),
       });
       if (!response.ok) return null;

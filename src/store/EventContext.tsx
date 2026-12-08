@@ -20,12 +20,14 @@ import type {
   EventCreator,
   EventFacilitator,
   EventFormatCategory,
+  EventRegistration,
   EventVisibilityType,
   EventWaitingParticipant,
   Role,
 } from "../types";
 import { generateId } from "../lib/id";
-import { normaliseEventType, type EventMode } from "../lib/eventMeta";
+import { normaliseEventType, supportsEventRegistration, type EventMode } from "../lib/eventMeta";
+import { evaluateEventRegistrationWindow } from "../lib/eventSchedule";
 import { useAppContext } from "./AppContext";
 import { useAuth } from "./AuthContext";
 import { isSuperAdminUser } from "../lib/approval";
@@ -46,6 +48,7 @@ export type {
   EventCreator,
   EventFacilitator,
   EventFormatCategory,
+  EventRegistration,
   EventVisibilityType,
   EventWaitingParticipant,
 };
@@ -57,6 +60,7 @@ export type NewAppEvent = Omit<
 > & {
   attendees?: EventAttendee[];
   waitingRoom?: EventWaitingParticipant[];
+  registrations?: EventRegistration[];
   facilitatorId?: string;
   facilitatorName?: string;
   facilitatorEmail?: string;
@@ -138,6 +142,21 @@ interface EventContextType {
     eventId: string,
     review: { rating: number; title: string; comment: string; verified?: boolean },
   ) => Promise<void>;
+
+  /** Pre-event registration (for webinars, conferences, summits, workshops, seminars). */
+  registerForEvent: (
+    eventId: string,
+    participant: {
+      id: string;
+      name: string;
+      email?: string;
+      role?: Role;
+    },
+  ) => Promise<{ ok: boolean; reason?: string }>;
+  unregisterFromEvent: (eventId: string, userId: string) => Promise<void>;
+  isRegisteredForEvent: (eventId: string, userId?: string) => boolean;
+  getRegisteredUsers: (eventId: string) => EventRegistration[];
+  getRegistrationCount: (eventId: string) => number;
 }
 
 const isGuestSpeakerParticipant = (entry?: {
@@ -386,6 +405,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         createdBy: input.createdBy,
         attendees: input.attendees ?? [],
         waitingRoom: input.waitingRoom ?? [],
+        registrations: input.registrations ?? [],
         approvalStatus,
         submittedAt: nowIso,
         approvedAt: approvalStatus === "approved" ? nowIso : undefined,
@@ -1030,6 +1050,111 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
     [currentUser, mutateEventInBackend],
   );
 
+  /* ---------------- Pre-Event Registration ---------------- */
+
+  const registerForEvent = useCallback(
+    async (
+      eventId: string,
+      participant: {
+        id: string;
+        name: string;
+        email?: string;
+        role?: Role;
+      },
+    ): Promise<{ ok: boolean; reason?: string }> => {
+      const target = events.find((e) => e.id === eventId);
+      if (!target) {
+        return { ok: false, reason: "Event not found." };
+      }
+      if (!supportsEventRegistration(target)) {
+        return {
+          ok: false,
+          reason:
+            "Pre-event registration is only available for webinars, conferences, summits, workshops, and seminars.",
+        };
+      }
+      const regWindow = evaluateEventRegistrationWindow(target, new Date());
+      if (!regWindow.isOpen) {
+        return {
+          ok: false,
+          reason:
+            regWindow.closedReason ||
+            "Registration is closed because this event has already started.",
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const normalizedEmail = participant.email?.trim().toLowerCase();
+
+      await mutateEventInBackend(eventId, (evt) => {
+        const existing = [...(evt.registrations ?? [])];
+        const idx = existing.findIndex(
+          (r) =>
+            r.userId === participant.id ||
+            (Boolean(normalizedEmail) &&
+              r.email?.trim().toLowerCase() === normalizedEmail),
+        );
+        const record: EventRegistration = {
+          userId: participant.id,
+          name: participant.name.trim() || participant.email || "Participant",
+          email: participant.email?.trim() || undefined,
+          role: participant.role,
+          registeredAt: idx >= 0 ? existing[idx].registeredAt : nowIso,
+        };
+        if (idx >= 0) {
+          existing[idx] = record;
+        } else {
+          existing.push(record);
+        }
+        return {
+          ...evt,
+          registrations: existing,
+          updatedAt: nowIso,
+        };
+      });
+
+      return { ok: true };
+    },
+    [events, mutateEventInBackend],
+  );
+
+  const unregisterFromEvent = useCallback(
+    async (eventId: string, userId: string): Promise<void> => {
+      if (!userId) return;
+      const nowIso = new Date().toISOString();
+      await mutateEventInBackend(eventId, (evt) => ({
+        ...evt,
+        registrations: (evt.registrations ?? []).filter(
+          (r) => r.userId !== userId,
+        ),
+        updatedAt: nowIso,
+      }));
+    },
+    [mutateEventInBackend],
+  );
+
+  const getRegisteredUsers = useCallback(
+    (eventId: string): EventRegistration[] =>
+      events.find((evt) => evt.id === eventId)?.registrations ?? [],
+    [events],
+  );
+
+  const isRegisteredForEvent = useCallback(
+    (eventId: string, userId?: string): boolean => {
+      if (!userId) return false;
+      const evt = events.find((e) => e.id === eventId);
+      if (!evt) return false;
+      return (evt.registrations ?? []).some((r) => r.userId === userId);
+    },
+    [events],
+  );
+
+  const getRegistrationCount = useCallback(
+    (eventId: string): number =>
+      (events.find((evt) => evt.id === eventId)?.registrations ?? []).length,
+    [events],
+  );
+
   const value = useMemo<EventContextType>(
     () => ({
       events,
@@ -1057,6 +1182,11 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       getWaitingRoomStatus,
       getWaitingParticipants,
       addEventReview,
+      registerForEvent,
+      unregisterFromEvent,
+      isRegisteredForEvent,
+      getRegisteredUsers,
+      getRegistrationCount,
     }),
     [
       events,
@@ -1084,6 +1214,11 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       getWaitingRoomStatus,
       getWaitingParticipants,
       addEventReview,
+      registerForEvent,
+      unregisterFromEvent,
+      isRegisteredForEvent,
+      getRegisteredUsers,
+      getRegistrationCount,
     ],
   );
 

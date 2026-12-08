@@ -17,22 +17,28 @@ import {
   Radio,
   Shield,
   Hourglass,
+  Share2,
+  Link2,
+  UserPlus,
 } from "lucide-react";
 import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import { useEventContext } from "../../store/EventContext";
 import type { AppEvent } from "../../store/EventContext";
 import { EventCreation } from "../components/EventCreation";
-import { EventDetailsModel } from "../components/EventDetailsModel";
 import { CustomAlert } from "../components/CustomAlert";
 import { Pagination } from "../components/Pagination";
 import {
   EVENT_FORMAT_LABELS,
+  getEventDetailsPath,
+  getEventDetailsUrl,
   normaliseEventFormat,
   normaliseEventType,
+  supportsEventRegistration,
 } from "../../lib/eventMeta";
 import {
   evaluateEventAvailability,
+  evaluateEventRegistrationWindow,
   formatEventCalendarBadge,
   formatEventScheduleSummary,
   formatEventTimeRangeLabel,
@@ -83,6 +89,8 @@ const Events: React.FC = () => {
     requestJoinEvent,
     getWaitingRoomStatus,
     getWaitingParticipants,
+    getRegistrationCount,
+    isRegisteredForEvent,
   } = useEventContext();
 
   useEffect(() => {
@@ -101,10 +109,38 @@ const Events: React.FC = () => {
     setPageState({ key: eventsFilterKey, page });
   const [showCreate, setShowCreate] = useState(false);
   const [editingEvent, setEditingEvent] = useState<AppEvent | null>(null);
-  const [detailsEvent, setDetailsEvent] = useState<AppEvent | null>(null);
   const [eventToDelete, setEventToDelete] = useState<AppEvent | null>(null);
   const [failedBanners, setFailedBanners] = useState<Record<string, boolean>>({});
+  const [copiedLinkKey, setCopiedLinkKey] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const handleCopyCardLink = async (
+    evtId: string,
+    mode: "event" | "register",
+  ) => {
+    const url = getEventDetailsUrl(evtId, { register: mode === "register" });
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = url;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      const key = `${evtId}_${mode}`;
+      setCopiedLinkKey(key);
+      window.setTimeout(() => {
+        setCopiedLinkKey((prev) => (prev === key ? null : prev));
+      }, 2000);
+    } catch {
+      /* ignore */
+    }
+  };
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 15_000);
@@ -206,16 +242,20 @@ const Events: React.FC = () => {
     [visibleEvents, safePage],
   );
 
+  const openEventPage = (event: AppEvent, register = false) => {
+    navigate(getEventDetailsPath(event.id, { register }));
+  };
+
   const handlePrimaryAction = async (event: AppEvent) => {
     const availability = evaluateEventAvailability(event, new Date(nowMs));
     if (!availability.canJoinOrStart) {
-      setDetailsEvent(event);
+      openEventPage(event);
       return;
     }
 
     const organizer = isEventOrganizer(event, currentUser, organizations);
     if (organizer) {
-      setDetailsEvent(event);
+      openEventPage(event);
       return;
     }
 
@@ -230,7 +270,7 @@ const Events: React.FC = () => {
         ? isAttending(event.id, activeParticipantId)
         : false;
       if (status || attending) {
-        setDetailsEvent(event);
+        openEventPage(event);
         return;
       }
       await requestJoinEvent(event.id, {
@@ -239,12 +279,12 @@ const Events: React.FC = () => {
         email: currentUser.email,
         role: currentUser.role,
       });
-      setDetailsEvent(event);
+      openEventPage(event);
       return;
     }
 
     // Private event flow: admittance is strictly via invite link for non-organizers
-    setDetailsEvent(event);
+    openEventPage(event);
   };
 
   const handleDeleteEvent = (event: AppEvent) => {
@@ -430,6 +470,16 @@ const Events: React.FC = () => {
               );
               const waitingCount = getWaitingParticipants(evt.id).length;
               const attendanceCount = getAttendanceCount(evt.id);
+              const registrationSupported = supportsEventRegistration(evt);
+              const registrationWindow = evaluateEventRegistrationWindow(
+                evt,
+                new Date(nowMs),
+              );
+              const registrationCount = getRegistrationCount(evt.id);
+              const registered = Boolean(
+                activeParticipantId &&
+                  isRegisteredForEvent(evt.id, activeParticipantId),
+              );
 
               const accentGradient =
                 eventType === "go_live"
@@ -451,7 +501,7 @@ const Events: React.FC = () => {
 
                   {hasBanner && (
                     <div
-                      onClick={() => setDetailsEvent(evt)}
+                      onClick={() => openEventPage(evt)}
                       className="relative h-40 w-full overflow-hidden bg-slate-900 border-b border-slate-200 dark:border-slate-700/70 cursor-pointer"
                     >
                       <img
@@ -524,13 +574,53 @@ const Events: React.FC = () => {
                           {organizer && eventType === "go_live" && waitingCount > 0 && (
                             <button
                               type="button"
-                              onClick={() => setDetailsEvent(evt)}
+                              onClick={() => openEventPage(evt)}
                               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[10px] font-bold cursor-pointer"
                             >
                               <Hourglass className="w-3 h-3" />
                               {waitingCount} waiting
                             </button>
                           )}
+
+                          {registrationSupported && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyCardLink(evt.id, "register")
+                              }
+                              title="Copy Shareable Registration Link"
+                              aria-label="Copy Shareable Registration Link"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-[#0078d4] dark:text-[#04a4ec] hover:bg-[#0078d4]/10 transition cursor-pointer"
+                            >
+                              {copiedLinkKey === `${evt.id}_register` ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                  <span className="text-emerald-600 dark:text-emerald-400">
+                                    Copied
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <Link2 className="w-3.5 h-3.5" />
+                                  <span className="hidden sm:inline">Reg Link</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyCardLink(evt.id, "event")}
+                            title="Copy Shareable Event Link"
+                            aria-label="Copy Shareable Event Link"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-[#0078d4] dark:hover:text-[#04a4ec] hover:bg-slate-100 dark:hover:bg-slate-700/60 transition cursor-pointer"
+                          >
+                            {copiedLinkKey === `${evt.id}_event` ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-500" />
+                            ) : (
+                              <Share2 className="w-3.5 h-3.5" />
+                            )}
+                          </button>
 
                           {organizer && (
                             <div className="flex items-center gap-1 pl-1.5 border-l border-slate-200 dark:border-slate-700">
@@ -572,7 +662,7 @@ const Events: React.FC = () => {
 
                         <div className="flex-1 min-w-0">
                           <h3
-                            onClick={() => setDetailsEvent(evt)}
+                            onClick={() => openEventPage(evt)}
                             className="text-base sm:text-lg font-bold font-heading text-slate-900 dark:text-white group-hover:text-[#0078d4] dark:group-hover:text-[#04a4ec] transition-colors line-clamp-2 leading-snug cursor-pointer"
                           >
                             {evt.title}
@@ -612,7 +702,7 @@ const Events: React.FC = () => {
 
                         <div className="inline-flex items-center gap-2 truncate">
                           <Users className="w-3.5 h-3.5 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
-                          <span className="truncate font-medium">
+                          <span className="truncate font-medium tabular-nums">
                             {(() => {
                               const liveSessions = organizer
                                 ? attendanceRecords.filter(
@@ -622,6 +712,9 @@ const Events: React.FC = () => {
                                       (evt.roomName && r.roomName === evt.roomName),
                                   )
                                 : [];
+                              const regPrefix = registrationSupported
+                                ? `${registrationCount} registered · `
+                                : "";
                               if (organizer && liveSessions.length > 0) {
                                 const uniqueIds = new Set<string>();
                                 liveSessions.forEach((s) =>
@@ -629,9 +722,9 @@ const Events: React.FC = () => {
                                     if (e.userId) uniqueIds.add(e.userId);
                                   }),
                                 );
-                                return `${attendanceCount} admitted · ${uniqueIds.size} live (${liveSessions.length} session${liveSessions.length === 1 ? "" : "s"})`;
+                                return `${regPrefix}${attendanceCount} admitted · ${uniqueIds.size} live (${liveSessions.length} session${liveSessions.length === 1 ? "" : "s"})`;
                               }
-                              return `${attendanceCount} admitted / attending`;
+                              return `${regPrefix}${attendanceCount} admitted / attending`;
                             })()}
                           </span>
                         </div>
@@ -650,7 +743,7 @@ const Events: React.FC = () => {
                         {!isEventApproved(evt) && !isSuperAdmin ? (
                           <button
                             type="button"
-                            onClick={() => setDetailsEvent(evt)}
+                            onClick={() => openEventPage(evt)}
                             className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-200 text-xs sm:text-sm font-semibold font-heading transition cursor-pointer"
                           >
                             <Hourglass className="w-4 h-4" />
@@ -661,19 +754,46 @@ const Events: React.FC = () => {
                             </span>
                           </button>
                         ) : !availability.canJoinOrStart ? (
-                          <button
-                            type="button"
-                            disabled
-                            title={availability.lockReason}
-                            className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 text-xs sm:text-sm font-semibold font-heading cursor-not-allowed border border-slate-200 dark:border-slate-700"
-                          >
-                            <Lock className="w-4 h-4" />
-                            <span>
-                              {availability.isExpired
-                                ? "Event Ended"
-                                : availability.statusLabel}
-                            </span>
-                          </button>
+                          !availability.isExpired &&
+                          registrationSupported &&
+                          registrationWindow.isOpen &&
+                          !organizer ? (
+                            <button
+                              type="button"
+                              onClick={() => openEventPage(evt, true)}
+                              className={`flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold font-heading transition cursor-pointer ${
+                                registered
+                                  ? "bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs"
+                                  : "bg-[#0078d4] hover:bg-[#006cbd] text-white shadow-xs hover:shadow-md"
+                              }`}
+                            >
+                              {registered ? (
+                                <>
+                                  <CheckCircle2 className="w-4 h-4" />
+                                  <span>Registered</span>
+                                </>
+                              ) : (
+                                <>
+                                  <UserPlus className="w-4 h-4" />
+                                  <span>Register Now</span>
+                                </>
+                              )}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled
+                              title={availability.lockReason}
+                              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 text-xs sm:text-sm font-semibold font-heading cursor-not-allowed border border-slate-200 dark:border-slate-700"
+                            >
+                              <Lock className="w-4 h-4" />
+                              <span>
+                                {availability.isExpired
+                                  ? "Event Ended"
+                                  : availability.statusLabel}
+                              </span>
+                            </button>
+                          )
                         ) : organizer ? (
                           <button
                             onClick={() => handlePrimaryAction(evt)}
@@ -697,7 +817,7 @@ const Events: React.FC = () => {
                             </button>
                           ) : waitingStatus === "admitted" || attending ? (
                             <button
-                              onClick={() => setDetailsEvent(evt)}
+                              onClick={() => openEventPage(evt)}
                               className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold font-heading transition shadow-xs cursor-pointer"
                             >
                               <CheckCircle2 className="w-4 h-4" />
@@ -705,7 +825,7 @@ const Events: React.FC = () => {
                             </button>
                           ) : waitingStatus === "waiting" ? (
                             <button
-                              onClick={() => setDetailsEvent(evt)}
+                              onClick={() => openEventPage(evt)}
                               className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs sm:text-sm font-semibold font-heading transition cursor-pointer"
                             >
                               <Hourglass className="w-4 h-4" />
@@ -728,7 +848,7 @@ const Events: React.FC = () => {
                         )}
 
                         <button
-                          onClick={() => setDetailsEvent(evt)}
+                          onClick={() => openEventPage(evt)}
                           className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-[#0078d4] dark:hover:border-[#04a4ec] text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold font-heading hover:text-[#0078d4] dark:hover:text-[#04a4ec] bg-white dark:bg-slate-800 transition cursor-pointer shrink-0"
                         >
                           <span>Details</span>
@@ -764,13 +884,6 @@ const Events: React.FC = () => {
         <EventCreation
           event={editingEvent}
           onClose={() => setEditingEvent(null)}
-        />
-      )}
-
-      {detailsEvent && (
-        <EventDetailsModel
-          event={detailsEvent}
-          onClose={() => setDetailsEvent(null)}
         />
       )}
 

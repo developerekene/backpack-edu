@@ -548,3 +548,141 @@ export const getEventReminderTrigger = (
 
   return null;
 };
+
+export interface EventRegistrationWindow {
+  supported: boolean;
+  isOpen: boolean;
+  hasStarted: boolean;
+  isExpired: boolean;
+  closesAt: Date | null;
+  statusLabel: string;
+  closedReason: string;
+}
+
+const REGISTRABLE_CATEGORIES = new Set([
+  "webinar",
+  "conference",
+  "summit",
+  "workshop",
+  "seminar",
+]);
+
+/**
+ * Evaluates whether pre-event registration is open for an event.
+ * Supported only for webinars, conferences, summits, workshops, and seminars,
+ * and open strictly before the event's scheduled start date and time.
+ */
+export const evaluateEventRegistrationWindow = (
+  event: Partial<AppEvent>,
+  now = new Date(),
+): EventRegistrationWindow => {
+  const normalizedCategory = event.category || "webinar";
+  if (!REGISTRABLE_CATEGORIES.has(normalizedCategory)) {
+    return {
+      supported: false,
+      isOpen: false,
+      hasStarted: false,
+      isExpired: false,
+      closesAt: null,
+      statusLabel: "Registration Not Applicable",
+      closedReason:
+        "Pre-event registration is available for webinars, conferences, summits, workshops, and seminars.",
+    };
+  }
+
+  const scheduleType = normaliseScheduleType(event);
+  const nowMs = now.getTime();
+  const availability = evaluateEventAvailability(event, now);
+
+  if (availability.isExpired) {
+    return {
+      supported: true,
+      isOpen: false,
+      hasStarted: true,
+      isExpired: true,
+      closesAt: availability.startAt,
+      statusLabel: "Event Ended",
+      closedReason: "Registration is closed because this event has already ended.",
+    };
+  }
+
+  if (scheduleType === "continuous_anytime") {
+    return {
+      supported: true,
+      isOpen: true,
+      hasStarted: false,
+      isExpired: false,
+      closesAt: null,
+      statusLabel: "Registration Open",
+      closedReason: "",
+    };
+  }
+
+  if (scheduleType === "continuous_weekly") {
+    const nextStart = availability.startAt;
+    if (nextStart && nowMs < nextStart.getTime()) {
+      return {
+        supported: true,
+        isOpen: true,
+        hasStarted: false,
+        isExpired: false,
+        closesAt: nextStart,
+        statusLabel: `Registration Open until ${formatDateTimeCompact(nextStart)}`,
+        closedReason: "",
+      };
+    }
+    return {
+      supported: true,
+      isOpen: false,
+      hasStarted: true,
+      isExpired: false,
+      closesAt: nextStart,
+      statusLabel: "Registration Closed (In Session)",
+      closedReason:
+        "Registration for the current session closed at its scheduled start time.",
+    };
+  }
+
+  // Fixed date & time schedule: registration stays open strictly before start date & time
+  const startDay = parseLocalDateYmd(event.date);
+  if (!startDay) {
+    return {
+      supported: true,
+      isOpen: true,
+      hasStarted: false,
+      isExpired: false,
+      closesAt: null,
+      statusLabel: "Registration Open",
+      closedReason: "",
+    };
+  }
+
+  const effectiveStartTime = event.startTime || event.time;
+  const hasStartTime = Boolean(parseTimeToHoursMinutes(effectiveStartTime));
+  const startAt = hasStartTime
+    ? combineLocalDateAndTime(startDay, effectiveStartTime, 0, 0)
+    : startDay;
+
+  if (nowMs < startAt.getTime()) {
+    return {
+      supported: true,
+      isOpen: true,
+      hasStarted: false,
+      isExpired: false,
+      closesAt: startAt,
+      statusLabel: `Open until ${formatDateTimeCompact(startAt)}`,
+      closedReason: "",
+    };
+  }
+
+  return {
+    supported: true,
+    isOpen: false,
+    hasStarted: true,
+    isExpired: false,
+    closesAt: startAt,
+    statusLabel: "Registration Closed",
+    closedReason: `Registration closed when this event started (${formatDateTimeCompact(startAt)}).`,
+  };
+};
+

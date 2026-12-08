@@ -47,17 +47,19 @@ import {
 import { useAppContext } from "../../store/AppContext";
 import { useAuth } from "../../store/AuthContext";
 import { useEventContext, userToCreator } from "../../store/EventContext";
-import { AppEvent, Course } from "../../types";
+import { Course } from "../../types";
 import { CourseDonationModal } from "../components/CourseDonationModal";
-import { EventDetailsModel } from "../components/EventDetailsModel";
 import { Pagination } from "../components/Pagination";
 import {
   EVENT_FORMAT_LABELS,
+  getEventDetailsPath,
   normaliseEventFormat,
   normaliseEventType,
+  supportsEventRegistration,
 } from "../../lib/eventMeta";
 import {
   evaluateEventAvailability,
+  evaluateEventRegistrationWindow,
   formatEventCalendarBadge,
   formatEventScheduleSummary,
   formatEventTimeRangeLabel,
@@ -111,9 +113,9 @@ const Home: React.FC = () => {
   const navigate = useNavigate();
   const { courses, organizations } = useAppContext();
   const { currentUser } = useAuth();
-  const { events, addEvent, getWaitingParticipants } = useEventContext();
+  const { events, addEvent, getWaitingParticipants, getRegistrationCount } =
+    useEventContext();
   const [donatingCourse, setDonatingCourse] = useState<Course | null>(null);
-  const [selectedHomeEvent, setSelectedHomeEvent] = useState<AppEvent | null>(null);
 
   // Courses & Events pagination state (10 per page)
   const [homeCourseFilter, setHomeCourseFilter] = useState<
@@ -1692,6 +1694,9 @@ const Home: React.FC = () => {
                   EVENT_FORMAT_LABELS[normaliseEventFormat(evt.category)];
                 const organizer = isEventOrganizer(evt, currentUser, organizations);
                 const waitingCount = getWaitingParticipants(evt.id).length;
+                const registrationSupported = supportsEventRegistration(evt);
+                const registrationCount = getRegistrationCount(evt.id);
+                const registrationWindow = evaluateEventRegistrationWindow(evt);
                 const dateBadge = formatEventCalendarBadge(evt);
                 const availability = evaluateEventAvailability(evt);
 
@@ -1704,7 +1709,7 @@ const Home: React.FC = () => {
                   >
                     {evt.bannerUrl && (
                       <div
-                        onClick={() => setSelectedHomeEvent(evt)}
+                        onClick={() => navigate(getEventDetailsPath(evt.id))}
                         className="h-36 w-full overflow-hidden bg-slate-900 border-b border-slate-200 dark:border-slate-700 cursor-pointer"
                       >
                         <img
@@ -1753,7 +1758,7 @@ const Home: React.FC = () => {
 
                           <div className="min-w-0">
                             <h4
-                              onClick={() => setSelectedHomeEvent(evt)}
+                              onClick={() => navigate(getEventDetailsPath(evt.id))}
                               className="font-bold text-base font-heading text-slate-900 dark:text-white group-hover:text-[#0078d4] transition line-clamp-1 cursor-pointer"
                             >
                               {evt.title}
@@ -1794,7 +1799,15 @@ const Home: React.FC = () => {
                       </div>
 
                       <div className="pt-3 border-t border-slate-100 dark:border-slate-700 flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-500 flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-slate-500 flex items-center gap-1.5 flex-wrap">
+                          {registrationSupported && (
+                            <span className="text-[#0078d4] dark:text-[#04a4ec] font-bold">
+                              {registrationCount} Registered
+                            </span>
+                          )}
+                          {registrationSupported && (
+                            <span className="text-slate-300 dark:text-slate-600">·</span>
+                          )}
                           <span>{evt.attendees?.length || 0} Attending</span>
                           {organizer && waitingCount > 0 && (
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
@@ -1805,8 +1818,16 @@ const Home: React.FC = () => {
                         </span>
                         <button
                           type="button"
-                          onClick={() => setSelectedHomeEvent(evt)}
-                          className={`inline-flex items-center gap-1 text-xs font-bold cursor-pointer ${
+                          onClick={() =>
+                            navigate(
+                              !availability.isExpired &&
+                                !organizer &&
+                                registrationWindow.isOpen
+                                ? getEventDetailsPath(evt.id, { register: true })
+                                : getEventDetailsPath(evt.id)
+                            )
+                          }
+                          className={`inline-flex items-center gap-1 text-xs font-bold cursor-pointer shrink-0 ${
                             availability.isExpired
                               ? "text-slate-400 hover:underline"
                               : "text-[#0078d4] hover:underline"
@@ -1817,7 +1838,9 @@ const Home: React.FC = () => {
                               ? "Ended · Details"
                               : organizer
                                 ? "Manage / Host"
-                                : "Join Waiting Room"}
+                                : registrationWindow.isOpen
+                                  ? "Register / Details"
+                                  : "Join Waiting Room"}
                           </span>
                           <ArrowRight className="w-3.5 h-3.5" />
                         </button>
@@ -1864,14 +1887,6 @@ const Home: React.FC = () => {
           </div>
         )}
       </section>
-
-      {/* Home Event Details & Waiting Room Modal */}
-      {selectedHomeEvent && (
-        <EventDetailsModel
-          event={selectedHomeEvent}
-          onClose={() => setSelectedHomeEvent(null)}
-        />
-      )}
 
       {/* ======================================================== */}
       {/* 9. GO LIVE ON BACKPACK (Live Broadcasts)                 */}

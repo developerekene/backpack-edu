@@ -116,3 +116,45 @@ export const normaliseEventFormat = (
   return "webinar";
 };
 
+/** Event categories that support pre-event shareable registration links. */
+export const REGISTRABLE_EVENT_CATEGORIES: EventFormatCategory[] = [
+  "webinar",
+  "conference",
+  "summit",
+  "workshop",
+  "seminar",
+];
+
+/** Returns true when an event's format supports pre-event registration. */
+export const supportsEventRegistration = (
+  event?: Partial<AppEvent> | null,
+): boolean => {
+  if (!event) return false;
+  const format = normaliseEventFormat(event.category);
+  return REGISTRABLE_EVENT_CATEGORIES.includes(format);
+};
+
+/** Relative app path to an event's dedicated details or registration route. */
+export const getEventDetailsPath = (
+  eventId: string,
+  options?: { register?: boolean },
+): string => {
+  const encodedId = encodeURIComponent(eventId);
+  return options?.register
+    ? `/events/${encodedId}/register`
+    : `/events/${encodedId}`;
+};
+
+/** Full shareable URL for an event's details page or pre-event registration page. */
+export const getEventDetailsUrl = (
+  eventId: string,
+  options?: { register?: boolean },
+): string => {
+  const path = getEventDetailsPath(eventId, options);
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return `${window.location.origin}${path}`;
+  }
+  return path;
+};
+
+
