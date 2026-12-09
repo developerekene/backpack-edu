@@ -35,14 +35,8 @@ export interface ResolveAccountResponse {
  * Supports all 7 Paystack operating countries (Nigeria, Ghana, Kenya, South Africa, Côte d'Ivoire, Egypt, Rwanda).
  */
 export async function getPaystackBanks(country: string = "all"): Promise<BankItem[]> {
-  try {
-    const banks = await fetchAllWorldwideBanks(country);
-    return banks as BankItem[];
-  } catch (err) {
-    console.warn("[paystackGateway] Error fetching banks via worldwide service:", err);
-    const fallback = await fetchAllWorldwideBanks("all");
-    return fallback as BankItem[];
-  }
+  const banks = await fetchAllWorldwideBanks(country);
+  return banks as BankItem[];
 }
 
 /**

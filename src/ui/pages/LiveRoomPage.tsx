@@ -232,7 +232,7 @@ export const LiveRoomPage: React.FC = () => {
       video: Boolean(opts.video),
       audio: Boolean(opts.audio),
     });
-    if (res.stream) {
+    if (res.ok) {
       if (previewStreamRef.current) {
         const existing = previewStreamRef.current;
         if (opts.video) {
@@ -275,10 +275,12 @@ export const LiveRoomPage: React.FC = () => {
       let isSubscribed = true;
       void requestUserMediaPermission({ video: true, audio: true }).then(async (res) => {
         if (!isSubscribed) {
-          res.stream?.getTracks().forEach((t) => t.stop());
+          if (res.ok) {
+            res.stream.getTracks().forEach((t) => t.stop());
+          }
           return;
         }
-        if (res.stream) {
+        if (res.ok) {
           previewStreamRef.current = res.stream;
           if (previewVideoRef.current) {
             previewVideoRef.current.srcObject = res.stream;
@@ -291,10 +293,12 @@ export const LiveRoomPage: React.FC = () => {
         setCameraPermissionError(true);
         const audioRes = await requestUserMediaPermission({ video: false, audio: true });
         if (!isSubscribed) {
-          audioRes.stream?.getTracks().forEach((t) => t.stop());
+          if (audioRes.ok) {
+            audioRes.stream.getTracks().forEach((t) => t.stop());
+          }
           return;
         }
-        if (audioRes.stream) {
+        if (audioRes.ok) {
           previewStreamRef.current = audioRes.stream;
           setPermissionNotice(res.message || "Camera unavailable. Microphone is active.");
         } else {
@@ -487,7 +491,9 @@ export const LiveRoomPage: React.FC = () => {
   const [serverWaitingList, setServerWaitingList] = useState<EventWaitingParticipant[]>([]);
   const [serverAdmittedLocally, setServerAdmittedLocally] = useState<boolean>(false);
   const [serverRejectedLocally, setServerRejectedLocally] = useState<boolean>(false);
-  const [resolvedWaitingIds, setResolvedWaitingIds] = useState<Record<string, "admitted" | "rejected">>({});
+  const [resolvedWaitingIds, setResolvedWaitingIds] = useState<
+    Record<string, { status: "admitted" | "rejected"; at: number }>
+  >({});
   const [waitingSearchQuery, setWaitingSearchQuery] = useState<string>("");
 
   // Subscribe to real-time room status so non-hosts are gated until the host starts or restarts the session
@@ -529,6 +535,7 @@ export const LiveRoomPage: React.FC = () => {
       roomName: canonicalRoomName,
       watcherOnly: "1",
       role: isHostUser ? "instructor" : "student",
+      isHost: isHostUser ? "1" : "0",
     });
     if (entityCourseId) esParams.set("courseId", entityCourseId);
     if (entityEventId) esParams.set("eventId", entityEventId);
@@ -573,6 +580,20 @@ export const LiveRoomPage: React.FC = () => {
         };
         if (parsed.type === "init") {
           applyStatus(parsed.roomStatus, parsed.hostPresent);
+          if (Array.isArray(parsed.waiting)) {
+            setServerWaitingList(
+              parsed.waiting.map((w) => ({
+                userId: w.userId,
+                name: w.name,
+                email: w.email,
+                role: (w.isGuestSpeaker ? "guest_speaker" : w.role || "guest") as EventWaitingParticipant["role"],
+                isGuestSpeaker: Boolean(w.isGuestSpeaker),
+                sessionId: matchedEvent?.liveSessionId,
+                requestedAt: w.requestedAt ? new Date(w.requestedAt).toISOString() : new Date().toISOString(),
+                status: "waiting",
+              })),
+            );
+          }
         } else if (parsed.type === "room-status") {
           applyStatus(parsed.status, parsed.hostPresent);
         } else if (parsed.type === "room-ended") {
@@ -816,13 +837,19 @@ export const LiveRoomPage: React.FC = () => {
       ? getWaitingParticipants(matchedEvent.id)
       : [];
     const map = new Map<string, EventWaitingParticipant>();
+    const isSuppressed = (userId: string, requestedAt?: string) => {
+      const resolved = resolvedWaitingIds[userId];
+      if (!resolved) return false;
+      const reqMs = new Date(requestedAt || 0).getTime();
+      return reqMs <= resolved.at;
+    };
     for (const wp of firestoreWaitingParticipants) {
-      if ((wp.status === "waiting" || !wp.status) && !resolvedWaitingIds[wp.userId]) {
+      if ((wp.status === "waiting" || !wp.status) && !isSuppressed(wp.userId, wp.requestedAt)) {
         map.set(wp.userId, wp);
       }
     }
     for (const sw of serverWaitingList) {
-      if ((sw.status === "waiting" || !sw.status) && !resolvedWaitingIds[sw.userId]) {
+      if ((sw.status === "waiting" || !sw.status) && !isSuppressed(sw.userId, sw.requestedAt)) {
         const existing = map.get(sw.userId);
         map.set(sw.userId, existing ? { ...existing, ...sw, name: sw.name || existing.name } : sw);
       }
@@ -852,7 +879,10 @@ export const LiveRoomPage: React.FC = () => {
 
   const handleAcceptWaitingUser = useCallback(
     async (userId: string) => {
-      setResolvedWaitingIds((prev) => ({ ...prev, [userId]: "admitted" }));
+      setResolvedWaitingIds((prev) => ({
+        ...prev,
+        [userId]: { status: "admitted", at: Date.now() + 1500 },
+      }));
       setServerWaitingList((prev) => prev.filter((p) => p.userId !== userId));
       const entityCourseId = matchedEvent?.courseId || matchedCourse?.id || queryCourseId;
       const entityEventId = matchedEvent?.id || queryEventId || undefined;
@@ -877,9 +907,10 @@ export const LiveRoomPage: React.FC = () => {
   const handleAcceptAllWaiting = useCallback(async () => {
     setIsBusy(true);
     try {
-      const idsToResolve: Record<string, "admitted"> = {};
+      const nowPlus = Date.now() + 1500;
+      const idsToResolve: Record<string, { status: "admitted"; at: number }> = {};
       allWaitingParticipants.forEach((wp) => {
-        idsToResolve[wp.userId] = "admitted";
+        idsToResolve[wp.userId] = { status: "admitted", at: nowPlus };
       });
       setResolvedWaitingIds((prev) => ({ ...prev, ...idsToResolve }));
       setServerWaitingList([]);
@@ -907,7 +938,10 @@ export const LiveRoomPage: React.FC = () => {
 
   const handleRejectWaitingUser = useCallback(
     async (userId: string) => {
-      setResolvedWaitingIds((prev) => ({ ...prev, [userId]: "rejected" }));
+      setResolvedWaitingIds((prev) => ({
+        ...prev,
+        [userId]: { status: "rejected", at: Date.now() + 1500 },
+      }));
       setServerWaitingList((prev) => prev.filter((p) => p.userId !== userId));
       const entityCourseId = matchedEvent?.courseId || matchedCourse?.id || queryCourseId;
       const entityEventId = matchedEvent?.id || queryEventId || undefined;
@@ -1024,6 +1058,22 @@ export const LiveRoomPage: React.FC = () => {
     }
     pendingForcedRequestRef.current = false;
 
+    void requestServerWaitingRoom(
+      canonicalRoomName,
+      {
+        userId: activeParticipantId,
+        name: participantName,
+        email: participantEmail,
+        role: roleForWaiting,
+        isGuestSpeaker,
+        forceRequest: shouldForceRetryOnVisit,
+      },
+      {
+        eventId: matchedEvent.id,
+        courseId: matchedEvent.courseId || queryCourseId,
+      },
+    );
+
     requestJoinEvent(
       matchedEvent.id,
       {
@@ -1039,6 +1089,8 @@ export const LiveRoomPage: React.FC = () => {
     });
   }, [
     location.key,
+    canonicalRoomName,
+    queryCourseId,
     matchedEvent,
     needsWaitingRoom,
     isSessionLive,
@@ -1114,7 +1166,7 @@ export const LiveRoomPage: React.FC = () => {
   return (
     <div className="space-y-3 sm:space-y-5 animate-in fade-in duration-300">
       {/* Top Header & Breadcrumb Bar */}
-      <div className={`flex flex-wrap items-center justify-between gap-2 sm:gap-4 bg-white dark:bg-slate-800/80 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs ${isInsideCallStage ? "p-2.5 sm:p-4" : "p-4 sm:p-5"}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4 bg-white dark:bg-slate-800/80 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs p-4 sm:p-5">
         <div className="flex items-center space-x-3">
           <Link
             to={matchedEvent ? "/events" : "/courses"}
@@ -1169,7 +1221,7 @@ export const LiveRoomPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Dedicated Waiting List Section for Host Moderation — displays EVERY waiting participant */}
+      {/* Dedicated Waiting List Section for Host Moderation */}
       {isHostUser && (isEventSession || allWaitingParticipants.length > 0) && (
         <section
           aria-label="Waiting List"

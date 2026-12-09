@@ -143,12 +143,23 @@ body.high-contrast-mode {
   display: none !important;
 }
 
+.lk-video-conference .lk-focus-layout-wrapper,
+.lk-video-conference .lk-grid-layout-wrapper {
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  height: auto !important;
+}
+
 .lk-video-conference .lk-control-bar {
   position: relative !important;
   z-index: 40 !important;
   overflow: visible !important;
-  padding: 0.5rem 0.75rem !important;
-  gap: 0.4rem !important;
+  flex-wrap: wrap !important;
+  height: auto !important;
+  max-height: none !important;
+  padding: 0.45rem 0.625rem !important;
+  gap: 0.375rem !important;
+  justify-content: center !important;
 }
 
 /* Hide raw OS driver device menus (e.g. Microsoft Teams Audio / virtual cameras) in favor of standardized Backpack mic & camera presets */
@@ -161,60 +172,427 @@ body.high-contrast-mode {
   position: relative !important;
   display: inline-flex !important;
   align-items: center !important;
+  flex-shrink: 0 !important;
 }
 
 .lk-video-conference .lk-control-bar .lk-button-group > .lk-button:first-child {
+  position: relative !important;
   border-top-right-radius: 0 !important;
   border-bottom-right-radius: 0 !important;
+  font-size: 0 !important;
+  gap: 0 !important;
+  padding: 0 0.5rem !important;
+  min-width: 32px !important;
+}
+
+.lk-video-conference .lk-control-bar .lk-button-group > .lk-button:first-child svg {
+  width: 0.9rem !important;
+  height: 0.9rem !important;
 }
 
 .lk-video-conference .lk-control-bar .lk-button,
 .lk-video-conference .lk-control-bar .lk-chat-toggle {
-  padding: 0.45rem 0.75rem !important;
-  font-size: 0.8125rem !important;
-  min-height: 38px !important;
+  overflow: visible !important;
+  padding: 0 0.5rem !important;
+  font-size: 0.75rem !important;
+  min-height: 32px !important;
+  height: 32px !important;
+  border-radius: 0.5rem !important;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+/* Instant hover & touch tooltip popovers for call interface icon buttons */
+[data-bp-tip] {
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+[data-bp-tip]:not(.absolute):not(.bp-tile-orientation-btn) {
+  position: relative;
+}
+
+[data-bp-tip]::after {
+  content: attr(data-bp-tip);
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%) translateY(3px);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.96);
+  color: #f8fafc;
+  border: 1px solid rgba(100, 116, 139, 0.55);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.15;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.14s ease, transform 0.14s ease, visibility 0.14s ease;
+  z-index: 120;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+}
+
+[data-bp-tip][data-bp-tip-pos="bottom"]::after {
+  bottom: auto;
+  top: calc(100% + 7px);
+  transform: translateX(-50%) translateY(-3px);
+}
+
+[data-bp-tip][data-bp-tip-align="left"]::after {
+  left: 0;
+  transform: translateY(3px);
+}
+
+[data-bp-tip][data-bp-tip-pos="bottom"][data-bp-tip-align="left"]::after {
+  left: 0;
+  transform: translateY(-3px);
+}
+
+[data-bp-tip][data-bp-tip-align="right"]::after {
+  left: auto;
+  right: 0;
+  transform: translateY(3px);
+}
+
+[data-bp-tip][data-bp-tip-pos="bottom"][data-bp-tip-align="right"]::after {
+  left: auto;
+  right: 0;
+  transform: translateY(-3px);
+}
+
+[data-bp-tip]:hover::after,
+[data-bp-tip]:focus-visible::after,
+[data-bp-tip]:active::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
+
+[data-bp-tip][data-bp-tip-align="left"]:hover::after,
+[data-bp-tip][data-bp-tip-align="left"]:focus-visible::after,
+[data-bp-tip][data-bp-tip-align="left"]:active::after,
+[data-bp-tip][data-bp-tip-align="right"]:hover::after,
+[data-bp-tip][data-bp-tip-align="right"]:focus-visible::after,
+[data-bp-tip][data-bp-tip-align="right"]:active::after {
+  transform: translateY(0);
+}
+
+/* Hover & touch tooltip popovers for LiveKit built-in Mic & Camera buttons */
+.lk-video-conference .lk-control-bar .lk-button[data-lk-source="microphone"]::after,
+.lk-video-conference .lk-control-bar .lk-button[data-lk-source="camera"]::after {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%) translateY(3px);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.96);
+  color: #f8fafc;
+  border: 1px solid rgba(100, 116, 139, 0.55);
+  font-size: 11px !important;
+  font-weight: 600;
+  line-height: 1.15;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.14s ease, transform 0.14s ease, visibility 0.14s ease;
+  z-index: 120;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+}
+
+.lk-video-conference .lk-control-bar .lk-button[data-lk-source="microphone"]::after {
+  content: "Microphone";
+}
+.lk-video-conference .lk-control-bar .lk-button[data-lk-source="microphone"][data-lk-enabled="true"]::after {
+  content: "Mute Mic";
+}
+.lk-video-conference .lk-control-bar .lk-button[data-lk-source="microphone"][data-lk-enabled="false"]::after {
+  content: "Unmute Mic";
+}
+
+.lk-video-conference .lk-control-bar .lk-button[data-lk-source="camera"]::after {
+  content: "Camera";
+}
+.lk-video-conference .lk-control-bar .lk-button[data-lk-source="camera"][data-lk-enabled="true"]::after {
+  content: "Turn Camera Off";
+}
+.lk-video-conference .lk-control-bar .lk-button[data-lk-source="camera"][data-lk-enabled="false"]::after {
+  content: "Turn Camera On";
+}
+
+.lk-video-conference .lk-control-bar .lk-button[data-lk-source="microphone"]:hover::after,
+.lk-video-conference .lk-control-bar .lk-button[data-lk-source="microphone"]:focus-visible::after,
+.lk-video-conference .lk-control-bar .lk-button[data-lk-source="microphone"]:active::after,
+.lk-video-conference .lk-control-bar .lk-button[data-lk-source="camera"]:hover::after,
+.lk-video-conference .lk-control-bar .lk-button[data-lk-source="camera"]:focus-visible::after,
+.lk-video-conference .lk-control-bar .lk-button[data-lk-source="camera"]:active::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
 }
 
 @media (max-width: 640px) {
   .lk-video-conference {
-    --lk-control-bar-height: 56px;
+    --lk-control-bar-height: 48px;
   }
 
   .lk-video-conference .lk-control-bar {
     padding: 0.4rem 0.5rem !important;
     gap: 0.35rem !important;
-    min-height: 52px !important;
+    min-height: 46px !important;
     height: auto !important;
+    max-height: none !important;
     flex-wrap: wrap !important;
     justify-content: center !important;
     overflow: visible !important;
   }
 
   .lk-video-conference .lk-control-bar .lk-button-group {
-    height: 36px !important;
+    height: 32px !important;
     align-items: center !important;
     flex-shrink: 0 !important;
   }
 
   .lk-video-conference .lk-control-bar .lk-button,
   .lk-video-conference .lk-control-bar .lk-chat-toggle {
-    height: 36px !important;
-    min-height: 36px !important;
-    padding: 0.375rem 0.5rem !important;
-    gap: 0.25rem !important;
-    font-size: 0.75rem !important;
+    height: 32px !important;
+    min-height: 32px !important;
+    padding: 0 0.45rem !important;
+    gap: 0.2rem !important;
+    font-size: 0.7rem !important;
     border-radius: 0.5rem !important;
   }
 
   .lk-video-conference .lk-control-bar .lk-button-group > .lk-button:first-child {
     border-top-right-radius: 0 !important;
     border-bottom-right-radius: 0 !important;
-    padding: 0.375rem 0.5rem !important;
+    font-size: 0 !important;
+    gap: 0 !important;
+    padding: 0 0.45rem !important;
+    min-width: 30px !important;
   }
 
   .lk-video-conference .lk-control-bar .lk-button svg,
   .lk-video-conference .lk-control-bar .lk-chat-toggle svg {
-    width: 1rem !important;
-    height: 1rem !important;
+    width: 0.875rem !important;
+    height: 0.875rem !important;
   }
 }
+
+@keyframes bp-speaking-side-bar {
+  0% {
+    transform: translateY(-50%) scaleY(0.45);
+    opacity: 0.75;
+  }
+  50% {
+    transform: translateY(-50%) scaleY(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-50%) scaleY(0.6);
+    opacity: 0.85;
+  }
+}
+
+.bp-speaking-right-bar {
+  animation: bp-speaking-side-bar 0.75s ease-in-out infinite alternate;
+}
+
+/* Clean borderless video tiles & compact grid spacing */
+.lk-video-conference {
+  --lk-grid-gap: 0.25rem;
+  --lk-border-radius: 0.375rem;
+  --lk-speaking-indicator-width: 0px;
+}
+
+.lk-video-conference .lk-grid-layout {
+  grid-template-rows: repeat(var(--lk-row-count), minmax(0, 1fr)) !important;
+  padding: 0 !important;
+}
+
+.lk-video-conference .lk-focus-layout {
+  padding: 0 !important;
+}
+
+.lk-video-conference .lk-participant-tile {
+  position: relative !important;
+  isolation: isolate;
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+  border: none !important;
+  box-shadow: none !important;
+  outline: none !important;
+  padding: 0 !important;
+}
+
+.lk-video-conference .lk-participant-tile::before,
+.lk-video-conference .lk-participant-tile::after {
+  content: none !important;
+  border: none !important;
+  transition: none !important;
+  animation: none !important;
+}
+
+.lk-video-conference .lk-participant-tile .lk-participant-media-video,
+.lk-video-conference .lk-participant-tile video {
+  position: relative;
+  z-index: 0 !important;
+}
+
+.lk-video-conference .lk-participant-tile .lk-participant-placeholder {
+  z-index: 5 !important;
+}
+
+.lk-video-conference .lk-participant-tile .lk-participant-metadata {
+  z-index: 25 !important;
+}
+
+.lk-video-conference .lk-participant-tile .lk-focus-toggle-button {
+  position: absolute !important;
+  z-index: 40 !important;
+}
+
+.lk-video-conference .lk-participant-tile:hover .lk-focus-toggle-button,
+.lk-video-conference .lk-participant-tile:focus-within .lk-focus-toggle-button,
+.lk-video-conference .lk-participant-tile:active .lk-focus-toggle-button,
+.lk-video-conference .lk-participant-tile .lk-focus-toggle-button:focus-visible {
+  opacity: 1 !important;
+  transition-delay: 0s !important;
+}
+
+/* Disappearing Landscape/Portrait toggle button opposite the tile focus/fullscreen button (top-left) */
+.lk-participant-tile .bp-tile-orientation-btn {
+  position: absolute !important;
+  top: 0.25rem;
+  left: 0.25rem;
+  padding: 0.25rem;
+  background-color: rgba(0, 0, 0, 0.5);
+  color: #ffffff;
+  border: none;
+  border-radius: calc(var(--lk-border-radius) / 2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.2s ease-in-out, background-color 0.15s ease;
+  transition-delay: 0.2s;
+  z-index: 40 !important;
+  cursor: pointer;
+}
+
+.lk-participant-tile .bp-tile-orientation-btn:hover {
+  background-color: rgba(0, 0, 0, 0.75);
+}
+
+.lk-participant-tile:hover .bp-tile-orientation-btn,
+.lk-participant-tile:focus-within .bp-tile-orientation-btn,
+.lk-participant-tile:active .bp-tile-orientation-btn,
+.lk-participant-tile .bp-tile-orientation-btn:focus-visible {
+  opacity: 1 !important;
+  transition-delay: 0s !important;
+}
+
+/* Crisp static Blue Speaking Frame & Small Moving Right-Side Bar (instant on/off with zero transition morphing) */
+.lk-video-conference .lk-participant-tile[data-lk-speaking="true"]:not([data-lk-source="screen_share"])::before {
+  content: "" !important;
+  position: absolute !important;
+  inset: 0 !important;
+  border: 1.5px solid #04a4ec !important;
+  border-radius: inherit !important;
+  transition: none !important;
+  animation: none !important;
+  z-index: 28 !important;
+  pointer-events: none !important;
+}
+
+.lk-video-conference .lk-participant-tile[data-lk-speaking="true"] .lk-participant-metadata {
+  background: transparent !important;
+}
+
+.lk-video-conference .lk-participant-tile[data-lk-speaking="true"] .lk-participant-metadata-item {
+  background-color: rgba(0, 0, 0, 0.55) !important;
+}
+
+.lk-video-conference .lk-participant-tile[data-lk-speaking="true"]:not([data-lk-source="screen_share"])::after {
+  content: "" !important;
+  position: absolute !important;
+  left: auto !important;
+  bottom: auto !important;
+  right: 4px !important;
+  top: 50% !important;
+  width: 3px !important;
+  height: 22px !important;
+  border: none !important;
+  border-radius: 9999px !important;
+  background: linear-gradient(180deg, #38bdf8, #04a4ec, #0078d4) !important;
+  box-shadow: 0 0 8px rgba(4, 164, 236, 0.7) !important;
+  transform-origin: center center !important;
+  transition: none !important;
+  animation: bp-speaking-side-bar 0.75s ease-in-out infinite alternate !important;
+  z-index: 30 !important;
+  pointer-events: none !important;
+}
+
+/* Per-tile Landscape vs Portrait camera view framing (absolutely positioned at z-index 0 so video NEVER affects tile size or covers controls; 2D scaleX(-1) replaces LiveKit's 3D rotateY(180deg) so video never paints above overlays) */
+.lk-video-conference .lk-participant-tile:not([data-lk-source="screen_share"]) {
+  background-color: #000000 !important;
+}
+
+.lk-video-conference .lk-participant-tile:not([data-lk-source="screen_share"]) .lk-participant-media-video,
+.lk-video-conference .lk-participant-tile:not([data-lk-source="screen_share"]) video {
+  position: absolute !important;
+  inset: 0 !important;
+  z-index: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  aspect-ratio: auto !important;
+  object-fit: cover !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+  transform: none !important;
+}
+
+.lk-video-conference [data-lk-facing-mode="user"] .lk-participant-media-video[data-lk-local-participant="true"][data-lk-source="camera"],
+.lk-video-conference .lk-participant-tile[data-lk-facing-mode="user"]:not([data-lk-source="screen_share"]) .lk-participant-media-video[data-lk-local-participant="true"] {
+  transform: scaleX(-1) !important;
+}
+
+.lk-video-conference .lk-participant-tile[data-bp-tile-orientation="portrait"]:not([data-lk-source="screen_share"]) {
+  background-color: #1e1e1e !important;
+}
+
+.lk-video-conference .lk-participant-tile[data-bp-tile-orientation="portrait"]:not([data-lk-source="screen_share"]) .lk-participant-media-video,
+.lk-video-conference .lk-participant-tile[data-bp-tile-orientation="portrait"]:not([data-lk-source="screen_share"]) video {
+  position: absolute !important;
+  top: 50% !important;
+  left: 50% !important;
+  right: auto !important;
+  bottom: auto !important;
+  transform: translate(-50%, -50%) !important;
+  z-index: 0 !important;
+  height: 100% !important;
+  width: auto !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
+  aspect-ratio: 9 / 16 !important;
+  object-fit: cover !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+}
+
+.lk-video-conference .lk-participant-tile[data-bp-tile-orientation="portrait"][data-lk-facing-mode="user"]:not([data-lk-source="screen_share"]) .lk-participant-media-video[data-lk-local-participant="true"],
+.lk-video-conference [data-lk-facing-mode="user"] .lk-participant-tile[data-bp-tile-orientation="portrait"]:not([data-lk-source="screen_share"]) .lk-participant-media-video[data-lk-local-participant="true"] {
+  transform: translate(-50%, -50%) scaleX(-1) !important;
+}
+
+
+

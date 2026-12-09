@@ -55,6 +55,8 @@ import {
   isEventApproved,
   isSuperAdminUser,
 } from "../../lib/approval";
+import { normalizeLiveRoomName } from "../../lib/liveClass";
+import { markWebRtcRoomActive } from "../../lib/webrtcSignaling";
 import Footer from "../components/Footer";
 
 /* ============================================================= */
@@ -91,6 +93,7 @@ const Events: React.FC = () => {
     getWaitingParticipants,
     getRegistrationCount,
     isRegisteredForEvent,
+    startEventLiveSession,
   } = useEventContext();
 
   useEffect(() => {
@@ -255,7 +258,21 @@ const Events: React.FC = () => {
 
     const organizer = isEventOrganizer(event, currentUser, organizations);
     if (organizer) {
-      openEventPage(event);
+      const roomSlug = normalizeLiveRoomName(event.roomName || `evt-${event.id}`);
+      void startEventLiveSession(event.id);
+      await markWebRtcRoomActive(roomSlug, {
+        eventId: event.id,
+        courseId: event.courseId,
+        isHost: true,
+        role: "host",
+      }).catch(() => {});
+      const params = new URLSearchParams();
+      params.set("eventId", event.id);
+      params.set("name", currentUser?.name || "Host");
+      if (event.courseId) {
+        params.set("courseId", event.courseId);
+      }
+      navigate(`/live/${roomSlug}?${params.toString()}`);
       return;
     }
 

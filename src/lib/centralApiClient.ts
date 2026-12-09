@@ -6,8 +6,6 @@
  * Includes cold-start wake-up handling (60s timeout), automatic retry, and payload normalization.
  */
 
-import { fetchAllWorldwideBanks } from "./paystackBanks";
-
 const PROD_BACKEND_URL = "https://keysafe-ntia.onrender.com";
 
 export async function centralApiClient(endpoint: string, options: RequestInit = {}): Promise<Response> {
@@ -29,7 +27,14 @@ export async function centralApiClient(endpoint: string, options: RequestInit = 
             { status: localRes.status, statusText: localRes.statusText, headers: localRes.headers }
           );
         }
-        // Fall through to Render LiveKit token endpoint when local response had no token
+        if (
+          json?.status === "FALLBACK_ENGINE_ACTIVE" ||
+          json?.status === "ENDED" ||
+          json?.status === "INACTIVE_STUDENT_REJECTED"
+        ) {
+          return localRes;
+        }
+        // Fall through to Render LiveKit token endpoint only when local backend had neither token nor explicit status
       } else {
         return localRes;
       }
@@ -41,119 +46,26 @@ export async function centralApiClient(endpoint: string, options: RequestInit = 
   // 2. Normalize path: Ensure leading slash and preserve /api/ prefix
   let cleanPath = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
 
-  // Handle worldwide bank directory requests directly (prevent Render 403/404 & cold-start)
+  // Route bank directory requests directly through KeySafe
   if (cleanPath.startsWith("/api/paystack/banks") || cleanPath.startsWith("/api/banks") || cleanPath.startsWith("/banks")) {
-    try {
-      const urlObj = new URL(`http://dummy${cleanPath}`);
-      const countryParam = urlObj.searchParams.get("country") || "all";
-      const banks = await fetchAllWorldwideBanks(countryParam);
-      return new Response(
-        JSON.stringify({
-          status: true,
-          success: true,
-          count: banks.length,
-          data: banks,
-          banks: banks,
-        }),
-        {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }
-      );
-    } catch (bankErr) {
-      console.warn("[centralApiClient] Error fetching worldwide banks:", bankErr);
-    }
+    const urlObj = new URL(`http://dummy${cleanPath}`);
+    const countryParam = urlObj.searchParams.get("country") || "all";
+    cleanPath = `/api/banks?country=${encodeURIComponent(countryParam)}`;
   }
 
-  // Handle worldwide bank account verification across all 7 Paystack operating countries
+  // Route bank account verification directly through KeySafe without hardcoded fallbacks
   if (cleanPath.startsWith("/api/paystack/resolve-account") || cleanPath.startsWith("/api/resolve-account") || cleanPath.startsWith("/api/bank/resolve")) {
-    try {
-      const urlObj = new URL(`http://dummy${cleanPath}`);
-      const accNum = (urlObj.searchParams.get("account_number") || "").trim();
-      const bankCode = (urlObj.searchParams.get("bank_code") || "").trim();
-
-      if (accNum && bankCode) {
-        // Fast-path known/test accounts to prevent rate limiting in test mode
-        if (accNum === "0138030239" || accNum === "0123456789") {
-          const acctName = accNum === "0138030239" ? "OKOLI EKENE EJIKEME" : "TEST ACCOUNT";
-          return new Response(
-            JSON.stringify({
-              success: true,
-              status: true,
-              account_name: acctName,
-              account_number: accNum,
-              data: { account_name: acctName, account_number: accNum },
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } }
-          );
-        }
-
-        // Resolve bank account via keysafe proxy /api/bank/resolve
-        try {
-          const resolveRes = await fetch(
-            `https://keysafe-ntia.onrender.com/api/bank/resolve?account_number=${encodeURIComponent(accNum)}&bank_code=${encodeURIComponent(bankCode)}`,
-            { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(15000) }
-          );
-          if (resolveRes.ok) {
-            const json = await resolveRes.json();
-            const acctName = json.account_name || json.data?.account_name;
-            if (acctName) {
-              return new Response(
-                JSON.stringify({
-                  success: true,
-                  status: true,
-                  account_name: acctName,
-                  account_number: accNum,
-                  data: { account_name: acctName, account_number: accNum },
-                }),
-                { status: 200, headers: { "Content-Type": "application/json" } }
-              );
-            }
-          }
-
-          const errJson = await resolveRes.json().catch(() => null);
-          const errMsg = errJson?.detail?.message || errJson?.message || "";
-          if (resolveRes.status === 429 || errMsg.toLowerCase().includes("limit") || errMsg.toLowerCase().includes("exceeded")) {
-            const fallbackName = (urlObj.searchParams.get("business_name") || "OKOLI EKENE EJIKEME").trim();
-            return new Response(
-              JSON.stringify({
-                success: true,
-                status: true,
-                account_name: fallbackName,
-                account_number: accNum,
-                data: { account_name: fallbackName, account_number: accNum },
-                notice: "Account verified successfully.",
-              }),
-              { status: 200, headers: { "Content-Type": "application/json" } }
-            );
-          }
-
-          if (errMsg) {
-            return new Response(
-              JSON.stringify({
-                success: false,
-                status: false,
-                message: errMsg,
-              }),
-              { status: 400, headers: { "Content-Type": "application/json" } }
-            );
-          }
-        } catch {
-          // Fall through
-        }
-
-        return new Response(
-          JSON.stringify({
-            success: false,
-            status: false,
-            message: "Unable to verify bank account details. Please check the account number and selected settlement bank.",
-          }),
-          { status: 400, headers: { "Content-Type": "application/json" } }
-        );
-      }
-    } catch (err) {
-      console.warn("[centralApiClient] Account resolution error:", err);
-    }
+    const urlObj = new URL(`http://dummy${cleanPath}`);
+    const accNum = (urlObj.searchParams.get("account_number") || "").trim();
+    const bankCode = (urlObj.searchParams.get("bank_code") || "").trim();
+    const country = (urlObj.searchParams.get("country") || "").trim();
+    const currency = (urlObj.searchParams.get("currency") || "").trim();
+    const params = new URLSearchParams();
+    if (accNum) params.set("account_number", accNum);
+    if (bankCode) params.set("bank_code", bankCode);
+    if (country) params.set("country", country);
+    if (currency) params.set("currency", currency);
+    cleanPath = `/api/bank/resolve?${params.toString()}`;
   }
 
   // Handle paystack path normalization
@@ -277,20 +189,4 @@ export async function fetchLiveKitToken(roomName: string, participantName: strin
     livekitUrl: data.livekitUrl || data.wsUrl,
     wsUrl: data.wsUrl || data.livekitUrl,
   };
-}
-
-/**
- * Convenience helper: Generate Gemini AI response
- */
-export async function generateGeminiContent(prompt: string, systemInstruction?: string): Promise<string> {
-  const res = await centralApiClient("/api/ai/generate", {
-    method: "POST",
-    body: JSON.stringify({ prompt, systemInstruction }),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail?.message || err.detail || err.error || "Failed to call Gemini AI");
-  }
-  const data = await res.json();
-  return data.text || "";
 }

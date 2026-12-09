@@ -247,10 +247,19 @@ export const canJoinEvent = (
     return true;
   }
 
-  // Private event: must be signed in AND accepted member of the organization
+  // Private event: must be signed in AND accepted member of the organization (or directly invited/admitted by host)
   const user = extra?.currentUser;
   if (extra && user !== undefined) {
     if (!user) return false;
+
+    const directlyAdmitted =
+      (event.attendees ?? []).some(
+        (a) => a.userId === user.id && a.status === "going",
+      ) ||
+      (event.waitingRoom ?? []).some(
+        (w) => w.userId === user.id && w.status === "admitted",
+      );
+    if (directlyAdmitted) return true;
 
     const acceptedOrgMember = isAcceptedOrgMemberForEvent(event, user, {
       organizations: extra.organizations ?? [],

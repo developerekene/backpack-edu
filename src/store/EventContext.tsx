@@ -41,6 +41,7 @@ import {
   admitServerWaitingRoom,
   rejectServerWaitingRoom,
 } from "../lib/webrtcSignaling";
+import { normalizeLiveRoomName } from "../lib/liveClass";
 
 export type {
   AppEvent,
@@ -116,7 +117,16 @@ interface EventContextType {
 
   /** Direct attendance (used for Private events or already-admitted Go Live participants). */
   markAttendance: (eventId: string, attendee: EventAttendeeInput) => void;
-  removeAttendance: (eventId: string, userId: string) => void;
+  removeAttendance: (eventId: string, userId: string) => Promise<void>;
+  inviteUserToPrivateEvent: (
+    eventId: string,
+    participant: {
+      id: string;
+      name: string;
+      email?: string;
+      role?: Role;
+    },
+  ) => Promise<{ ok: boolean; reason?: string }>;
   isAttending: (eventId: string, userId: string) => boolean;
   getAttendees: (eventId: string) => EventAttendee[];
   getAttendanceCount: (eventId: string) => number;
@@ -638,8 +648,15 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
   );
 
   const removeAttendance = useCallback(
-    (eventId: string, userId: string) => {
-      mutateEventInBackend(eventId, (evt) => ({
+    async (eventId: string, userId: string) => {
+      const targetEvent = events.find((e) => e.id === eventId);
+      const targetRoom = normalizeLiveRoomName(targetEvent?.roomName || `evt-${eventId}`);
+      rejectServerWaitingRoom(targetRoom, userId, {
+        eventId,
+        courseId: targetEvent?.courseId,
+      }).catch(() => {});
+
+      await mutateEventInBackend(eventId, (evt) => ({
         ...evt,
         attendees: (evt.attendees ?? []).filter((a) => a.userId !== userId),
         waitingRoom: (evt.waitingRoom ?? []).filter(
@@ -648,7 +665,98 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         updatedAt: new Date().toISOString(),
       }));
     },
-    [mutateEventInBackend],
+    [events, mutateEventInBackend],
+  );
+
+  const inviteUserToPrivateEvent = useCallback(
+    async (
+      eventId: string,
+      participant: {
+        id: string;
+        name: string;
+        email?: string;
+        role?: Role;
+      },
+    ): Promise<{ ok: boolean; reason?: string }> => {
+      const targetEvent = events.find((e) => e.id === eventId);
+      if (!targetEvent) {
+        return { ok: false, reason: "Event not found." };
+      }
+
+      const normalizedEmail = participant.email?.trim().toLowerCase();
+      const alreadyAdmitted = (targetEvent.attendees ?? []).some(
+        (a) =>
+          a.status === "going" &&
+          (a.userId === participant.id ||
+            (Boolean(normalizedEmail) &&
+              a.email?.trim().toLowerCase() === normalizedEmail)),
+      );
+      if (alreadyAdmitted) {
+        return {
+          ok: false,
+          reason: "This user is already invited and admitted to this event.",
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const targetRoom = normalizeLiveRoomName(
+        targetEvent.roomName || `evt-${eventId}`,
+      );
+
+      admitServerWaitingRoom(targetRoom, participant.id, false, {
+        eventId,
+        courseId: targetEvent.courseId,
+      }).catch(() => {});
+
+      await mutateEventInBackend(eventId, (evt) => {
+        const attendees = [...(evt.attendees ?? [])];
+        const existingIdx = attendees.findIndex(
+          (a) => a.userId === participant.id,
+        );
+        const record: EventAttendee = {
+          userId: participant.id,
+          name: participant.name.trim() || participant.email || "Participant",
+          email: participant.email?.trim() || undefined,
+          role: participant.role || "student",
+          status: "going",
+          joinedAt: nowIso,
+        };
+        if (existingIdx >= 0) {
+          attendees[existingIdx] = { ...attendees[existingIdx], ...record };
+        } else {
+          attendees.push(record);
+        }
+
+        const updatedWaiting = (evt.waitingRoom ?? []).map((w) =>
+          w.userId === participant.id
+            ? { ...w, status: "admitted" as const, admittedAt: nowIso }
+            : w,
+        );
+
+        return {
+          ...evt,
+          attendees,
+          waitingRoom: updatedWaiting,
+          updatedAt: nowIso,
+        };
+      });
+
+      const hostName =
+        targetEvent.orgName ||
+        targetEvent.createdBy?.name ||
+        currentUser?.name ||
+        "Event Host";
+      sendDirectNotification(
+        participant.id,
+        "Private Event Invitation",
+        `${hostName} invited you directly to the private event "${targetEvent.title}". You can now enter the event when it goes live.`,
+        "info",
+        `/events/${encodeURIComponent(eventId)}`,
+      ).catch(console.error);
+
+      return { ok: true };
+    },
+    [events, mutateEventInBackend, sendDirectNotification, currentUser?.name],
   );
 
   /* ---------------- Go Live Session & Waiting Room ---------------- */
@@ -727,7 +835,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       const isSpeaker = isGuestSpeakerParticipant(participant);
       const forceRequest = Boolean(options?.forceRequest);
       const targetEvent = events.find((e) => e.id === eventId);
-      const targetRoom = targetEvent?.roomName || `evt-${eventId}`;
+      const targetRoom = normalizeLiveRoomName(targetEvent?.roomName || `evt-${eventId}`);
 
       // Immediately sync waiting request to real-time backend so hosts see it instantly without Firestore lag
       requestServerWaitingRoom(
@@ -806,7 +914,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
   const acceptWaitingRoomUser = useCallback(
     async (eventId: string, userId: string) => {
       const targetEvent = events.find((e) => e.id === eventId);
-      const targetRoom = targetEvent?.roomName || `evt-${eventId}`;
+      const targetRoom = normalizeLiveRoomName(targetEvent?.roomName || `evt-${eventId}`);
       admitServerWaitingRoom(targetRoom, userId, false, {
         eventId,
         courseId: targetEvent?.courseId,
@@ -874,7 +982,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
   const acceptAllWaitingRoom = useCallback(
     async (eventId: string) => {
       const targetEvent = events.find((e) => e.id === eventId);
-      const targetRoom = targetEvent?.roomName || `evt-${eventId}`;
+      const targetRoom = normalizeLiveRoomName(targetEvent?.roomName || `evt-${eventId}`);
       admitServerWaitingRoom(targetRoom, undefined, true, {
         eventId,
         courseId: targetEvent?.courseId,
@@ -936,7 +1044,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
   const rejectWaitingRoomUser = useCallback(
     async (eventId: string, userId: string) => {
       const targetEvent = events.find((e) => e.id === eventId);
-      const targetRoom = targetEvent?.roomName || `evt-${eventId}`;
+      const targetRoom = normalizeLiveRoomName(targetEvent?.roomName || `evt-${eventId}`);
       rejectServerWaitingRoom(targetRoom, userId, {
         eventId,
         courseId: targetEvent?.courseId,
@@ -1169,6 +1277,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       upcomingEvents,
       markAttendance,
       removeAttendance,
+      inviteUserToPrivateEvent,
       isAttending,
       getAttendees,
       getAttendanceCount,
@@ -1201,6 +1310,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       upcomingEvents,
       markAttendance,
       removeAttendance,
+      inviteUserToPrivateEvent,
       isAttending,
       getAttendees,
       getAttendanceCount,

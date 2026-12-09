@@ -5,8 +5,6 @@
  * Nigeria, Ghana, Kenya, South Africa, Côte d'Ivoire, Egypt, and Rwanda.
  */
 
-import rawBanksDirectory from "./paystackBanksDirectory.json";
-
 export interface PaystackCountry {
   id: string;
   name: string;
@@ -38,58 +36,32 @@ export interface PaystackBankRecord {
   type?: string;
 }
 
-// Complete preloaded worldwide bank directory (568 banks)
-export const WORLDWIDE_BANKS_CACHE: PaystackBankRecord[] = (rawBanksDirectory as PaystackBankRecord[]) || [];
+// Empty initial state — banks are fetched directly from KeySafe without static fallbacks
+export const WORLDWIDE_BANKS_CACHE: PaystackBankRecord[] = [];
 
-let memoryCache: PaystackBankRecord[] = WORLDWIDE_BANKS_CACHE;
-let memoryCacheTimestamp = Date.now();
+let memoryCache: PaystackBankRecord[] = [];
+let memoryCacheTimestamp = 0;
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 
 /**
- * Fetch banks for a specific country from Paystack CDN or Render backend
+ * Fetch banks for a specific country directly through KeySafe without fallbacks
  */
-async function fetchCountryBanksFromPaystack(countryId: string): Promise<PaystackBankRecord[]> {
+async function fetchCountryBanksFromKeySafe(countryId: string): Promise<PaystackBankRecord[]> {
   const countryObj = PAYSTACK_SUPPORTED_COUNTRIES.find(
     (c) => c.id === countryId || c.code.toLowerCase() === countryId.toLowerCase()
   );
   const targetId = countryObj ? countryObj.id : countryId;
 
-  // Try direct Paystack CDN first (public, CORS * enabled, zero cold-start delay)
-  try {
-    const res = await fetch(`https://api.paystack.co/bank?country=${encodeURIComponent(targetId)}&perPage=300`, {
-      headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(6000),
-    });
-    if (res.ok) {
-      const json = await res.json();
-      if (json.data && Array.isArray(json.data) && json.data.length > 0) {
-        return json.data.map((b: Record<string, unknown>) => ({
-          id: (b.id as number | string) || `${targetId}-${b.code}`,
-          name: String(b.name || ""),
-          code: String(b.code || ""),
-          slug: String(b.slug || ""),
-          country: String(b.country || (countryObj ? countryObj.name : targetId)),
-          country_code: countryObj ? countryObj.code : "GLOBAL",
-          country_id: targetId,
-          currency: String(b.currency || (countryObj ? countryObj.currency : "USD")),
-          type: String(b.type || ""),
-        }));
-      }
-    }
-  } catch {
-    // Continue to Render proxy
-  }
-
-  // Fallback to Render proxy if direct CDN was unreachable
   try {
     const res = await fetch(`https://keysafe-ntia.onrender.com/api/banks?country=${encodeURIComponent(targetId)}`, {
       headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(15000),
     });
     if (res.ok) {
       const json = await res.json();
-      if (json.data && Array.isArray(json.data) && json.data.length > 0) {
-        return json.data.map((b: Record<string, unknown>) => ({
+      const rows = Array.isArray(json?.data) ? json.data : Array.isArray(json?.banks) ? json.banks : [];
+      if (rows.length > 0) {
+        return rows.map((b: Record<string, unknown>) => ({
           id: (b.id as number | string) || `${targetId}-${b.code}`,
           name: String(b.name || ""),
           code: String(b.code || ""),
@@ -102,80 +74,59 @@ async function fetchCountryBanksFromPaystack(countryId: string): Promise<Paystac
         }));
       }
     }
-  } catch {
-    // Continue to bundled cache
+  } catch (err) {
+    console.warn(`[PaystackBanks] Failed fetching banks for ${targetId} via KeySafe:`, err);
   }
 
-  // Fallback to pre-bundled cache for this country
-  return WORLDWIDE_BANKS_CACHE.filter(
-    (b) => b.country_id === targetId || b.country.toLowerCase() === targetId.toLowerCase()
-  );
+  return [];
 }
 
 /**
- * Fetch all banks worldwide across all supported Paystack operating countries
+ * Fetch all banks worldwide across all supported Paystack operating countries via KeySafe
  */
 export async function fetchAllWorldwideBanks(countryFilter?: string): Promise<PaystackBankRecord[]> {
   const normFilter = (countryFilter || "all").trim().toLowerCase();
 
-  // If specific country requested and not "all"
   if (normFilter && normFilter !== "all") {
     const matchCountry = PAYSTACK_SUPPORTED_COUNTRIES.find(
       (c) => c.id === normFilter || c.code.toLowerCase() === normFilter || c.name.toLowerCase() === normFilter
     );
     if (matchCountry && matchCountry.id !== "all") {
-      const countryBanks = await fetchCountryBanksFromPaystack(matchCountry.id);
-      if (countryBanks.length > 0) return countryBanks;
-      return WORLDWIDE_BANKS_CACHE.filter((b) => b.country_id === matchCountry.id);
+      return await fetchCountryBanksFromKeySafe(matchCountry.id);
     }
   }
 
-  // Check if in-memory cache is fresh
   const now = Date.now();
-  if (memoryCache.length > 300 && now - memoryCacheTimestamp < CACHE_TTL_MS) {
+  if (memoryCache.length > 0 && now - memoryCacheTimestamp < CACHE_TTL_MS) {
     return memoryCache;
   }
 
-  // Fetch all 7 countries in parallel
   const countriesToFetch = PAYSTACK_SUPPORTED_COUNTRIES.filter((c) => c.id !== "all");
-  const fetchPromises = countriesToFetch.map((c) => fetchCountryBanksFromPaystack(c.id));
+  const results = await Promise.allSettled(countriesToFetch.map((c) => fetchCountryBanksFromKeySafe(c.id)));
+  const combined: PaystackBankRecord[] = [];
 
-  try {
-    const results = await Promise.allSettled(fetchPromises);
-    const combined: PaystackBankRecord[] = [];
-
-    results.forEach((r, idx) => {
-      if (r.status === "fulfilled" && Array.isArray(r.value) && r.value.length > 0) {
-        combined.push(...r.value);
-      } else {
-        // Fallback to static records for this country
-        const fallback = WORLDWIDE_BANKS_CACHE.filter(
-          (b) => b.country_id === countriesToFetch[idx].id
-        );
-        combined.push(...fallback);
-      }
-    });
-
-    if (combined.length > 0) {
-      // Deduplicate by country and bank code
-      const seen = new Set<string>();
-      const deduped: PaystackBankRecord[] = [];
-      for (const b of combined) {
-        const key = `${b.country_code || b.country}-${b.code}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          deduped.push(b);
-        }
-      }
-      memoryCache = deduped;
-      memoryCacheTimestamp = now;
-      return deduped;
+  results.forEach((r) => {
+    if (r.status === "fulfilled" && Array.isArray(r.value) && r.value.length > 0) {
+      combined.push(...r.value);
     }
-  } catch (err) {
-    console.warn("[PaystackBanks] Error fetching live worldwide bank directory, using bundled directory:", err);
+  });
+
+  if (combined.length > 0) {
+    const seen = new Set<string>();
+    const deduped: PaystackBankRecord[] = [];
+    for (const b of combined) {
+      const key = `${b.country_code || b.country}-${b.code}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        deduped.push(b);
+      }
+    }
+    memoryCache = deduped;
+    memoryCacheTimestamp = now;
+    return deduped;
   }
 
-  return WORLDWIDE_BANKS_CACHE;
+  return [];
 }
 
 export interface CountryAccountSpec {

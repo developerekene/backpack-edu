@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { LiveKitCall } from "./LiveKitCall";
 import { normalizeLiveRoomName } from "../../lib/liveClass";
-import { markWebRtcRoomActive } from "../../lib/webrtcSignaling";
+import {
+  admitServerWaitingRoom,
+  fetchServerWaitingRoom,
+  markWebRtcRoomActive,
+  rejectServerWaitingRoom,
+} from "../../lib/webrtcSignaling";
+import type { EventWaitingParticipant } from "../../types";
 import {
   X,
   CalendarDays,
@@ -34,6 +40,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { ReportAbuseModal } from "./ReportAbuseModal";
+import { PrivateEventInvitePanel } from "./PrivateEventInvitePanel";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
@@ -51,6 +58,7 @@ import {
 import {
   evaluateEventAvailability,
   evaluateEventRegistrationWindow,
+  formatDateTimeCompact,
   formatEventScheduleSummary,
   formatEventTimeRangeLabel,
   isEventDateToday,
@@ -140,6 +148,9 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     rejectEvent,
     deleteEvent,
     addEventReview,
+    removeAttendance,
+    unregisterFromEvent,
+    getRegisteredUsers,
     getRegistrationCount,
     isRegisteredForEvent,
   } = useEventContext();
@@ -156,6 +167,7 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   const approvalStatus = getEventApprovalStatus(event);
 
   const [isBusy, setIsBusy] = useState(false);
+  const [removingPersonKey, setRemovingPersonKey] = useState<string | null>(null);
   const [copiedModalLink, setCopiedModalLink] = useState<"event" | "register" | null>(null);
 
   const activeParticipantId = currentUser?.id;
@@ -165,12 +177,89 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   );
   const attendanceCount = getAttendanceCount(event.id);
   const registrationSupported = supportsEventRegistration(event);
+  const registeredUsers = getRegisteredUsers(event.id);
   const registrationCount = getRegistrationCount(event.id);
   const isRegistered = Boolean(
     activeParticipantId && isRegisteredForEvent(event.id, activeParticipantId),
   );
-  const waitingStatus = getWaitingRoomStatus(event.id, activeParticipantId);
-  const waitingParticipants = getWaitingParticipants(event.id);
+
+  const admittedPeople = React.useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        userId: string;
+        name: string;
+        email?: string;
+        role?: string;
+        joinedAt?: string;
+        isGuestSpeaker?: boolean;
+      }
+    >();
+    for (const a of event.attendees ?? []) {
+      if (a.status !== "going") continue;
+      map.set(a.userId, {
+        userId: a.userId,
+        name: a.name || a.email || "Participant",
+        email: a.email,
+        role: a.role,
+        joinedAt: a.joinedAt,
+        isGuestSpeaker: a.isGuestSpeaker,
+      });
+    }
+    for (const w of event.waitingRoom ?? []) {
+      if (w.status !== "admitted") continue;
+      if (!map.has(w.userId)) {
+        map.set(w.userId, {
+          userId: w.userId,
+          name: w.name || w.email || "Participant",
+          email: w.email,
+          role: w.role,
+          joinedAt: w.admittedAt || w.requestedAt,
+          isGuestSpeaker: w.isGuestSpeaker,
+        });
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) =>
+        new Date(b.joinedAt || 0).getTime() -
+        new Date(a.joinedAt || 0).getTime(),
+    );
+  }, [event.attendees, event.waitingRoom]);
+  const [serverWaitingList, setServerWaitingList] = useState<EventWaitingParticipant[]>([]);
+  const [serverAdmittedLocally, setServerAdmittedLocally] = useState(false);
+  const [serverRejectedLocally, setServerRejectedLocally] = useState(false);
+  const [resolvedWaitingIds, setResolvedWaitingIds] = useState<
+    Record<string, { status: "admitted" | "rejected"; at: number }>
+  >({});
+
+  const waitingStatus = serverAdmittedLocally
+    ? "admitted"
+    : serverRejectedLocally
+    ? "rejected"
+    : getWaitingRoomStatus(event.id, activeParticipantId);
+  const firestoreWaitingParticipants = getWaitingParticipants(event.id);
+  const waitingParticipants = React.useMemo(() => {
+    const map = new Map<string, EventWaitingParticipant>();
+    const isSuppressed = (userId: string, requestedAt?: string) => {
+      const resolved = resolvedWaitingIds[userId];
+      if (!resolved) return false;
+      return new Date(requestedAt || 0).getTime() <= resolved.at;
+    };
+    for (const wp of firestoreWaitingParticipants) {
+      if (!isSuppressed(wp.userId, wp.requestedAt)) {
+        map.set(wp.userId, wp);
+      }
+    }
+    for (const sw of serverWaitingList) {
+      if (!isSuppressed(sw.userId, sw.requestedAt)) {
+        const existing = map.get(sw.userId);
+        map.set(sw.userId, existing ? { ...existing, ...sw, name: sw.name || existing.name } : sw);
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => new Date(a.requestedAt || 0).getTime() - new Date(b.requestedAt || 0).getTime(),
+    );
+  }, [firestoreWaitingParticipants, serverWaitingList, resolvedWaitingIds]);
   const roomSlug = normalizeLiveRoomName(event.roomName || `evt-${event.id}`);
   const [isLiveStageOpen, setIsLiveStageOpen] = useState(false);
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
@@ -229,6 +318,8 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
         room: roomSlug,
         userId: `evt_modal_${Math.random().toString(36).slice(2, 8)}`,
         watcherOnly: "1",
+        role: isHostUser ? "instructor" : "student",
+        isHost: isHostUser ? "1" : "0",
         eventId: event.id,
       });
       if (event.courseId) esQs.set("courseId", event.courseId);
@@ -236,13 +327,80 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
       es.onmessage = (msgEvt) => {
         if (!active) return;
         try {
-          const msg = JSON.parse(msgEvt.data);
+          const msg = JSON.parse(msgEvt.data) as {
+            type?: string;
+            status?: string;
+            roomStatus?: string;
+            hostPresent?: boolean;
+            waiting?: Array<{
+              userId: string;
+              name: string;
+              email?: string;
+              role?: string;
+              isGuestSpeaker?: boolean;
+              requestedAt?: number;
+            }>;
+            userId?: string;
+            admittedUserIds?: string[];
+            all?: boolean;
+          };
           if (msg.type === "init") {
             setServerRoomActive(msg.roomStatus === "active" && msg.hostPresent !== false);
+            if (Array.isArray(msg.waiting)) {
+              setServerWaitingList(
+                msg.waiting.map((w) => ({
+                  userId: w.userId,
+                  name: w.name,
+                  email: w.email,
+                  role: (w.isGuestSpeaker ? "guest_speaker" : w.role || "guest") as EventWaitingParticipant["role"],
+                  isGuestSpeaker: Boolean(w.isGuestSpeaker),
+                  sessionId: event.liveSessionId,
+                  requestedAt: w.requestedAt ? new Date(w.requestedAt).toISOString() : new Date().toISOString(),
+                  status: "waiting",
+                })),
+              );
+            }
           } else if (msg.type === "room-status") {
             setServerRoomActive(msg.status === "active" && msg.hostPresent !== false);
           } else if (msg.type === "room-ended") {
             setServerRoomActive(false);
+          } else if (msg.type === "waiting-room-updated" && Array.isArray(msg.waiting)) {
+            setServerWaitingList(
+              msg.waiting.map((w) => ({
+                userId: w.userId,
+                name: w.name,
+                email: w.email,
+                role: (w.isGuestSpeaker ? "guest_speaker" : w.role || "guest") as EventWaitingParticipant["role"],
+                isGuestSpeaker: Boolean(w.isGuestSpeaker),
+                sessionId: event.liveSessionId,
+                requestedAt: w.requestedAt ? new Date(w.requestedAt).toISOString() : new Date().toISOString(),
+                status: "waiting",
+              })),
+            );
+          } else if (msg.type === "waiting-room-admitted") {
+            const admittedIds = Array.isArray(msg.admittedUserIds) ? msg.admittedUserIds : [];
+            if (
+              msg.all ||
+              (activeParticipantId && (msg.userId === activeParticipantId || admittedIds.includes(activeParticipantId)))
+            ) {
+              setServerAdmittedLocally(true);
+              setServerRejectedLocally(false);
+              setServerRoomActive(true);
+            }
+            if (msg.all) {
+              setServerWaitingList([]);
+            } else if (msg.userId || admittedIds.length > 0) {
+              const removeSet = new Set<string>([...admittedIds, ...(msg.userId ? [msg.userId] : [])]);
+              setServerWaitingList((prev) => prev.filter((p) => !removeSet.has(p.userId)));
+            }
+          } else if (msg.type === "waiting-room-rejected") {
+            if (activeParticipantId && msg.userId === activeParticipantId) {
+              setServerAdmittedLocally(false);
+              setServerRejectedLocally(true);
+            }
+            if (msg.userId) {
+              setServerWaitingList((prev) => prev.filter((p) => p.userId !== msg.userId));
+            }
           }
         } catch {
           /* ignore */
@@ -250,11 +408,50 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
       };
     }
 
+    const syncServerWaiting = () => {
+      fetchServerWaitingRoom(roomSlug, {
+        eventId: event.id,
+        courseId: event.courseId,
+      })
+        .then((res) => {
+          if (!active) return;
+          if (Array.isArray(res?.waiting)) {
+            setServerWaitingList(
+              res.waiting.map((w) => ({
+                userId: w.userId,
+                name: w.name,
+                email: w.email,
+                role: (w.isGuestSpeaker ? "guest_speaker" : w.role || "guest") as EventWaitingParticipant["role"],
+                isGuestSpeaker: Boolean(w.isGuestSpeaker),
+                sessionId: event.liveSessionId,
+                requestedAt: w.requestedAt ? new Date(w.requestedAt).toISOString() : new Date().toISOString(),
+                status: "waiting",
+              })),
+            );
+          }
+          if (activeParticipantId && Array.isArray(res?.all)) {
+            const mine = res.all.find((entry) => entry.userId === activeParticipantId);
+            if (mine?.status === "admitted") {
+              setServerAdmittedLocally(true);
+              setServerRejectedLocally(false);
+            } else if (mine?.status === "rejected") {
+              setServerAdmittedLocally(false);
+              setServerRejectedLocally(true);
+            }
+          }
+        })
+        .catch(() => {});
+    };
+
+    syncServerWaiting();
+    const pollTimer = window.setInterval(syncServerWaiting, 6_000);
+
     return () => {
       active = false;
       es?.close();
+      window.clearInterval(pollTimer);
     };
-  }, [roomSlug, event.id, event.courseId]);
+  }, [roomSlug, event.id, event.courseId, event.liveSessionId, isHostUser, activeParticipantId]);
 
   const isLiveSessionActive = isOrganizer || isSuperAdmin
     ? Boolean(event.liveSessionActive) || serverRoomActive
@@ -397,6 +594,8 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     );
 
     setIsBusy(true);
+    setServerAdmittedLocally(false);
+    setServerRejectedLocally(false);
     await requestJoinEvent(
       event.id,
       {
@@ -413,6 +612,8 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   const handleLeave = async () => {
     if (!activeParticipantId) return;
     setIsBusy(true);
+    setServerAdmittedLocally(false);
+    setServerRejectedLocally(false);
     await leaveWaitingRoom(event.id, activeParticipantId);
     setIsBusy(false);
   };
@@ -661,6 +862,147 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
             </p>
           </div>
 
+          {/* ---------------- ORGANIZER: PRIVATE EVENT DIRECT INVITE ---------------- */}
+          {isHostUser && eventType === "private" && (
+            <PrivateEventInvitePanel event={event} />
+          )}
+
+          {/* ---------------- ORGANIZER: ADMITTED & ATTENDING PEOPLE ---------------- */}
+          {isHostUser && (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-800/60 p-4 sm:p-5 space-y-3.5">
+              <div>
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <UserCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  Admitted &amp; Attending ({admittedPeople.length})
+                </h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  People admitted or directly invited to this event. Remove anyone at any time.
+                </p>
+              </div>
+
+              {admittedPeople.length === 0 ? (
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/60 p-3.5 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No admitted attendees yet.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                  {admittedPeople.map((person) => {
+                    const rowKey = `admitted:${person.userId}`;
+                    const isRemoving = removingPersonKey === rowKey;
+                    return (
+                      <div
+                        key={person.userId}
+                        className="flex flex-wrap items-center justify-between gap-2.5 bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/70 rounded-xl px-3.5 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                            {person.name}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            <span className="capitalize">
+                              {person.isGuestSpeaker ||
+                              person.role === "guest_speaker"
+                                ? "Guest Speaker"
+                                : person.role || "Participant"}
+                            </span>
+                            {person.email ? ` · ${person.email}` : ""}
+                            {person.joinedAt
+                              ? ` · ${formatDateTimeCompact(new Date(person.joinedAt))}`
+                              : ""}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isRemoving}
+                          onClick={async () => {
+                            setRemovingPersonKey(rowKey);
+                            try {
+                              setResolvedWaitingIds((prev) => {
+                                const next = { ...prev };
+                                delete next[person.userId];
+                                return next;
+                              });
+                              await removeAttendance(event.id, person.userId);
+                            } finally {
+                              setRemovingPersonKey(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-500/10 hover:bg-red-100 dark:hover:bg-red-500/20 disabled:opacity-50 text-red-600 dark:text-red-400 text-[11px] font-bold transition shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>{isRemoving ? "Removing..." : "Remove"}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ---------------- ORGANIZER: REGISTERED ATTENDEES ---------------- */}
+          {isHostUser && (registrationSupported || registeredUsers.length > 0) && (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-800/60 p-4 sm:p-5 space-y-3.5">
+              <div>
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <UserPlus className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                  Registered Attendees ({registrationCount})
+                </h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Users who registered before the event start time.
+                </p>
+              </div>
+
+              {registeredUsers.length === 0 ? (
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/60 p-3.5 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No registered attendees yet.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                  {registeredUsers.map((reg) => {
+                    const rowKey = `reg:${reg.userId}`;
+                    const isRemoving = removingPersonKey === rowKey;
+                    return (
+                      <div
+                        key={reg.userId}
+                        className="flex flex-wrap items-center justify-between gap-2.5 bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/70 rounded-xl px-3.5 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                            {reg.name}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            <span className="capitalize">{reg.role || "student"}</span>
+                            {reg.email ? ` · ${reg.email}` : ""}
+                            {reg.registeredAt
+                              ? ` · ${formatDateTimeCompact(new Date(reg.registeredAt))}`
+                              : ""}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isRemoving}
+                          onClick={async () => {
+                            setRemovingPersonKey(rowKey);
+                            try {
+                              await unregisterFromEvent(event.id, reg.userId);
+                            } finally {
+                              setRemovingPersonKey(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-500/10 hover:bg-red-100 dark:hover:bg-red-500/20 disabled:opacity-50 text-red-600 dark:text-red-400 text-[11px] font-bold transition shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>{isRemoving ? "Removing..." : "Remove"}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* ---------------- ORGANIZER WAITING ROOM MODERATION ---------------- */}
           {isHostUser && (eventType === "go_live" || waitingParticipants.length > 0) && (
             <div className="rounded-2xl border border-[#0078d4]/25 bg-[#f0f7fd] dark:bg-[#132838] p-4 sm:p-5 space-y-4">
@@ -681,6 +1023,17 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                     disabled={isBusy}
                     onClick={async () => {
                       setIsBusy(true);
+                      const nowPlus = Date.now() + 1500;
+                      const resolved: Record<string, { status: "admitted"; at: number }> = {};
+                      waitingParticipants.forEach((wp) => {
+                        resolved[wp.userId] = { status: "admitted", at: nowPlus };
+                      });
+                      setResolvedWaitingIds((prev) => ({ ...prev, ...resolved }));
+                      setServerWaitingList([]);
+                      await admitServerWaitingRoom(roomSlug, undefined, true, {
+                        eventId: event.id,
+                        courseId: event.courseId,
+                      });
                       await acceptAllWaitingRoom(event.id);
                       setIsBusy(false);
                     }}
@@ -722,6 +1075,15 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                           disabled={isBusy}
                           onClick={async () => {
                             setIsBusy(true);
+                            setResolvedWaitingIds((prev) => ({
+                              ...prev,
+                              [wp.userId]: { status: "admitted", at: Date.now() + 1500 },
+                            }));
+                            setServerWaitingList((prev) => prev.filter((p) => p.userId !== wp.userId));
+                            await admitServerWaitingRoom(roomSlug, wp.userId, false, {
+                              eventId: event.id,
+                              courseId: event.courseId,
+                            });
                             await acceptWaitingRoomUser(event.id, wp.userId);
                             setIsBusy(false);
                           }}
@@ -735,6 +1097,15 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                           disabled={isBusy}
                           onClick={async () => {
                             setIsBusy(true);
+                            setResolvedWaitingIds((prev) => ({
+                              ...prev,
+                              [wp.userId]: { status: "rejected", at: Date.now() + 1500 },
+                            }));
+                            setServerWaitingList((prev) => prev.filter((p) => p.userId !== wp.userId));
+                            await rejectServerWaitingRoom(roomSlug, wp.userId, {
+                              eventId: event.id,
+                              courseId: event.courseId,
+                            });
                             await rejectWaitingRoomUser(event.id, wp.userId);
                             setIsBusy(false);
                           }}
@@ -1326,6 +1697,37 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
                   Join Waiting Room
                 </button>
               )
+            ) : currentUser && (attending || waitingStatus === "admitted") ? (
+              !isLiveSessionActive ? (
+                <button
+                  type="button"
+                  disabled
+                  className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-sm font-semibold cursor-not-allowed"
+                >
+                  <Hourglass className="w-4 h-4" />
+                  Waiting for Host to Start Event
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleEnterLiveRoom}
+                    className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition shadow-sm cursor-pointer"
+                  >
+                    <Video className="w-4 h-4" />
+                    Enter Live Event
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={handleLeave}
+                    className="inline-flex items-center justify-center gap-1 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                  >
+                    Leave
+                  </button>
+                </>
+              )
             ) : (
               /* ---- PRIVATE EVENT: Admittance via Invite Link Only ---- */
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 py-1">
@@ -1349,6 +1751,45 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
             courseId={event.courseId}
             eventId={event.id}
             eventTitle={event.title}
+            waitingParticipants={waitingParticipants}
+            onAcceptWaitingUser={async (uid) => {
+              setResolvedWaitingIds((prev) => ({
+                ...prev,
+                [uid]: { status: "admitted", at: Date.now() + 1500 },
+              }));
+              setServerWaitingList((prev) => prev.filter((p) => p.userId !== uid));
+              await admitServerWaitingRoom(roomSlug, uid, false, {
+                eventId: event.id,
+                courseId: event.courseId,
+              });
+              await acceptWaitingRoomUser(event.id, uid);
+            }}
+            onRejectWaitingUser={async (uid) => {
+              setResolvedWaitingIds((prev) => ({
+                ...prev,
+                [uid]: { status: "rejected", at: Date.now() + 1500 },
+              }));
+              setServerWaitingList((prev) => prev.filter((p) => p.userId !== uid));
+              await rejectServerWaitingRoom(roomSlug, uid, {
+                eventId: event.id,
+                courseId: event.courseId,
+              });
+              await rejectWaitingRoomUser(event.id, uid);
+            }}
+            onAcceptAllWaiting={async () => {
+              const nowPlus = Date.now() + 1500;
+              const resolved: Record<string, { status: "admitted"; at: number }> = {};
+              waitingParticipants.forEach((wp) => {
+                resolved[wp.userId] = { status: "admitted", at: nowPlus };
+              });
+              setResolvedWaitingIds((prev) => ({ ...prev, ...resolved }));
+              setServerWaitingList([]);
+              await admitServerWaitingRoom(roomSlug, undefined, true, {
+                eventId: event.id,
+                courseId: event.courseId,
+              });
+              await acceptAllWaitingRoom(event.id);
+            }}
             onLeaveOnly={() => setIsLiveStageOpen(false)}
             onClose={() => setIsLiveStageOpen(false)}
           />
