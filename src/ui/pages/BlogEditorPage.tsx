@@ -35,6 +35,7 @@ import {
   plainTextFromHtml,
 } from "../../lib/blogStore";
 import { getBlogApprovalStatus, isSuperAdminUser } from "../../lib/approval";
+import { compressBannerImage } from "../../lib/upload";
 import {
   BlogAttachmentItem,
   BlogMediaItem,
@@ -303,34 +304,59 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
     createdAt: editingPost?.createdAt || new Date().toISOString(),
   };
 
-  const handleCoverUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleCoverUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     if (file.size > 10 * 1024 * 1024) {
       setErrorMsg("Cover image must be under 10MB.");
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => setCoverImage(String(reader.result || ""));
-    reader.readAsDataURL(file);
-    e.target.value = "";
+    setErrorMsg(null);
+    try {
+      const compressed = await compressBannerImage(file, 1200, 630, 0.8);
+      if (compressed) setCoverImage(compressed);
+    } catch {
+      setErrorMsg("Could not process cover image. Please try another file.");
+    }
   };
 
-  const handleMediaFileUpload = (
+  const handleMediaFileUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
     targetType: "image" | "video",
   ) => {
     const files = Array.from(e.target.files || []);
+    e.target.value = "";
     if (files.length === 0) return;
     setErrorMsg(null);
 
-    files.forEach((file) => {
+    for (const file of files) {
       if (file.size > 12 * 1024 * 1024) {
         setErrorMsg(
           `"${file.name}" exceeds 12MB. For larger videos, paste a YouTube, Vimeo, or MP4 URL.`,
         );
-        return;
+        continue;
       }
+      if (targetType === "image") {
+        try {
+          const compressed = await compressBannerImage(file, 1200, 900, 0.78);
+          if (!compressed) continue;
+          const item: BlogMediaItem = {
+            id: `med_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            type: "image",
+            url: compressed,
+            name: file.name,
+            caption: "",
+          };
+          setMedia((prev) =>
+            mediaLayout === "slideshow" ? [...prev, item] : [item],
+          );
+        } catch {
+          setErrorMsg(`Could not process "${file.name}".`);
+        }
+        continue;
+      }
+
       const reader = new FileReader();
       reader.onload = () => {
         const result = String(reader.result || "");
@@ -347,20 +373,40 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
         );
       };
       reader.readAsDataURL(file);
-    });
-    e.target.value = "";
+    }
   };
 
-  const handleAttachmentUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAttachmentUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
+    e.target.value = "";
     if (files.length === 0) return;
     setErrorMsg(null);
 
-    files.forEach((file) => {
+    for (const file of files) {
       if (file.size > 10 * 1024 * 1024) {
         setErrorMsg(`"${file.name}" exceeds the 10MB attachment limit.`);
-        return;
+        continue;
       }
+      if (file.type.startsWith("image/")) {
+        try {
+          const compressed = await compressBannerImage(file, 1200, 900, 0.78);
+          if (!compressed) continue;
+          setAttachments((prev) => [
+            ...prev,
+            {
+              id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              name: file.name,
+              url: compressed,
+              size: file.size,
+              mimeType: "image/jpeg",
+            },
+          ]);
+        } catch {
+          setErrorMsg(`Could not process "${file.name}".`);
+        }
+        continue;
+      }
+
       const reader = new FileReader();
       reader.onload = () => {
         const result = String(reader.result || "");
@@ -377,8 +423,7 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
         ]);
       };
       reader.readAsDataURL(file);
-    });
-    e.target.value = "";
+    }
   };
 
   const handleAddMediaUrl = () => {

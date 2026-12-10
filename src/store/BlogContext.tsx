@@ -1,7 +1,25 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from "react";
+import {
+  arrayRemove,
+  arrayUnion,
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  increment,
+  onSnapshot,
+  setDoc,
+} from "firebase/firestore";
 import { BlogComment, BlogPost } from "../types";
 import { BLOG_STORAGE_KEY, INITIAL_SAMPLE_POSTS } from "../lib/blogStore";
 import { isSuperAdminUser } from "../lib/approval";
+import {
+  db,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaError,
+  triggerFirestoreQuotaCooldown,
+  warnFirestoreQuotaOnce,
+} from "../lib/firebase";
 import { useAuth } from "./AuthContext";
 
 interface BlogContextValue {
@@ -22,6 +40,62 @@ interface BlogContextValue {
 }
 
 const BlogContext = createContext<BlogContextValue | undefined>(undefined);
+
+const BLOG_COLLECTION_PARENT = "backpack";
+const BLOG_COLLECTION_DOC = "platform_blog";
+const BLOG_COLLECTION_SUB = "posts";
+
+function getBlogPostsCollection() {
+  return collection(db, BLOG_COLLECTION_PARENT, BLOG_COLLECTION_DOC, BLOG_COLLECTION_SUB);
+}
+
+function getBlogPostDoc(postId: string) {
+  return doc(db, BLOG_COLLECTION_PARENT, BLOG_COLLECTION_DOC, BLOG_COLLECTION_SUB, postId);
+}
+
+function sanitizeForFirestore<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => sanitizeForFirestore(item)) as unknown as T;
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = sanitizeForFirestore(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function normalizeBlogPost(raw: Record<string, unknown>, fallbackId: string): BlogPost {
+  const id = String(raw.id || fallbackId);
+  const approvalStatus =
+    raw.approvalStatus === "approved" ||
+    raw.approvalStatus === "rejected" ||
+    raw.approvalStatus === "pending"
+      ? raw.approvalStatus
+      : id === "post_welcome_journal"
+        ? "approved"
+        : "pending";
+  return {
+    ...(raw as unknown as BlogPost),
+    id,
+    likes: Array.isArray(raw.likes) ? (raw.likes as string[]) : [],
+    comments: Array.isArray(raw.comments) ? (raw.comments as BlogComment[]) : [],
+    sharesCount: Number(raw.sharesCount || 0),
+    approvalStatus,
+  };
+}
+
+function sortBlogPostsDesc(list: BlogPost[]): BlogPost[] {
+  return [...list].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
+}
 
 function readLocalBlogPosts(): BlogPost[] | null {
   try {
@@ -66,22 +140,57 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return INITIAL_SAMPLE_POSTS;
   });
   const [isLoadingBlog, setIsLoadingBlog] = useState<boolean>(false);
+  const hasSeededFirestoreRef = useRef<boolean>(false);
+
+  const handleFirestoreError = useCallback((err: unknown, context: string) => {
+    if (isFirestoreQuotaError(err)) {
+      triggerFirestoreQuotaCooldown();
+      warnFirestoreQuotaOnce(context);
+      return;
+    }
+    console.warn(`Firestore blog sync error (${context}):`, err);
+  }, []);
+
+  const syncPostToFirestore = useCallback(
+    async (post: BlogPost) => {
+      if (isFirestoreQuotaCooldownActive()) return;
+      try {
+        await setDoc(getBlogPostDoc(post.id), sanitizeForFirestore(post));
+      } catch (err) {
+        handleFirestoreError(err, `setDoc(${post.id})`);
+      }
+    },
+    [handleFirestoreError],
+  );
 
   const refreshPosts = useCallback(async () => {
     setIsLoadingBlog(true);
     try {
+      if (!isFirestoreQuotaCooldownActive()) {
+        try {
+          const snap = await getDocs(getBlogPostsCollection());
+          if (!snap.empty) {
+            const firestorePosts = sortBlogPostsDesc(
+              snap.docs.map((d) => normalizeBlogPost(d.data(), d.id)),
+            );
+            setPosts(firestorePosts);
+            writeLocalBlogPosts(firestorePosts);
+            return;
+          }
+        } catch (err) {
+          handleFirestoreError(err, "refreshPosts.getDocs");
+        }
+      }
+
       const res = await fetch("/api/blog/posts");
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.posts) && data.posts.length > 0) {
-          // Merge backend posts with any local-only posts created offline
           const localPosts = readLocalBlogPosts() || [];
           const mergedMap = new Map<string, BlogPost>();
           for (const lp of localPosts) mergedMap.set(lp.id, lp);
           for (const sp of data.posts as BlogPost[]) mergedMap.set(sp.id, sp);
-          const merged = Array.from(mergedMap.values()).sort(
-            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-          );
+          const merged = sortBlogPostsDesc(Array.from(mergedMap.values()));
           setPosts(merged);
           writeLocalBlogPosts(merged);
         }
@@ -91,31 +200,46 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     } finally {
       setIsLoadingBlog(false);
     }
-  }, []);
+  }, [handleFirestoreError]);
 
   useEffect(() => {
     let active = true;
-    fetch("/api/blog/posts")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!active || !data || !Array.isArray(data.posts) || data.posts.length === 0) return;
-        const localPosts = readLocalBlogPosts() || [];
-        const mergedMap = new Map<string, BlogPost>();
-        for (const lp of localPosts) mergedMap.set(lp.id, lp);
-        for (const sp of data.posts as BlogPost[]) mergedMap.set(sp.id, sp);
-        const merged = Array.from(mergedMap.values()).sort(
-          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    let unsubscribe: (() => void) | undefined;
+
+    if (!isFirestoreQuotaCooldownActive()) {
+      try {
+        unsubscribe = onSnapshot(
+          getBlogPostsCollection(),
+          (snap) => {
+            if (!active) return;
+            if (!snap.empty) {
+              const firestorePosts = sortBlogPostsDesc(
+                snap.docs.map((d) => normalizeBlogPost(d.data(), d.id)),
+              );
+              setPosts(firestorePosts);
+              writeLocalBlogPosts(firestorePosts);
+            } else if (!hasSeededFirestoreRef.current) {
+              hasSeededFirestoreRef.current = true;
+              const seedPosts = readLocalBlogPosts() || INITIAL_SAMPLE_POSTS;
+              seedPosts.forEach((p) => {
+                void syncPostToFirestore(p);
+              });
+            }
+          },
+          (err) => {
+            handleFirestoreError(err, "blog.posts.onSnapshot");
+          },
         );
-        setPosts(merged);
-        writeLocalBlogPosts(merged);
-      })
-      .catch(() => {
-        /* Static/offline mode: localStorage remains source of truth */
-      });
+      } catch (err) {
+        handleFirestoreError(err, "blog.posts.subscribe");
+      }
+    }
+
     return () => {
       active = false;
+      if (unsubscribe) unsubscribe();
     };
-  }, []);
+  }, [handleFirestoreError, syncPostToFirestore]);
 
   const createPost = async (
     draft: Omit<BlogPost, "id" | "likes" | "comments" | "sharesCount" | "createdAt" | "updatedAt">,
@@ -146,6 +270,8 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return next;
     });
 
+    await syncPostToFirestore(newPost);
+
     try {
       const res = await fetch("/api/blog/posts", {
         method: "POST",
@@ -167,7 +293,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }
       }
     } catch {
-      /* localStorage already persisted */
+      /* localStorage and Firestore already persisted */
     }
 
     return newPost;
@@ -187,6 +313,11 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           rejectionReason: undefined,
         };
 
+    const existing = posts.find((p) => p.id === postId);
+    const updatedPost: BlogPost | null = existing
+      ? { ...existing, ...forcedUpdates, updatedAt }
+      : null;
+
     setPosts((prev) => {
       const next = prev.map((p) =>
         p.id === postId ? { ...p, ...forcedUpdates, updatedAt } : p,
@@ -194,6 +325,10 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       writeLocalBlogPosts(next);
       return next;
     });
+
+    if (updatedPost) {
+      await syncPostToFirestore(updatedPost);
+    }
 
     try {
       await fetch(`/api/blog/posts/${encodeURIComponent(postId)}`, {
@@ -207,7 +342,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }),
       });
     } catch {
-      /* localStorage already persisted */
+      /* localStorage and Firestore already persisted */
     }
   };
 
@@ -215,6 +350,19 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (!currentUser || !isSuperAdminUser(currentUser)) return;
     const now = new Date().toISOString();
     const approvedBy = currentUser?.name || currentUser?.email || "Super Admin";
+    const existing = posts.find((p) => p.id === postId);
+    const updatedPost: BlogPost | null = existing
+      ? {
+          ...existing,
+          approvalStatus: "approved",
+          approvedAt: now,
+          approvedBy,
+          rejectedAt: undefined,
+          rejectionReason: undefined,
+          updatedAt: now,
+        }
+      : null;
+
     setPosts((prev) => {
       const next = prev.map((p) =>
         p.id === postId
@@ -233,6 +381,10 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return next;
     });
 
+    if (updatedPost) {
+      await syncPostToFirestore(updatedPost);
+    }
+
     try {
       await fetch(`/api/blog/posts/${encodeURIComponent(postId)}/approve`, {
         method: "POST",
@@ -244,7 +396,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }),
       });
     } catch {
-      /* localStorage persisted */
+      /* localStorage and Firestore persisted */
     }
   };
 
@@ -253,6 +405,19 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const now = new Date().toISOString();
     const cleanReason =
       reason?.trim() || "Post did not meet platform editorial guidelines.";
+    const existing = posts.find((p) => p.id === postId);
+    const updatedPost: BlogPost | null = existing
+      ? {
+          ...existing,
+          approvalStatus: "rejected",
+          rejectedAt: now,
+          rejectionReason: cleanReason,
+          approvedAt: undefined,
+          approvedBy: undefined,
+          updatedAt: now,
+        }
+      : null;
+
     setPosts((prev) => {
       const next = prev.map((p) =>
         p.id === postId
@@ -271,6 +436,10 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return next;
     });
 
+    if (updatedPost) {
+      await syncPostToFirestore(updatedPost);
+    }
+
     try {
       await fetch(`/api/blog/posts/${encodeURIComponent(postId)}/reject`, {
         method: "POST",
@@ -282,7 +451,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }),
       });
     } catch {
-      /* localStorage persisted */
+      /* localStorage and Firestore persisted */
     }
   };
 
@@ -294,24 +463,35 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return next;
     });
 
+    if (!isFirestoreQuotaCooldownActive()) {
+      try {
+        await deleteDoc(getBlogPostDoc(postId));
+      } catch (err) {
+        handleFirestoreError(err, `deleteDoc(${postId})`);
+      }
+    }
+
     try {
       await fetch(`/api/blog/posts/${encodeURIComponent(postId)}`, {
         method: "DELETE",
       });
     } catch {
-      /* localStorage already persisted */
+      /* localStorage and Firestore already persisted */
     }
   };
 
   const toggleLike = async (postId: string, userId: string) => {
     if (!currentUser || !userId) return;
+    const existing = posts.find((p) => p.id === postId);
+    const hasLiked = existing ? existing.likes.includes(userId) : false;
+
     setPosts((prev) => {
       const next = prev.map((p) => {
         if (p.id !== postId) return p;
-        const hasLiked = p.likes.includes(userId);
+        const currentlyLiked = p.likes.includes(userId);
         return {
           ...p,
-          likes: hasLiked
+          likes: currentlyLiked
             ? p.likes.filter((id) => id !== userId)
             : [...p.likes, userId],
         };
@@ -320,6 +500,18 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return next;
     });
 
+    if (!isFirestoreQuotaCooldownActive()) {
+      try {
+        await setDoc(
+          getBlogPostDoc(postId),
+          { likes: hasLiked ? arrayRemove(userId) : arrayUnion(userId) },
+          { merge: true },
+        );
+      } catch (err) {
+        handleFirestoreError(err, `toggleLike(${postId})`);
+      }
+    }
+
     try {
       await fetch(`/api/blog/posts/${encodeURIComponent(postId)}/like`, {
         method: "POST",
@@ -327,7 +519,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         body: JSON.stringify({ userId }),
       });
     } catch {
-      /* localStorage already persisted */
+      /* localStorage and Firestore already persisted */
     }
   };
 
@@ -353,6 +545,18 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return next;
     });
 
+    if (!isFirestoreQuotaCooldownActive()) {
+      try {
+        await setDoc(
+          getBlogPostDoc(postId),
+          { comments: arrayUnion(sanitizeForFirestore(newComment)) },
+          { merge: true },
+        );
+      } catch (err) {
+        handleFirestoreError(err, `addComment(${postId})`);
+      }
+    }
+
     try {
       await fetch(`/api/blog/posts/${encodeURIComponent(postId)}/comments`, {
         method: "POST",
@@ -360,12 +564,17 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         body: JSON.stringify(newComment),
       });
     } catch {
-      /* localStorage already persisted */
+      /* localStorage and Firestore already persisted */
     }
   };
 
   const deleteComment = async (postId: string, commentId: string) => {
     if (!currentUser) return;
+    const existing = posts.find((p) => p.id === postId);
+    const nextComments = existing
+      ? existing.comments.filter((c) => c.id !== commentId)
+      : [];
+
     setPosts((prev) => {
       const next = prev.map((p) =>
         p.id === postId
@@ -376,13 +585,25 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return next;
     });
 
+    if (!isFirestoreQuotaCooldownActive() && existing) {
+      try {
+        await setDoc(
+          getBlogPostDoc(postId),
+          { comments: sanitizeForFirestore(nextComments) },
+          { merge: true },
+        );
+      } catch (err) {
+        handleFirestoreError(err, `deleteComment(${postId})`);
+      }
+    }
+
     try {
       await fetch(
         `/api/blog/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
         { method: "DELETE" },
       );
     } catch {
-      /* localStorage already persisted */
+      /* localStorage and Firestore already persisted */
     }
   };
 
@@ -396,12 +617,24 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return next;
     });
 
+    if (!isFirestoreQuotaCooldownActive()) {
+      try {
+        await setDoc(
+          getBlogPostDoc(postId),
+          { sharesCount: increment(1) },
+          { merge: true },
+        );
+      } catch (err) {
+        handleFirestoreError(err, `recordShare(${postId})`);
+      }
+    }
+
     try {
       await fetch(`/api/blog/posts/${encodeURIComponent(postId)}/share`, {
         method: "POST",
       });
     } catch {
-      /* localStorage already persisted */
+      /* localStorage and Firestore already persisted */
     }
   };
 

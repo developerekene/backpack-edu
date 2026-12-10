@@ -12,6 +12,7 @@ import {
   BookOpen,
   Tag,
   Bookmark,
+  FolderKanban,
 } from "lucide-react";
 import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
@@ -242,16 +243,25 @@ export const Blog: React.FC = () => {
           </p>
         </div>
 
-        {currentUser && (
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full md:w-auto shrink-0">
+          {currentUser && (
+            <Link
+              to="/blog/manage"
+              className="w-full sm:w-auto px-4 py-3 sm:py-2.5 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 hover:border-[#0078d4] text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold transition flex items-center justify-center space-x-2 cursor-pointer font-heading"
+            >
+              <FolderKanban className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+              <span>Manage All Blogs</span>
+            </Link>
+          )}
           <button
             type="button"
             onClick={() => openCreatePage("none")}
-            className="w-full md:w-auto px-4 py-3 sm:py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs sm:text-sm font-bold transition shadow-xs flex items-center justify-center space-x-2 shrink-0 cursor-pointer font-heading"
+            className="w-full sm:w-auto px-4 py-3 sm:py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs sm:text-sm font-bold transition shadow-xs flex items-center justify-center space-x-2 shrink-0 cursor-pointer font-heading"
           >
             <PenSquare className="w-4 h-4" />
-            <span>Write a Post</span>
+            <span>{currentUser ? "Write a Post" : "Sign In to Post"}</span>
           </button>
-        )}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
