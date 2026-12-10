@@ -1159,6 +1159,7 @@ export interface AppEvent {
   courseId?: string;
   courseTitle?: string;
   courseType?: string;
+  privateAudience?: "anyone_invited" | "org_affiliates" | "course";
   mode?: "online";
   facilitatorId?: string;
   facilitatorName?: string;

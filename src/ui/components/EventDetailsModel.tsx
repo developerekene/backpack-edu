@@ -264,6 +264,7 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
   const [isLiveStageOpen, setIsLiveStageOpen] = useState(false);
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
   const [serverRoomActive, setServerRoomActive] = useState<boolean>(false);
+  const [serverRoomEnded, setServerRoomEnded] = useState<boolean>(false);
   const [bannerFailed, setBannerFailed] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [reportModalOpen, setReportModalOpen] = useState(false);
@@ -305,10 +306,15 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     if (event.courseId) qs.set("courseId", event.courseId);
 
     fetch(`/api/webrtc/room-status?${qs.toString()}`)
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => {
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        if (!res.ok || ct.includes("text/html")) return null;
+        return res.json();
+      })
       .then((data) => {
         if (!active || !data) return;
         setServerRoomActive(data.status === "active" && data.hostPresent !== false);
+        setServerRoomEnded(data.status === "ended");
       })
       .catch(() => {});
 
@@ -346,6 +352,7 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
           };
           if (msg.type === "init") {
             setServerRoomActive(msg.roomStatus === "active" && msg.hostPresent !== false);
+            setServerRoomEnded(msg.roomStatus === "ended");
             if (Array.isArray(msg.waiting)) {
               setServerWaitingList(
                 msg.waiting.map((w) => ({
@@ -362,8 +369,10 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
             }
           } else if (msg.type === "room-status") {
             setServerRoomActive(msg.status === "active" && msg.hostPresent !== false);
+            setServerRoomEnded(msg.status === "ended");
           } else if (msg.type === "room-ended") {
             setServerRoomActive(false);
+            setServerRoomEnded(true);
           } else if (msg.type === "waiting-room-updated" && Array.isArray(msg.waiting)) {
             setServerWaitingList(
               msg.waiting.map((w) => ({
@@ -453,9 +462,8 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     };
   }, [roomSlug, event.id, event.courseId, event.liveSessionId, isHostUser, activeParticipantId]);
 
-  const isLiveSessionActive = isOrganizer || isSuperAdmin
-    ? Boolean(event.liveSessionActive) || serverRoomActive
-    : serverRoomActive;
+  const isLiveSessionActive =
+    Boolean(event.liveSessionActive) || (!serverRoomEnded && serverRoomActive);
 
   const eventAttendanceSessions = React.useMemo(() => {
     return attendanceRecords
@@ -560,7 +568,7 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
       return;
     }
     if (isHostUser) {
-      void startEventLiveSession(event.id);
+      await startEventLiveSession(event.id).catch(() => {});
       await markWebRtcRoomActive(roomSlug, {
         eventId: event.id,
         courseId: event.courseId,
@@ -622,9 +630,11 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
     eventType === "go_live"
       ? "Open Access (Waiting Room)"
       : event.courseTitle ||
-        (event.courseType
-          ? `${courseTypeLabel(event.courseType)} members`
-          : `Invite Link Only (${event.orgName || event.createdBy?.name || "Organization"})`);
+        (event.privateAudience === "org_affiliates"
+          ? `All Organization Affiliates (${event.orgName || event.createdBy?.name || "Organization"})`
+          : event.courseType
+            ? `${courseTypeLabel(event.courseType)} members`
+            : "Anyone Invited (Direct Invite or Invite Link)");
 
   /* Close on Escape + lock background scroll while open. */
   useEffect(() => {

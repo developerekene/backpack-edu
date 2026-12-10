@@ -396,6 +396,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         courseId: input.courseId,
         courseTitle: input.courseTitle,
         courseType: input.courseType,
+        privateAudience: input.privateAudience,
         mode: (input.mode || "online") as EventMode,
         facilitatorId: input.facilitatorId,
         facilitatorName: input.facilitatorName,

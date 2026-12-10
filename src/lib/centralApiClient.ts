@@ -8,39 +8,39 @@
 
 const PROD_BACKEND_URL = "https://keysafe-ntia.onrender.com";
 
+const isStrictKeySafeEndpoint = (endpoint: string): boolean => {
+  const normalized = (endpoint.startsWith("/") ? endpoint : `/${endpoint}`).toLowerCase();
+  if (normalized.startsWith("/api/livekit/short-link")) {
+    return false;
+  }
+  return (
+    normalized.startsWith("/api/livekit/") ||
+    normalized.includes("/livekit/") ||
+    normalized.startsWith("/api/gemini") ||
+    normalized.includes("/gemini") ||
+    normalized.startsWith("/api/ai/") ||
+    normalized === "/api/ai"
+  );
+};
+
 export async function centralApiClient(endpoint: string, options: RequestInit = {}): Promise<Response> {
-  // 1. Full-Stack Local Server First:
-  // In dev, preview, and Cloud Run environments, server.ts hosts all /api/* routes on the same origin (zero CORS issues).
-  try {
-    const localRes = await fetch(endpoint, options);
-    if (localRes.ok || (localRes.status < 500 && localRes.status !== 404)) {
-      if (endpoint.includes("/livekit/token") && localRes.ok) {
-        const cloned = localRes.clone();
-        const json = await cloned.json().catch(() => null);
-        if (json?.token && (json?.wsUrl || json?.livekitUrl)) {
-          return new Response(
-            JSON.stringify({
-              ...json,
-              wsUrl: json.wsUrl || json.livekitUrl,
-              livekitUrl: json.livekitUrl || json.wsUrl,
-            }),
-            { status: localRes.status, statusText: localRes.statusText, headers: localRes.headers }
-          );
-        }
-        if (
-          json?.status === "FALLBACK_ENGINE_ACTIVE" ||
-          json?.status === "ENDED" ||
-          json?.status === "INACTIVE_STUDENT_REJECTED"
-        ) {
-          return localRes;
-        }
-        // Fall through to Render LiveKit token endpoint only when local backend had neither token nor explicit status
-      } else {
+  const strictKeySafeOnly = isStrictKeySafeEndpoint(endpoint);
+
+  // 1. Full-Stack Local Server First (SKIPPED for LiveKit & Gemini AI, which strictly call keysafe-ntia.onrender.com only):
+  if (!strictKeySafeOnly) {
+    try {
+      const localRes = await fetch(endpoint, options);
+      const contentType = (localRes.headers.get("content-type") || "").toLowerCase();
+      // Never accept Firebase Hosting's index.html SPA rewrite as a valid API response
+      if (
+        !contentType.includes("text/html") &&
+        (localRes.ok || (localRes.status < 500 && localRes.status !== 404))
+      ) {
         return localRes;
       }
+    } catch {
+      // Fall through to Render backend if local server is unreachable
     }
-  } catch {
-    // Fall through to Render backend if local server is unreachable
   }
 
   // 2. Normalize path: Ensure leading slash and preserve /api/ prefix
@@ -94,12 +94,18 @@ export async function centralApiClient(endpoint: string, options: RequestInit = 
   if (cleanPath.includes("/livekit/token") && typeof options.body === "string") {
     try {
       const parsed = JSON.parse(options.body);
+      const effectiveRoom = parsed.room || parsed.roomName || "backpack-live-class";
+      const effectiveName = parsed.participantName || parsed.name || parsed.identity || "Participant";
       const adapted = {
         ...parsed,
-        room: parsed.room || parsed.roomName || "backpack-live-class",
-        identity: parsed.identity || parsed.participantName || parsed.userName || "Participant",
-        roomName: parsed.roomName || parsed.room || "backpack-live-class",
-        participantName: parsed.participantName || parsed.identity || "Participant",
+        room: effectiveRoom,
+        roomName: effectiveRoom,
+        identity: parsed.identity || effectiveName,
+        participantName: effectiveName,
+        name: effectiveName,
+        canPublish: parsed.canPublish ?? true,
+        canPublishData: parsed.canPublishData ?? true,
+        canSubscribe: parsed.canSubscribe ?? true,
       };
       requestBody = JSON.stringify(adapted);
     } catch {

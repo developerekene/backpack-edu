@@ -259,7 +259,7 @@ const Events: React.FC = () => {
     const organizer = isEventOrganizer(event, currentUser, organizations);
     if (organizer) {
       const roomSlug = normalizeLiveRoomName(event.roomName || `evt-${event.id}`);
-      void startEventLiveSession(event.id);
+      await startEventLiveSession(event.id).catch(() => {});
       await markWebRtcRoomActive(roomSlug, {
         eventId: event.id,
         courseId: event.courseId,

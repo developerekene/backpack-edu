@@ -510,9 +510,13 @@ export const LiveRoomPage: React.FC = () => {
     if (entityEventId) statusParams.set("eventId", entityEventId);
 
     centralApiClient(`/api/webrtc/room-status?${statusParams.toString()}`)
-      .then((res) => res.json())
+      .then((res) => {
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        if (!res.ok || ct.includes("text/html")) return null;
+        return res.json();
+      })
       .then((data) => {
-        if (disposed) return;
+        if (disposed || !data) return;
         const resolvedStatus =
           isEventSession && !isHostUser && data?.hostPresent === false
             ? "empty"
@@ -784,11 +788,17 @@ export const LiveRoomPage: React.FC = () => {
     matchedCourse &&
       scheduleEvents.some((evt) => evt.courseId === matchedCourse.id && evt.isActive),
   );
+  const isEventLive =
+    Boolean(matchedEvent?.liveSessionActive) || serverRoomStatus === "active";
+  const isServerEndedWithoutFirestoreRestart =
+    serverRoomStatus === "ended" &&
+    !(matchedEvent?.liveSessionActive && !matchedEvent?.liveEndedAt);
   const isSessionLive = Boolean(
     !isEventScheduleBlocked &&
+      !isServerEndedWithoutFirestoreRestart &&
       (isHostUser ||
         (isEventSession
-          ? serverRoomStatus === "active"
+          ? isEventLive
           : (matchedEvent?.liveSessionActive || isCourseLiveActive || serverRoomStatus === "active"))),
   );
 
@@ -1115,7 +1125,7 @@ export const LiveRoomPage: React.FC = () => {
     hasJoinedIdentity &&
     isAdmittedGoLive &&
     !isWaitingForEventHydration &&
-    (!isEventSession || isHostUser || serverRoomStatus === "active");
+    (!isEventSession || isHostUser || isEventLive);
 
   // Latch the user inside the live call stage once admitted/entered so transient
   // Firestore waiting-room sync flickers never kick them back to the waiting room.
@@ -1134,8 +1144,8 @@ export const LiveRoomPage: React.FC = () => {
 
     if (
       isEventScheduleBlocked ||
-      serverRoomStatus === "ended" ||
-      (isEventSession && !isHostUser && serverRoomStatus === "empty") ||
+      isServerEndedWithoutFirestoreRestart ||
+      (isEventSession && !isHostUser && !matchedEvent?.liveSessionActive && serverRoomStatus === "empty") ||
       hostExplicitlyEndedEvent ||
       !hasJoinedIdentity
     ) {
@@ -1148,6 +1158,7 @@ export const LiveRoomPage: React.FC = () => {
     baseInsideCallStage,
     currentSessionLatchKey,
     isEventScheduleBlocked,
+    isServerEndedWithoutFirestoreRestart,
     serverRoomStatus,
     matchedEvent,
     hasJoinedIdentity,
@@ -1159,8 +1170,8 @@ export const LiveRoomPage: React.FC = () => {
     baseInsideCallStage ||
     (latchedInCallKey === currentSessionLatchKey &&
       !isEventScheduleBlocked &&
-      serverRoomStatus !== "ended" &&
-      (!isEventSession || isHostUser || serverRoomStatus === "active") &&
+      !isServerEndedWithoutFirestoreRestart &&
+      (!isEventSession || isHostUser || isEventLive) &&
       hasJoinedIdentity);
 
   return (

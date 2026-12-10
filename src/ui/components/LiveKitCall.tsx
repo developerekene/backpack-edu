@@ -2821,10 +2821,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   onRejectWaitingUser,
   onAcceptAllWaiting,
 }) => {
-  const wsUrlFromEnv = import.meta.env.VITE_LIVEKIT_URL || null;
   const [token, setToken] = useState<string | null>(null);
   const [isConnecting, setIsConnecting] = useState<boolean>(true);
-  const [resolvedWsUrl, setResolvedWsUrl] = useState<string | null>(wsUrlFromEnv);
+  const [resolvedWsUrl, setResolvedWsUrl] = useState<string | null>(null);
   const [useLiveKitRoom, setUseLiveKitRoom] = useState<boolean>(true);
   const [sessionAccessError, setSessionAccessError] = useState<string | null>(null);
   const [callEndedByHostNotice, setCallEndedByHostNotice] = useState<boolean>(false);
@@ -3680,10 +3679,6 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     const warmupTimer = setTimeout(() => {
       if (cancelled || !useLiveKitRoomRef.current || !isMountedActiveRef.current) return;
 
-      if (wsUrlFromEnv) {
-        lkRoom.prepareConnection(wsUrlFromEnv).catch(() => {});
-      }
-
       if (initialAudioEnabled !== false && !preCapturedAudioTrackRef.current && !preCaptureAudioPromiseRef.current) {
         const audioPromise = createLocalAudioTrack({
           echoCancellation: true,
@@ -3737,7 +3732,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       cancelled = true;
       clearTimeout(warmupTimer);
     };
-  }, [useLiveKitRoom, lkRoom, wsUrlFromEnv, initialAudioEnabled, initialVideoEnabled]);
+  }, [useLiveKitRoom, lkRoom, initialAudioEnabled, initialVideoEnabled]);
 
   const tokenRef = useRef<string | null>(null);
   useEffect(() => {
@@ -3803,7 +3798,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           return;
         }
 
-        const targetWs = data.livekitUrl || data.wsUrl || wsUrlFromEnv || null;
+        const targetWs = data.livekitUrl || data.wsUrl || null;
         if (targetWs) {
           loadedTokenKeyRef.current = tokenKey;
           lkRoomRef.current.prepareConnection(targetWs, data.token).catch(() => {});
@@ -3836,7 +3831,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [cleanRoomName, uniqueParticipantIdentity, myUserId, currentUser?.id, effectiveRole, canEndCallForEveryone, wsUrlFromEnv, courseId, eventId, isSpeaker, isEventCall]);
+  }, [cleanRoomName, uniqueParticipantIdentity, myUserId, currentUser?.id, effectiveRole, canEndCallForEveryone, courseId, eventId, isSpeaker, isEventCall]);
 
   useEffect(() => {
     if (!canEndCallForEveryone || !cleanRoomName || callEndedByHostNotice) return;
@@ -3903,7 +3898,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         setToken(null);
         return;
       }
-      const targetWs = data.livekitUrl || data.wsUrl || wsUrlFromEnv || null;
+      const targetWs = data.livekitUrl || data.wsUrl || null;
       if (!targetWs) {
         setToken(null);
         setSessionAccessError(

@@ -192,6 +192,7 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
     null,
   );
   const [serverRoomActive, setServerRoomActive] = useState(false);
+  const [serverRoomEnded, setServerRoomEnded] = useState(false);
   const [bannerFailed, setBannerFailed] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [reportModalOpen, setReportModalOpen] = useState(false);
@@ -282,12 +283,17 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
     if (syncCourseId) qs.set("courseId", syncCourseId);
 
     fetch(`/api/webrtc/room-status?${qs.toString()}`)
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => {
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        if (!res.ok || ct.includes("text/html")) return null;
+        return res.json();
+      })
       .then((data) => {
         if (!active || !data) return;
         setServerRoomActive(
           data.status === "active" && data.hostPresent !== false,
         );
+        setServerRoomEnded(data.status === "ended");
       })
       .catch(() => {});
 
@@ -327,6 +333,7 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
             setServerRoomActive(
               msg.roomStatus === "active" && msg.hostPresent !== false,
             );
+            setServerRoomEnded(msg.roomStatus === "ended");
             if (Array.isArray(msg.waiting)) {
               setServerWaitingList(
                 msg.waiting.map((w) => ({
@@ -349,8 +356,10 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
             setServerRoomActive(
               msg.status === "active" && msg.hostPresent !== false,
             );
+            setServerRoomEnded(msg.status === "ended");
           } else if (msg.type === "room-ended") {
             setServerRoomActive(false);
+            setServerRoomEnded(true);
           } else if (
             msg.type === "waiting-room-updated" &&
             Array.isArray(msg.waiting)
@@ -669,9 +678,7 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
   const shareableRegisterUrl = getEventDetailsUrl(event.id, { register: true });
 
   const isLiveSessionActive =
-    isOrganizer || isSuperAdmin
-      ? Boolean(event.liveSessionActive) || serverRoomActive
-      : serverRoomActive;
+    Boolean(event.liveSessionActive) || (!serverRoomEnded && serverRoomActive);
 
   const displayName = currentUser?.name || "Participant";
 
@@ -679,9 +686,11 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
     eventType === "go_live"
       ? "Open Access (Waiting Room)"
       : event.courseTitle ||
-        (event.courseType
-          ? `${courseTypeLabel(event.courseType)} members`
-          : `Invite Link Only (${event.orgName || event.createdBy?.name || "Organization"})`);
+        (event.privateAudience === "org_affiliates"
+          ? `All Organization Affiliates (${event.orgName || event.createdBy?.name || "Organization"})`
+          : event.courseType
+            ? `${courseTypeLabel(event.courseType)} members`
+            : "Anyone Invited (Direct Invite or Invite Link)");
 
   /* ---- Actions ---- */
 
@@ -690,7 +699,7 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
     if (!isHostUser && !isLiveSessionActive) return;
 
     if (isHostUser) {
-      void startEventLiveSession(event.id);
+      await startEventLiveSession(event.id).catch(() => {});
       await markWebRtcRoomActive(roomSlug, {
         eventId: event.id,
         courseId: event.courseId,

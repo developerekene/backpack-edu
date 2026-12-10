@@ -1964,61 +1964,8 @@ app.get("/api/paystack/verify/:reference", async (req, res) => {
   return res.status(400).json({ success: false, message: "Verification failed." });
 });
 
-// --- LiveKit Token helper & endpoints ---
+// --- LiveKit Token helper & endpoints (strictly via keysafe-ntia.onrender.com without fallbacks) ---
 const KEYSAFE_LIVEKIT_TOKEN_URL = `${KEYSAFE_PROXY_BASE}/api/livekit/token`;
-
-// Cache LiveKit SFU unavailability (e.g. 429 connection minutes limit exceeded) per server URL for 2 minutes
-const liveKitSfuUnavailableCache = new Map<string, { until: number; reason: string }>();
-
-async function validateLiveKitServerConnection(
-  wsUrl: string,
-  token: string,
-): Promise<{ ok: boolean; reason?: string }> {
-  const normalizedUrl = (wsUrl || "").trim().replace(/\/+$/, "");
-  if (!normalizedUrl || !token) {
-    return { ok: false, reason: "Missing LiveKit URL or token" };
-  }
-
-  const cachedOutage = liveKitSfuUnavailableCache.get(normalizedUrl);
-  if (cachedOutage && Date.now() < cachedOutage.until) {
-    return { ok: false, reason: cachedOutage.reason };
-  }
-
-  const httpUrl = normalizedUrl
-    .replace(/^wss:\/\//i, "https://")
-    .replace(/^ws:\/\//i, "http://");
-
-  try {
-    const validateRes = await fetch(
-      `${httpUrl}/rtc/validate?access_token=${encodeURIComponent(token)}`,
-      {
-        method: "GET",
-        signal: AbortSignal.timeout(4000),
-      },
-    );
-    if (validateRes.ok) {
-      liveKitSfuUnavailableCache.delete(normalizedUrl);
-      return { ok: true };
-    }
-    const bodyText = (await validateRes.text().catch(() => "")).trim().slice(0, 180);
-    const reason = `LiveKit server returned ${validateRes.status}${bodyText ? `: ${bodyText}` : ""}`;
-    if (validateRes.status === 429 || validateRes.status === 401 || validateRes.status === 403 || validateRes.status >= 500) {
-      const prev = liveKitSfuUnavailableCache.get(normalizedUrl);
-      liveKitSfuUnavailableCache.set(normalizedUrl, {
-        until: Date.now() + 120_000,
-        reason,
-      });
-      if (!prev || Date.now() >= prev.until) {
-        console.info(`[LiveKit] ${reason} — switching calls to built-in WebRTC engine`);
-      }
-      return { ok: false, reason };
-    }
-    return { ok: true };
-  } catch {
-    // Transient network timeout on validation probe — allow client attempt with client-side fallback watchdog
-    return { ok: true };
-  }
-}
 
 async function resolveLiveKitTokenPayload(params: {
   roomName: string;
@@ -2035,7 +1982,7 @@ async function resolveLiveKitTokenPayload(params: {
     (params.identity || "").trim() ||
     `${params.isGuest ? "guest_" : ""}${(effectiveName || "user").replace(/[^a-zA-Z0-9_-]/g, "_")}_${Math.random().toString(36).substring(2, 7)}`;
 
-  // Mint LiveKit token directly through KeySafe without fallbacks
+  // Mint LiveKit token strictly through keysafe-ntia.onrender.com without any fallbacks
   try {
     const response = await fetch(KEYSAFE_LIVEKIT_TOKEN_URL, {
       method: "POST",
@@ -2061,39 +2008,62 @@ async function resolveLiveKitTokenPayload(params: {
     const json = await response.json().catch(() => null);
     const targetUrl = json?.livekitUrl || json?.wsUrl;
     if (response.ok && json?.token && targetUrl) {
-      const check = await validateLiveKitServerConnection(targetUrl, json.token);
-      if (check.ok) {
-        return {
-          success: true,
-          token: json.token,
-          wsUrl: targetUrl,
-          livekitUrl: targetUrl,
-          roomName: effectiveRoom,
-          room: effectiveRoom,
-          identity: json.identity || participantIdentity,
-        };
-      }
       return {
-        token: null,
-        wsUrl: null,
-        livekitUrl: null,
+        success: true,
+        token: json.token,
+        wsUrl: targetUrl,
+        livekitUrl: targetUrl,
         roomName: effectiveRoom,
-        status: "FALLBACK_ENGINE_ACTIVE",
-        fallbackReason: check.reason,
+        room: effectiveRoom,
+        identity: json.identity || participantIdentity,
       };
     }
+    return {
+      success: false,
+      token: null,
+      wsUrl: null,
+      livekitUrl: null,
+      roomName: effectiveRoom,
+      error: json?.error || json?.detail || `KeySafe LiveKit token request failed (${response.status})`,
+    };
   } catch (err) {
     console.warn("[LiveKit Token] KeySafe relay error:", err);
+    return {
+      success: false,
+      token: null,
+      wsUrl: null,
+      livekitUrl: null,
+      roomName: effectiveRoom,
+      error: err instanceof Error ? err.message : "Unable to reach KeySafe LiveKit API",
+    };
   }
-
-  return {
-    token: null,
-    wsUrl: null,
-    livekitUrl: null,
-    roomName: effectiveRoom,
-    status: "FALLBACK_ENGINE_ACTIVE",
-  };
 }
+
+// --- Gemini AI Proxy (strictly via keysafe-ntia.onrender.com without fallbacks) ---
+app.use(["/api/gemini", "/api/ai"], async (req, res) => {
+  try {
+    const targetUrl = `${KEYSAFE_PROXY_BASE}${req.originalUrl}`;
+    const hasBody = !["GET", "HEAD"].includes(req.method.toUpperCase());
+    const upstreamRes = await fetch(targetUrl, {
+      method: req.method,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+      },
+      body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
+      signal: AbortSignal.timeout(45000),
+    });
+    const contentType = upstreamRes.headers.get("content-type") || "application/json";
+    const text = await upstreamRes.text();
+    res.status(upstreamRes.status).setHeader("Content-Type", contentType).send(text);
+  } catch (err) {
+    res.status(502).json({
+      success: false,
+      error: err instanceof Error ? err.message : "Unable to reach KeySafe Gemini AI API",
+    });
+  }
+});
 
 const HOST_CALLER_ROLES = new Set([
   "instructor",
@@ -2182,9 +2152,10 @@ app.post("/api/livekit/token", async (req, res) => {
       isHost: isHostCaller,
       identity,
     });
-    if (payload.token) {
-      liveKitActiveRooms.add(canonicalEntityRoom);
+    if (!payload.token || !payload.livekitUrl) {
+      return res.status(502).json(payload);
     }
+    liveKitActiveRooms.add(canonicalEntityRoom);
     return res.status(200).json(payload);
   } catch (err) {
     return res.status(500).json({ error: String(err) });
@@ -5047,7 +5018,8 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
-    app.get("*", (req, res) => {
+    app.use((req, res, next) => {
+      if (req.method !== "GET") return next();
       res.sendFile(path.join(distPath, "index.html"));
     });
   }
