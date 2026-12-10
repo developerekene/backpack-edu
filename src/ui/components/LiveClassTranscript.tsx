@@ -104,7 +104,11 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
 
   const [speechSupported] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
+    return Boolean(
+      (window as any).SpeechRecognition ||
+        (window as any).webkitSpeechRecognition ||
+        typeof MediaRecorder !== 'undefined'
+    );
   });
   const [internalIsListening, setInternalIsListening] = useState<boolean>(false);
   const [transcriptEntries, setTranscriptEntries] = useState<TranscriptEntry[]>([]);
@@ -550,7 +554,7 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
 
       {!speechSupported && !externalControlled && (
         <div className="p-2.5 bg-amber-500/10 border border-amber-500/20 rounded-xl text-amber-300 text-xs">
-          Live speech capture requires Chrome or Edge. Incoming speaker minutes still appear here automatically.
+          Microphone speech capture is unavailable in this browser environment. Incoming speaker minutes still appear here automatically.
         </div>
       )}
 

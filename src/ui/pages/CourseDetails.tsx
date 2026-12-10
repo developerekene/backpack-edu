@@ -146,7 +146,28 @@ const CourseDetails = () => {
     | "attendance"
     | "certificate"
     | "donations"
-  >("info");
+  >(() => {
+    if (typeof window !== "undefined") {
+      const tabParam = new URLSearchParams(window.location.search).get("tab");
+      const allowedTabs = [
+        "info",
+        "modules",
+        "materials",
+        "chat",
+        "lunch",
+        "people",
+        "assessments",
+        "schedule",
+        "attendance",
+        "certificate",
+        "donations",
+      ] as const;
+      if (tabParam && (allowedTabs as readonly string[]).includes(tabParam)) {
+        return tabParam as (typeof allowedTabs)[number];
+      }
+    }
+    return "info";
+  });
   
   const [showEnrollModal, setShowEnrollModal] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);

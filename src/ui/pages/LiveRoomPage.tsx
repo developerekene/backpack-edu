@@ -27,7 +27,7 @@ import { useAppContext } from "../../store/AppContext";
 import { useEventContext } from "../../store/EventContext";
 import { normaliseEventType } from "../../lib/eventMeta";
 import { evaluateEventAvailability } from "../../lib/eventSchedule";
-import { normalizeLiveRoomName } from "../../lib/liveClass";
+import { getShortLiveCode, normalizeLiveRoomName } from "../../lib/liveClass";
 import { isSuperAdminUser } from "../../lib/approval";
 import {
   markWebRtcRoomActive,
@@ -74,6 +74,10 @@ export const LiveRoomPage: React.FC = () => {
   const queryName = searchParams.get("name") || "";
   const queryCourseId = searchParams.get("courseId") || undefined;
   const queryEventId = searchParams.get("eventId") || "";
+  const queryShort = (searchParams.get("short") || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
   const queryRole = searchParams.get("role") || "";
   const queryIsSpeaker =
     queryRole.toLowerCase() === "speaker" ||
@@ -92,24 +96,46 @@ export const LiveRoomPage: React.FC = () => {
   const [hydrationTimedOut, setHydrationTimedOut] = useState(false);
   const hasMatchedQueryEvent = Boolean(queryEventId && events.some((e) => e.id === queryEventId));
   useEffect(() => {
-    if (events.length === 0 || (queryEventId && !hasMatchedQueryEvent)) {
+    if (events.length === 0 || (queryEventId && !hasMatchedQueryEvent) || Boolean(queryShort)) {
       refreshData().catch(() => {});
     }
-    const timeout = setTimeout(() => setHydrationTimedOut(true), 3000);
+    const timeout = setTimeout(() => setHydrationTimedOut(true), 5000);
     return () => clearTimeout(timeout);
-  }, [queryEventId, hasMatchedQueryEvent, events.length, refreshData]);
+  }, [queryEventId, queryShort, hasMatchedQueryEvent, events.length, refreshData]);
 
-  // Match any backend AppEvent bound to this eventId or room slug
-  const matchedEvent = useMemo(
-    () =>
+  const isExplicitEventRoute = Boolean(
+    queryEventId || effectiveRoomName.startsWith("evt-"),
+  );
+  const isExplicitClassRoute =
+    !isExplicitEventRoute &&
+    Boolean(
+      queryCourseId ||
+        (effectiveRoomName.startsWith("course-backpack-") &&
+          !effectiveRoomName.startsWith("course-backpack-c-")),
+    );
+
+  // Match any backend AppEvent bound to this eventId, room slug, or legacy ?short= code (never on explicit Live Class routes)
+  const matchedEvent = useMemo(() => {
+    if (isExplicitClassRoute) return undefined;
+    return (
       (queryEventId ? events.find((e) => e.id === queryEventId) : undefined) ||
       events.find(
         (e) =>
           (e.roomName && normalizeLiveRoomName(e.roomName) === effectiveRoomName) ||
           normalizeLiveRoomName(`evt-${e.id}`) === effectiveRoomName,
-      ),
-    [events, effectiveRoomName, queryEventId],
-  );
+      ) ||
+      (queryShort
+        ? events.find(
+            (e) =>
+              getShortLiveCode(e.roomName || `evt-${e.id}`, e.courseId) === queryShort ||
+              getShortLiveCode(e.roomName || `evt-${e.id}`) === queryShort ||
+              getShortLiveCode(`evt-${e.id}`, e.courseId) === queryShort ||
+              getShortLiveCode(`evt-${e.id}`) === queryShort ||
+              getShortLiveCode(e.id) === queryShort,
+          )
+        : undefined)
+    );
+  }, [isExplicitClassRoute, events, effectiveRoomName, queryEventId, queryShort]);
 
   // Canonical room name: lock to the matched event's room so all attendees converge to the exact same live room
   const canonicalRoomName = useMemo(() => {
@@ -119,26 +145,45 @@ export const LiveRoomPage: React.FC = () => {
     return effectiveRoomName;
   }, [matchedEvent, effectiveRoomName]);
 
-  const matchedCourse = useMemo(
-    () =>
+  // Match a Course strictly for Live Class routes (never cross-match a Course on a Live Event route)
+  const matchedCourse = useMemo(() => {
+    if (isExplicitEventRoute || matchedEvent) return undefined;
+    return (
       (queryCourseId ? courses.find((c) => c.id === queryCourseId) : undefined) ||
       courses.find(
         (c) =>
           normalizeLiveRoomName(`backpack-${c.id}`, c.id) === canonicalRoomName ||
           normalizeLiveRoomName(`course-${c.id}`, c.id) === canonicalRoomName,
-      ),
-    [courses, queryCourseId, canonicalRoomName],
-  );
+      ) ||
+      (queryShort
+        ? courses.find((c) => getShortLiveCode(undefined, c.id) === queryShort)
+        : undefined)
+    );
+  }, [isExplicitEventRoute, matchedEvent, courses, queryCourseId, canonicalRoomName, queryShort]);
 
   const isWaitingForEventHydration =
     !matchedEvent &&
+    !matchedCourse &&
     !hydrationTimedOut &&
-    (isLoadingApp || events.length === 0) &&
-    (Boolean(queryEventId || effectiveRoomName.startsWith("evt-")) ||
-      (!matchedCourse && !queryCourseId));
+    (isLoadingApp ||
+      events.length === 0 ||
+      Boolean(queryEventId || queryShort || effectiveRoomName.startsWith("evt-")));
+
+  // Never drop users into a fabricated fallback room when an invite link or event/course ID fails to resolve
+  const isUnresolvedSession =
+    !isWaitingForEventHydration &&
+    !matchedEvent &&
+    !matchedCourse &&
+    Boolean(
+      queryEventId ||
+        queryCourseId ||
+        queryShort ||
+        effectiveRoomName.startsWith("evt-") ||
+        effectiveRoomName.startsWith("course-backpack-c-"),
+    );
 
   const isEventSession = Boolean(
-    matchedEvent || queryEventId || canonicalRoomName.startsWith("evt-"),
+    matchedEvent || isExplicitEventRoute || canonicalRoomName.startsWith("evt-"),
   );
   const isSuperAdmin = isSuperAdminUser(currentUser);
   const isOrganizer = matchedEvent
@@ -164,15 +209,10 @@ export const LiveRoomPage: React.FC = () => {
   );
   const isHostUser = Boolean(
     !isGuestSpeaker &&
+      !isUnresolvedSession &&
       (isSuperAdmin ||
         isOrganizer ||
-        (!isEventSession && isCourseHost) ||
-        (!isEventSession &&
-          !matchedCourse &&
-          !queryCourseId &&
-          (currentUser?.role === "organization" ||
-            currentUser?.role === "org_admin" ||
-            currentUser?.role === "instructor"))),
+        (!isEventSession && isCourseHost)),
   );
 
   const [guestIdentity, setGuestIdentity] = useState(() =>
@@ -1180,9 +1220,9 @@ export const LiveRoomPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4 bg-white dark:bg-slate-800/80 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs p-4 sm:p-5">
         <div className="flex items-center space-x-3">
           <Link
-            to={matchedEvent ? "/events" : "/courses"}
+            to={isEventSession ? "/events" : "/courses"}
             className="p-2 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white rounded-xl hover:bg-slate-100 dark:hover:bg-slate-700/60 transition"
-            title={matchedEvent ? "Back to Events" : "Back to Catalog"}
+            title={isEventSession ? "Back to Events" : "Back to Courses"}
           >
             <ArrowLeft className="w-5 h-5" />
           </Link>
@@ -1523,7 +1563,7 @@ export const LiveRoomPage: React.FC = () => {
                     className="w-full py-3.5 px-6 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white font-bold text-sm transition shadow-md hover:shadow-lg flex items-center justify-center space-x-2 cursor-pointer"
                   >
                     <Video className="w-4 h-4" />
-                    <span>{isEventSession ? "Join Event" : "Join Call"}</span>
+                    <span>{isEventSession ? "Join Event" : "Join Class"}</span>
                   </button>
                 </form>
 
@@ -1700,10 +1740,10 @@ export const LiveRoomPage: React.FC = () => {
                           {attendeeAuthMode === "signup"
                             ? isEventSession
                               ? "Create Account & Join Event"
-                              : "Create Account & Join Call"
+                              : "Create Account & Join Class"
                             : isEventSession
                             ? "Sign In & Join Event"
-                            : "Sign In & Join Call"}
+                            : "Sign In & Join Class"}
                         </span>
                       </>
                     )}
@@ -1719,8 +1759,41 @@ export const LiveRoomPage: React.FC = () => {
           <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
             {isEventSession
               ? "Verifying live event & waiting room access..."
-              : "Verifying live session access..."}
+              : "Verifying live class access..."}
           </p>
+        </div>
+      ) : isUnresolvedSession ? (
+        <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
+          <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
+            <AlertCircle className="w-7 h-7" />
+          </div>
+          <h2 className="text-xl font-bold text-slate-900 dark:text-white font-heading">
+            {isEventSession ? "Live Event Not Found" : "Live Class Not Found"}
+          </h2>
+          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            {isEventSession
+              ? "We could not connect this invite link to an active live event. Check your network connection and try again, or ask the host for a valid event invite link."
+              : "We could not connect this link to an active live class. Check your network connection and try again, or ask the instructor for a valid class link."}
+          </p>
+          <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setHydrationTimedOut(false);
+                refreshData().catch(() => {});
+                setTimeout(() => setHydrationTimedOut(true), 5000);
+              }}
+              className="inline-flex items-center px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold transition cursor-pointer"
+            >
+              Retry Connection
+            </button>
+            <Link
+              to={isEventSession ? "/events" : "/courses"}
+              className="inline-flex items-center px-5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition"
+            >
+              {isEventSession ? "Back to Events" : "Back to Courses"}
+            </Link>
+          </div>
         </div>
       ) : isEventScheduleBlocked && eventAvailability ? (
         <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
@@ -1767,10 +1840,10 @@ export const LiveRoomPage: React.FC = () => {
           </p>
           <div className="pt-2">
             <Link
-              to={matchedEvent ? "/events" : matchedCourse ? `/course/${matchedCourse.id}` : "/courses"}
+              to={isEventSession ? "/events" : matchedCourse ? `/course/${matchedCourse.id}` : "/courses"}
               className="inline-flex items-center px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold transition"
             >
-              {matchedEvent ? "Back to Events" : "Back to Catalog"}
+              {isEventSession ? "Back to Events" : "Back to Courses"}
             </Link>
           </div>
         </div>
@@ -1929,9 +2002,9 @@ export const LiveRoomPage: React.FC = () => {
             }
             isHost={isHostUser}
             courseId={matchedEvent?.courseId || queryCourseId}
-            courseTitle={matchedCourse?.title}
-            eventId={matchedEvent?.id || queryEventId || undefined}
-            eventTitle={matchedEvent?.title}
+            courseTitle={isEventSession ? undefined : matchedCourse?.title}
+            eventId={isEventSession ? (matchedEvent?.id || queryEventId || undefined) : undefined}
+            eventTitle={isEventSession ? matchedEvent?.title : undefined}
             initialVideoEnabled={!previewCamOff}
             initialAudioEnabled={!previewMicMuted}
             isGuestSpeaker={isGuestSpeaker}

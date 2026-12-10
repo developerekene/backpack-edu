@@ -223,7 +223,10 @@ export const userToCreator = (user: {
 // eslint-disable-next-line react-refresh/only-export-components
 export const formatEventDate = (date: string): string => {
   if (!date) return "—";
-  const parsed = new Date(date);
+  const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim());
+  const parsed = ymdMatch
+    ? new Date(Number(ymdMatch[1]), Number(ymdMatch[2]) - 1, Number(ymdMatch[3]))
+    : new Date(date);
   if (Number.isNaN(parsed.getTime())) return date;
   return parsed.toLocaleDateString(undefined, {
     weekday: "short",
@@ -234,9 +237,33 @@ export const formatEventDate = (date: string): string => {
 };
 
 const eventTimestamp = (event: AppEvent): number => {
-  const raw = `${event.date ?? ""} ${event.time ?? ""}`.trim();
-  if (!raw) return 0;
-  const parsed = Date.parse(raw);
+  const dateStr = (event.date ?? "").trim();
+  const timeStr = (event.time ?? "").trim();
+  if (!dateStr) return 0;
+  const ymdMatch = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(dateStr);
+  if (ymdMatch) {
+    const year = Number(ymdMatch[1]);
+    const month = Number(ymdMatch[2]) - 1;
+    const day = Number(ymdMatch[3]);
+    let hours = 0;
+    let minutes = 0;
+    const amPm = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(timeStr);
+    const h24 = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(timeStr);
+    if (amPm) {
+      hours = Number(amPm[1]) % 12;
+      if (amPm[3].toUpperCase() === "PM") hours += 12;
+      minutes = Number(amPm[2]);
+    } else if (h24) {
+      hours = Number(h24[1]);
+      minutes = Number(h24[2]);
+    }
+    const ms = new Date(year, month, day, hours, minutes, 0, 0).getTime();
+    return Number.isNaN(ms) ? 0 : ms;
+  }
+  const isoCandidate = timeStr ? `${dateStr}T${timeStr}` : dateStr;
+  const parsedIso = Date.parse(isoCandidate);
+  if (!Number.isNaN(parsedIso)) return parsedIso;
+  const parsed = Date.parse(`${dateStr} ${timeStr}`.trim());
   return Number.isNaN(parsed) ? 0 : parsed;
 };
 

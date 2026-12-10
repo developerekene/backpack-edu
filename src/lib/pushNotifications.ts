@@ -169,16 +169,25 @@ export const sendPushNotification = (
     (Notification.permission === "granted" || perm === "granted")
   ) {
     try {
-      nativeNotification = new Notification(title, {
-        icon: "/backpack-logo.png",
-        badge: "/backpack-logo.png",
-        tag: notificationTag,
-        requireInteraction: isCall,
-        renotify: true,
-        silent: false,
-        vibrate: isCall ? [200, 100, 200, 100, 200] : [100, 50, 100],
-        ...options,
-      } as NotificationOptions);
+      try {
+        nativeNotification = new Notification(title, {
+          icon: "/backpack-logo.png",
+          badge: "/backpack-logo.png",
+          tag: notificationTag,
+          requireInteraction: isCall,
+          renotify: true,
+          silent: false,
+          vibrate: isCall ? [200, 100, 200, 100, 200] : [100, 50, 100],
+          ...options,
+        } as NotificationOptions);
+      } catch {
+        // Firefox & Safari reject non-standard Notification options (e.g. vibrate/renotify); retry with standard subset
+        nativeNotification = new Notification(title, {
+          body: options?.body,
+          icon: "/backpack-logo.png",
+          tag: notificationTag,
+        });
+      }
 
       nativeNotification.onclick = (e) => {
         e.preventDefault();
@@ -186,7 +195,6 @@ export const sendPushNotification = (
         if (defaultLink.startsWith("http")) {
           window.location.href = defaultLink;
         } else {
-          // If in SPA router context, dispatch custom navigation event or assign href
           window.location.href = defaultLink;
         }
         nativeNotification?.close();

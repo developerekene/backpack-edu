@@ -14,6 +14,7 @@ import {
   formatTime12OrFallback,
   getEventReminderTrigger,
 } from "../../lib/eventSchedule";
+import { parseScheduleSlotStartMs } from "../../lib/liveClass";
 import { sendPushNotification } from "../../lib/pushNotifications";
 
 export const EventReminderWatcher: React.FC = () => {
@@ -24,6 +25,7 @@ export const EventReminderWatcher: React.FC = () => {
     enrollmentRequests,
     orgJoinRequests,
     courses,
+    scheduleEvents,
     addNotification,
   } = useAppContext();
   const { events, isAttending, isRegisteredForEvent } = useEventContext();
@@ -34,9 +36,11 @@ export const EventReminderWatcher: React.FC = () => {
   useEffect(() => {
     const checkReminders = () => {
       const now = new Date();
+      const nowMs = now.getTime();
       const guestIdentity = getStoredGuestIdentity();
       const participantId = currentUser?.id || guestIdentity?.id;
 
+      // 1. App Events (Public & Private Events) Reminders
       for (const evt of events) {
         if (!isEventApproved(evt)) continue;
 
@@ -103,7 +107,7 @@ export const EventReminderWatcher: React.FC = () => {
             userId: currentUser.id,
             title,
             message,
-            type: "live_class",
+            type: "info",
             linkUrl: eventUrlPath,
           });
         } else {
@@ -115,6 +119,99 @@ export const EventReminderWatcher: React.FC = () => {
           });
         }
       }
+
+      // 2. Course Timetable Reminders (universally for enrolled students, assigned instructors, and org/course owners)
+      if (currentUser?.id && scheduleEvents.length > 0) {
+        const myOwnedOrgIds = new Set(
+          organizations
+            .filter((o) => o.ownerId === currentUser.id || o.id === currentUser.id)
+            .flatMap((o) => [o.id, o.ownerId, `org_${o.id}`, `org_${o.ownerId}`])
+            .filter(Boolean) as string[],
+        );
+
+        for (const slot of scheduleEvents) {
+          if (!slot?.id || !slot.courseId || slot.id.startsWith("live_") || slot.endedAt) {
+            continue;
+          }
+
+          const course = courses.find((c) => c.id === slot.courseId);
+          const isCourseStaff = Boolean(
+            course &&
+              (course.createdBy === currentUser.id ||
+                course.instructorId === currentUser.id ||
+                (Array.isArray(course.instructors) &&
+                  course.instructors.includes(currentUser.id)) ||
+                (course.orgId && myOwnedOrgIds.has(course.orgId)) ||
+                (currentUser.orgId && course.orgId === currentUser.orgId)),
+          );
+          const isEnrolledOrMember =
+            myCourseIds.includes(slot.courseId) ||
+            enrollmentRequests.some(
+              (r) =>
+                r.courseId === slot.courseId &&
+                r.status === "approved" &&
+                (r.userId === currentUser.id ||
+                  (r as unknown as { studentId?: string }).studentId === currentUser.id),
+            ) ||
+            orgMembers.some(
+              (m) =>
+                m.status !== "invited" &&
+                m.courseIds?.includes(slot.courseId) &&
+                (m.userId === currentUser.id || m.id === currentUser.id),
+            );
+
+          if (!isCourseStaff && !isEnrolledOrMember) continue;
+
+          const startMs = parseScheduleSlotStartMs(slot.date, slot.time);
+          if (!startMs) continue;
+
+          const diffMs = startMs - nowMs;
+          const minsRemaining = Math.ceil(diffMs / 60_000);
+          let kind: "30min" | "start" | null = null;
+          if (diffMs > 0 && diffMs <= 30 * 60 * 1000) {
+            kind = "30min";
+          } else if (diffMs <= 0 && diffMs >= -15 * 60 * 1000) {
+            kind = "start";
+          }
+          if (!kind) continue;
+
+          const scopedKey = `bp_timetable_rem_${slot.id}_${kind}_${currentUser.id}`;
+          if (firedKeysRef.current.has(scopedKey)) continue;
+
+          try {
+            if (localStorage.getItem(scopedKey)) {
+              firedKeysRef.current.add(scopedKey);
+              continue;
+            }
+            localStorage.setItem(scopedKey, "1");
+          } catch {
+            // ignore storage limits
+          }
+          firedKeysRef.current.add(scopedKey);
+
+          const courseTitle = course?.title || "Course";
+          const timeLabel = formatTime12OrFallback(slot.time) || slot.time || "scheduled time";
+          const title =
+            kind === "30min"
+              ? `⏰ Class Starting in ${Math.max(1, minsRemaining)}m: ${slot.title}`
+              : `🔔 Class Starting Now: ${slot.title}`;
+          const message =
+            kind === "30min"
+              ? isCourseStaff
+                ? `Your scheduled class "${slot.title}" for "${courseTitle}" starts at ${timeLabel}. Open the timetable to start when ready.`
+                : `"${slot.title}" for "${courseTitle}" starts at ${timeLabel}. Get ready to join from the course timetable.`
+              : `"${slot.title}" for "${courseTitle}" is starting now (${timeLabel}). Open the course timetable to ${isCourseStaff ? "start the live class" : "join"}.`;
+
+          addNotification({
+            userId: currentUser.id,
+            courseId: slot.courseId,
+            title,
+            message,
+            type: "info",
+            linkUrl: `/course/${slot.courseId}?tab=schedule`,
+          });
+        }
+      }
     };
 
     checkReminders();
@@ -122,6 +219,7 @@ export const EventReminderWatcher: React.FC = () => {
     return () => window.clearInterval(interval);
   }, [
     events,
+    scheduleEvents,
     currentUser,
     organizations,
     orgMembers,
@@ -139,3 +237,4 @@ export const EventReminderWatcher: React.FC = () => {
 };
 
 export default EventReminderWatcher;
+

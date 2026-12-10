@@ -52,10 +52,12 @@ async function fetchCountryBanksFromKeySafe(countryId: string): Promise<Paystack
   );
   const targetId = countryObj ? countryObj.id : countryId;
 
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 15000) : null;
   try {
     const res = await fetch(`https://keysafe-ntia.onrender.com/api/banks?country=${encodeURIComponent(targetId)}`, {
       headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(15000),
+      signal: controller?.signal,
     });
     if (res.ok) {
       const json = await res.json();
@@ -76,6 +78,8 @@ async function fetchCountryBanksFromKeySafe(countryId: string): Promise<Paystack
     }
   } catch (err) {
     console.warn(`[PaystackBanks] Failed fetching banks for ${targetId} via KeySafe:`, err);
+  } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId);
   }
 
   return [];
