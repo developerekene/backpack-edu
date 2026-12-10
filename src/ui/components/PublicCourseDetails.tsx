@@ -169,9 +169,41 @@ export const PublicCourseDetails: React.FC<PublicCourseDetailsProps> = ({
 
   const handleShare = () => {
     const url = window.location.href;
-    navigator.clipboard.writeText(url);
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2500);
+    const markCopied = () => {
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2500);
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(url).then(markCopied).catch(() => {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = url;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+          markCopied();
+        } catch {
+          /* ignore */
+        }
+      });
+    } else {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = url;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        markCopied();
+      } catch {
+        /* ignore */
+      }
+    }
   };
 
   const toggleModule = (modId: string) => {

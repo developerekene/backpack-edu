@@ -87,17 +87,35 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
 
   const handleCopyShareLink = async () => {
     if (isPreview) return;
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(postShareUrl);
-      setCopiedLink(true);
-      if (currentUser) {
-        onShare?.(post.id);
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(postShareUrl);
+        copied = true;
       }
-      setTimeout(() => setCopiedLink(false), 2400);
     } catch {
-      if (currentUser) {
-        onShare?.(post.id);
+      /* fallback below */
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = postShareUrl;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        /* ignore */
       }
+    }
+    if (copied) {
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2400);
+    }
+    if (currentUser) {
+      onShare?.(post.id);
     }
   };
 

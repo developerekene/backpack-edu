@@ -12,7 +12,9 @@ import {
     endLiveClassSessionApi,
     isEventLiveActive,
     evaluateScheduleSlotWindow,
+    parseScheduleSlotStartMs,
 } from '../../lib/liveClass';
+import { parseLocalDateYmd } from '../../lib/eventSchedule';
 import { endWebRtcClassroom, markWebRtcRoomActive } from '../../lib/webrtcSignaling';
 
 export const CourseSchedule = ({
@@ -30,8 +32,12 @@ export const CourseSchedule = ({
     const { currentUser } = useAuth();
     const currentCourse = courses.find(c => c.id === courseId);
     const courseEvents = scheduleEvents
-        .filter(e => e.courseId === courseId)
-        .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+        .filter(e => e.courseId === courseId && !e.id.startsWith('live_'))
+        .sort((a, b) => {
+            const aMs = parseScheduleSlotStartMs(a.date, a.time) ?? (parseLocalDateYmd(a.date)?.getTime() ?? 0);
+            const bMs = parseScheduleSlotStartMs(b.date, b.time) ?? (parseLocalDateYmd(b.date)?.getTime() ?? 0);
+            return aMs - bMs;
+        });
 
     const myOrg = organizations.find(o => o.ownerId === currentUser?.id || o.id === currentUser?.id);
 
@@ -71,6 +77,7 @@ export const CourseSchedule = ({
             const newEventId = `evt_${Math.random().toString(36).substring(2, 11)}_${Date.now().toString(36)}`;
             const roomName = getLiveClassRoomName({ id: newEventId, courseId }, courseId);
             const internalRoomUrl = getLiveKitDirectUrl(roomName);
+            const nowMs = Date.now();
             const newEvent: ScheduleEvent = {
                 id: newEventId,
                 courseId,
@@ -81,6 +88,8 @@ export const CourseSchedule = ({
                 type,
                 meetingUrl: internalRoomUrl,
                 isActive: false,
+                createdAt: nowMs,
+                updatedAt: nowMs,
             };
             await addScheduleEvent(newEvent);
             setTitle("");
@@ -153,7 +162,7 @@ export const CourseSchedule = ({
                             return (
                                 <div key={evt.id} className={`flex flex-col sm:flex-row p-5 rounded-xl border ${isPast ? 'bg-slate-50 dark:bg-slate-900/30 border-slate-200 dark:border-slate-800 opacity-70' : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700'}`}>
                                     <div className="flex-shrink-0 w-24 mb-3 sm:mb-0 text-center sm:text-left">
-                                        <div className="text-sm font-bold text-indigo-400 uppercase tracking-wider">{new Date(evt.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</div>
+                                        <div className="text-sm font-bold text-indigo-400 uppercase tracking-wider">{(parseLocalDateYmd(evt.date) || new Date(evt.date)).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</div>
                                         <div className="text-slate-900 dark:text-white font-medium">{evt.time}</div>
                                         <div className="text-xs text-slate-500">{evt.durationMins} mins</div>
                                     </div>

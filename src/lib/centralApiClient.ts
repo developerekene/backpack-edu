@@ -118,13 +118,16 @@ export async function centralApiClient(endpoint: string, options: RequestInit = 
   let lastError: unknown = null;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 60000) : null;
     try {
       const res = await fetch(targetUrl, {
         ...options,
         body: requestBody,
         headers: safeHeaders,
-        signal: AbortSignal.timeout(60000), // 60s timeout for Render free-tier cold start
+        signal: options.signal || controller?.signal, // 60s timeout for Render free-tier cold start (cross-browser safe)
       });
+      if (timeoutId !== null) clearTimeout(timeoutId);
 
       // If backend is returning 502/503/504 while waking up, wait 3s and retry once
       if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxRetries) {
@@ -161,6 +164,7 @@ export async function centralApiClient(endpoint: string, options: RequestInit = 
 
       return res;
     } catch (error) {
+      if (timeoutId !== null) clearTimeout(timeoutId);
       lastError = error;
       if (attempt < maxRetries) {
         console.warn(`[Central API Client] Connection retry on Render backend...`);

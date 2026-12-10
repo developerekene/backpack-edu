@@ -118,14 +118,18 @@ export interface ScheduleSlotWindowEvaluation {
   message: string;
 }
 
-const parseScheduleSlotStartMs = (dateStr?: string, timeStr?: string): number | null => {
+export const parseScheduleSlotStartMs = (dateStr?: string, timeStr?: string): number | null => {
   if (!dateStr || !timeStr) return null;
   const trimmedDate = dateStr.trim();
   const trimmedTime = timeStr.trim();
 
-  // Match YYYY-MM-DD
-  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmedDate);
+  // Match YYYY-MM-DD (or YYYY/MM/DD)
+  const dateMatch = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(trimmedDate);
   if (!dateMatch) {
+    // Cross-browser ISO-safe fallback (Safari rejects "YYYY-MM-DD HH:mm" with space)
+    const isoCandidate = `${trimmedDate}T${trimmedTime}`.replace(/\s+/g, 'T');
+    const parsedIso = Date.parse(isoCandidate);
+    if (!Number.isNaN(parsedIso)) return parsedIso;
     const parsedFallback = Date.parse(`${trimmedDate} ${trimmedTime}`);
     return Number.isNaN(parsedFallback) ? null : parsedFallback;
   }
@@ -148,6 +152,8 @@ const parseScheduleSlotStartMs = (dateStr?: string, timeStr?: string): number | 
     hours = Number(twentyFourMatch[1]);
     minutes = Number(twentyFourMatch[2]);
   } else {
+    const parsedIso = Date.parse(`${trimmedDate}T${trimmedTime}`);
+    if (!Number.isNaN(parsedIso)) return parsedIso;
     const parsedFallback = Date.parse(`${trimmedDate} ${trimmedTime}`);
     return Number.isNaN(parsedFallback) ? null : parsedFallback;
   }
@@ -455,7 +461,8 @@ export const registerShortLiveLink = async (
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      if (res.ok) {
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
         registeredShortLinkSignatures.set(code, signature);
         if (typeof window !== 'undefined') {
           try {
@@ -480,17 +487,38 @@ export const registerShortLiveLink = async (
 };
 
 /**
- * Resolves a short code back to its full-length classroom URL path.
+ * Resolves a short code back to its full-length classroom or event URL path.
  */
 export const resolveShortLiveCode = async (
   code: string,
   mode: 'speaker' | 'attendee' = 'speaker',
-  knownCourses?: Array<{ id: string }>
+  knownCourses?: Array<{ id: string }>,
+  knownEvents?: Array<{ id: string; roomName?: string; courseId?: string }>
 ): Promise<string | null> => {
   const cleanCode = (code || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
   if (!cleanCode) return null;
 
-  // 1. Check local cache first for 0ms resolution
+  // 1. Check loaded events first so private/public event invite links always converge to the exact event room
+  if (Array.isArray(knownEvents) && knownEvents.length > 0) {
+    const matchedEvt = knownEvents.find(
+      (evt) =>
+        getShortLiveCode(evt.roomName || `evt-${evt.id}`, evt.courseId) === cleanCode ||
+        getShortLiveCode(evt.roomName || `evt-${evt.id}`) === cleanCode ||
+        getShortLiveCode(`evt-${evt.id}`, evt.courseId) === cleanCode ||
+        getShortLiveCode(`evt-${evt.id}`) === cleanCode ||
+        getShortLiveCode(evt.id) === cleanCode
+    );
+    if (matchedEvt) {
+      const cleanRoom = normalizeLiveRoomName(matchedEvt.roomName || `evt-${matchedEvt.id}`);
+      const params = new URLSearchParams();
+      if (mode === 'speaker') params.set('role', 'speaker');
+      params.set('eventId', matchedEvt.id);
+      if (matchedEvt.courseId) params.set('courseId', matchedEvt.courseId);
+      return `/live/${cleanRoom}?${params.toString()}`;
+    }
+  }
+
+  // 2. Check local cache for 0ms resolution
   if (typeof window !== 'undefined') {
     try {
       const cached = localStorage.getItem(`bp_short_link_${cleanCode}`);
@@ -505,10 +533,11 @@ export const resolveShortLiveCode = async (
     }
   }
 
-  // 2. Look up in server short_links registry BEFORE course fallback (zero Firestore)
+  // 3. Look up in server short_links registry (only accept real JSON responses, never SPA HTML fallback)
   try {
     const res = await fetch(`/api/livekit/short-link/${encodeURIComponent(cleanCode)}`);
-    if (res.ok) {
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
       const json = await res.json();
       const data = json?.record;
       if (data?.fullSpeakerPath || data?.roomName) {
@@ -527,7 +556,7 @@ export const resolveShortLiveCode = async (
     /* ignore */
   }
 
-  // 3. Check loaded courses deterministically as fallback
+  // 4. Check loaded courses deterministically
   if (Array.isArray(knownCourses) && knownCourses.length > 0) {
     const matchedCourse = knownCourses.find(
       (c) => getShortLiveCode(undefined, c.id) === cleanCode

@@ -485,6 +485,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [notifications, setNotifications] = useState<AppNotification[]>(() =>
     loadCache("notifications", []),
   );
+  const knownNotifIdsRef = useRef<Set<string>>(new Set());
+  const hasSeededNotifIdsRef = useRef<boolean>(false);
   const [allUsers, setAllUsers] = useState<User[]>(() =>
     loadCache("allUsers", []),
   );
@@ -1005,7 +1007,27 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
         if (docSnap.id === currentUserIdRef.current) {
           if (Array.isArray(userObj.notifications)) {
-            setNotifications(userObj.notifications as AppNotification[]);
+            const incomingNotifs = userObj.notifications as AppNotification[];
+            if (hasSeededNotifIdsRef.current) {
+              for (const notif of incomingNotifs) {
+                if (notif?.id && !knownNotifIdsRef.current.has(notif.id)) {
+                  knownNotifIdsRef.current.add(notif.id);
+                  if (!notif.read) {
+                    sendPushNotification(notif.title, {
+                      body: notif.message,
+                      linkUrl: notif.linkUrl,
+                      tag: notif.id,
+                    });
+                  }
+                }
+              }
+            } else {
+              incomingNotifs.forEach((n) => {
+                if (n?.id) knownNotifIdsRef.current.add(n.id);
+              });
+              hasSeededNotifIdsRef.current = true;
+            }
+            setNotifications(incomingNotifs);
           }
         }
       });
@@ -1253,20 +1275,23 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         }
 
         for (const [, list] of eventsById.entries()) {
-          // If any copy has been marked inactive or ended, resolve definitively
-          const hasEnded = list.some(
-            (e) => e.isActive === false || Boolean(e.endedAt),
-          );
-
-          // Sort by updatedAt descending
+          // Sort by updatedAt descending so the latest write always wins
           const sorted = [...list].sort((a, b) => {
-            const aTime = Number(a.updatedAt || a.endedAt || 0);
-            const bTime = Number(b.updatedAt || b.endedAt || 0);
+            const aTime = Number(a.updatedAt || a.endedAt || a.createdAt || 0);
+            const bTime = Number(b.updatedAt || b.endedAt || b.createdAt || 0);
             return bTime - aTime;
           });
 
           const definitive = { ...sorted[0] };
-          if (hasEnded) {
+          const isAdHocLive = definitive.id.startsWith("live_");
+          const hasExplicitEndedAt = list.some((e) => Boolean(e.endedAt));
+          const hadActiveCopy = list.some((e) => e.isActive === true);
+          const hasInactiveCopyAfterActive =
+            hadActiveCopy && list.some((e) => e.isActive === false);
+
+          // Only mark as ended if a copy explicitly has endedAt, OR an active live copy was ended
+          // NEVER stamp endedAt onto a brand-new scheduled timetable slot just because isActive === false
+          if (hasExplicitEndedAt || hasInactiveCopyAfterActive) {
             const maxEndedAt = list.reduce(
               (max, e) =>
                 Math.max(
@@ -1277,18 +1302,33 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 ),
               0,
             );
-            definitive.isActive = false;
-            definitive.endedAt = maxEndedAt || Date.now();
+            const newestActiveTime = list.reduce(
+              (max, e) =>
+                e.isActive ? Math.max(max, Number(e.updatedAt || 0)) : max,
+              0,
+            );
+            if (!definitive.isActive || maxEndedAt >= newestActiveTime) {
+              definitive.isActive = false;
+              if (maxEndedAt > 0) {
+                definitive.endedAt = maxEndedAt;
+              }
+            }
           }
 
-          // Check if course has been ended at or after this event was created/updated
+          // Only apply course-wide endedAt sweep to ad-hoc live_ events or currently active sessions,
+          // NEVER to future/preset scheduled timetable slots
           const courseEndedTime = courseMaxEndedAt.get(definitive.courseId) || 0;
           const evtTimestamp = Number(
             definitive.updatedAt ||
-            (definitive.id.startsWith("live_") ? Number(definitive.id.split("_").pop()) : 0) ||
+            definitive.createdAt ||
+            (isAdHocLive ? Number(definitive.id.split("_").pop()) : 0) ||
             0
           );
-          if (courseEndedTime > 0 && (!evtTimestamp || evtTimestamp <= courseEndedTime)) {
+          if (
+            (isAdHocLive || definitive.isActive) &&
+            courseEndedTime > 0 &&
+            (!evtTimestamp || evtTimestamp <= courseEndedTime)
+          ) {
             definitive.isActive = false;
             definitive.endedAt = courseEndedTime;
           }
@@ -4727,16 +4767,99 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     );
   };
 
-  // Schedule Events (stored in backpack/{targetId}.user.scheduleEvents)
+  // Resolve all Firestore backpack doc UIDs associated with a course (handling org_ prefixes & org ownerId)
+  const resolveCourseStakeholderDocUids = (courseId?: string): string[] => {
+    const targetUids = new Set<string>();
+    const addUidVariants = (rawUid?: string) => {
+      if (!rawUid) return;
+      targetUids.add(rawUid);
+      if (rawUid.startsWith("org_")) {
+        targetUids.add(rawUid.replace(/^org_/, ""));
+      }
+    };
+    addUidVariants(currentUser?.id);
+    if (!courseId) return Array.from(targetUids);
+
+    const course = courses.find((c) => c.id === courseId);
+    const matchedOrg = organizations.find(
+      (o) =>
+        o.id === course?.orgId ||
+        o.ownerId === course?.orgId ||
+        `org_${o.id}` === course?.orgId ||
+        `org_${o.ownerId}` === course?.orgId,
+    );
+    addUidVariants(course?.orgId);
+    addUidVariants(course?.createdBy);
+    addUidVariants(course?.instructorId);
+    if (Array.isArray(course?.instructors)) {
+      course.instructors.forEach((uid) => addUidVariants(uid));
+    }
+    addUidVariants(matchedOrg?.id);
+    addUidVariants(matchedOrg?.ownerId);
+
+    orgMembers
+      .filter((m) => m.courseIds?.includes(courseId) && m.status !== "invited")
+      .forEach((m) => addUidVariants(m.userId || m.id));
+
+    return Array.from(targetUids);
+  };
+
+  // Resolve EVERY recipient UID on a course (enrolled students, assigned org members, co-instructors, course owner & org owner)
+  const resolveCourseNotificationRecipients = (courseId: string): string[] => {
+    const course = courses.find((c) => c.id === courseId);
+    const matchedOrg = organizations.find(
+      (o) =>
+        o.id === course?.orgId ||
+        o.ownerId === course?.orgId ||
+        `org_${o.id}` === course?.orgId ||
+        `org_${o.ownerId}` === course?.orgId,
+    );
+    const recipientIds = new Set<string>();
+    const addRecipient = (rawUid?: string) => {
+      if (!rawUid) return;
+      const cleanUid = rawUid.startsWith("org_") ? rawUid.replace(/^org_/, "") : rawUid;
+      if (cleanUid && cleanUid !== currentUser?.id) {
+        recipientIds.add(cleanUid);
+      }
+    };
+
+    // 1. Approved enrolled students
+    enrollmentRequests
+      .filter((r) => r.courseId === courseId && r.status === "approved")
+      .forEach((r) => {
+        addRecipient(r.userId);
+        addRecipient((r as unknown as { studentId?: string }).studentId);
+      });
+
+    // 2. Active organization members assigned to this course (students & instructors)
+    orgMembers
+      .filter((m) => m.status !== "invited" && m.courseIds?.includes(courseId))
+      .forEach((m) => addRecipient(m.userId || m.id));
+
+    // 3. Course creators, instructors, and organization owner
+    addRecipient(course?.createdBy);
+    addRecipient(course?.instructorId);
+    if (Array.isArray(course?.instructors)) {
+      course.instructors.forEach((uid) => addRecipient(uid));
+    }
+    addRecipient(matchedOrg?.ownerId);
+    addRecipient(course?.orgId);
+
+    return Array.from(recipientIds);
+  };
+
+  // Schedule Events (stored in backpack/{targetId}.user.course.scheduleEvents)
   const addScheduleEvent = async (event: ScheduleEvent) => {
+    const now = Date.now();
     const canonicalRoom = getLiveClassRoomName(event, event.courseId);
     const meetingUrl =
       event.meetingUrl?.trim() || getJitsiMeetingUrl(canonicalRoom);
     const cleaned = sanitizeForFirestore({
       ...event,
       meetingUrl,
+      createdAt: event.createdAt || now,
+      updatedAt: event.updatedAt || now,
     });
-    const targetUid = currentUser?.id || "";
 
     // 1. Check if an identical event or already active event exists for this course to prevent duplicates
     let eventIdToUse = event.id;
@@ -4761,80 +4884,77 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       cleaned.id = existingMatch.id;
     }
 
-    if (targetUid) {
-      await updateBackpackUserField<ScheduleEvent>(
-        targetUid,
-        "course.scheduleEvents",
-        (list) => [
-          ...list.filter(
-            (e) =>
-              e.id !== eventIdToUse &&
-              (!event.isActive || e.courseId !== event.courseId || !e.isActive),
-          ),
-          cleaned,
-        ],
-      );
-    }
     const course = courses.find((c) => c.id === event.courseId);
-    if (course?.orgId && course.orgId !== targetUid) {
-      await updateBackpackUserField<ScheduleEvent>(
-        course.orgId,
-        "course.scheduleEvents",
-        (list) => [
-          ...list.filter(
-            (e) =>
-              e.id !== eventIdToUse &&
-              (!event.isActive || e.courseId !== event.courseId || !e.isActive),
-          ),
-          cleaned,
-        ],
-      );
-    }
+    const stakeholderDocUids = resolveCourseStakeholderDocUids(event.courseId);
 
-    setScheduleEvents((prev) => [
-      ...prev.filter(
-        (e) =>
-          e.id !== eventIdToUse &&
-          (!event.isActive || e.courseId !== event.courseId || !e.isActive),
+    await Promise.all(
+      stakeholderDocUids.map((uid) =>
+        updateBackpackUserField<ScheduleEvent>(
+          uid,
+          "course.scheduleEvents",
+          (list) => [
+            ...list.filter(
+              (e) =>
+                e.id !== eventIdToUse &&
+                (!event.isActive || e.courseId !== event.courseId || !e.isActive),
+            ),
+            cleaned,
+          ],
+        ).catch(console.error),
       ),
-      cleaned,
-    ]);
+    );
 
-    // 2. Dispatch notifications ONLY to ENROLLED STUDENTS and CO-STAFF, EXCLUDING THE CALL INITIATOR!
-    if (event.isActive && event.courseId) {
+    setScheduleEvents((prev) => {
+      const next = [
+        ...prev.filter(
+          (e) =>
+            e.id !== eventIdToUse &&
+            (!event.isActive || e.courseId !== event.courseId || !e.isActive),
+        ),
+        cleaned,
+      ];
+      try {
+        localStorage.setItem("bp_cache_course.scheduleEvents", JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+
+    // 2. Dispatch real-time notifications universally to ALL users on the course (excluding initiator)
+    if (event.courseId) {
       const courseTitle = course?.title || "Course";
-      const enrolledStudentIds = enrollmentRequests
-        .filter((r) => r.courseId === event.courseId && r.status === "approved")
-        .map((r) => r.userId)
-        .filter(Boolean) as string[];
+      const targetRecipientIds = resolveCourseNotificationRecipients(event.courseId);
 
-      const assignedInstructorIds = orgMembers
-        .filter((m) => m.courseIds?.includes(event.courseId))
-        .map((m) => m.id)
-        .filter(Boolean) as string[];
-
-      const courseStaffIds = [course?.createdBy, course?.orgId].filter(
-        Boolean,
-      ) as string[];
-
-      // CRITICAL: Filter out the call initiator (currentUser.id) so the person who started the class is not notified
-      const targetRecipientIds = Array.from(
-        new Set([
-          ...enrolledStudentIds,
-          ...assignedInstructorIds,
-          ...courseStaffIds,
-        ]),
-      ).filter((uid): uid is string => Boolean(uid && uid !== currentUser?.id));
-
-      for (const recipientId of targetRecipientIds) {
-        addNotification({
-          userId: recipientId,
-          courseId: event.courseId,
-          title: `📹 Live Class Started: ${event.title}`,
-          message: `The live stream for "${courseTitle}" is officially active. Click to join now!`,
-          type: "live_class",
-          linkUrl: `/course/${event.courseId}?live=true&eventId=${cleaned.id}`,
-        });
+      if (event.isActive) {
+        for (const recipientId of targetRecipientIds) {
+          addNotification({
+            userId: recipientId,
+            courseId: event.courseId,
+            title: `📹 Live Class Started: ${event.title}`,
+            message: `The live stream for "${courseTitle}" is officially active. Click to join now!`,
+            type: "live_class",
+            linkUrl: `/course/${event.courseId}?live=true&eventId=${cleaned.id}`,
+          });
+        }
+      } else if (!event.id.startsWith("live_") && !existingMatch) {
+        const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec((event.date || "").trim());
+        const dateLabel = ymd
+          ? new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3])).toLocaleDateString(
+              undefined,
+              { weekday: "short", month: "short", day: "numeric" },
+            )
+          : event.date || "Scheduled date";
+        for (const recipientId of targetRecipientIds) {
+          addNotification({
+            userId: recipientId,
+            courseId: event.courseId,
+            title: `📅 New Class Scheduled: ${event.title}`,
+            message: `"${courseTitle}" timetable updated: ${dateLabel} at ${event.time || "scheduled time"} (${event.durationMins || 60} mins).`,
+            type: "info",
+            linkUrl: `/course/${event.courseId}?tab=schedule`,
+          });
+        }
       }
     }
   };
@@ -4865,12 +4985,20 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       updates.meetingUrl = getJitsiMeetingUrl(room);
     }
 
+    const shouldDeactivateOtherSlot = (e: ScheduleEvent) =>
+      Boolean(
+        updates.isActive &&
+          effectiveCourseId &&
+          e.courseId === effectiveCourseId &&
+          (e.isActive || e.id.startsWith("live_")),
+      );
+
     // Immediately and synchronously update in-memory state and persistent cache
     setScheduleEvents((prev) => {
       const next = prev.map((e) =>
         e.id === id
           ? { ...e, ...updates }
-          : updates.isActive && effectiveCourseId && e.courseId === effectiveCourseId
+          : shouldDeactivateOtherSlot(e)
             ? { ...e, isActive: false, endedAt: now, updatedAt: now }
             : e,
       );
@@ -4882,33 +5010,25 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       return next;
     });
 
-    const targetUid = currentUser?.id || "";
-    const targetUids = new Set<string>();
-    if (targetUid) targetUids.add(targetUid);
-    if (course?.orgId) targetUids.add(course.orgId);
-    if (course?.createdBy) targetUids.add(course.createdBy);
-
-    const assignedInstructorIds = orgMembers
-      .filter((m) => m.courseIds?.includes(effectiveCourseId || ""))
-      .map((m) => m.userId || m.id)
-      .filter(Boolean) as string[];
-    assignedInstructorIds.forEach((uid) => targetUids.add(uid));
+    const targetUids = resolveCourseStakeholderDocUids(effectiveCourseId);
 
     // Update across all associated stakeholder backpack documents
-    for (const uid of targetUids) {
-      await updateBackpackUserField<ScheduleEvent>(
-        uid,
-        "course.scheduleEvents",
-        (list) =>
-          list.map((e) =>
-            e.id === id
-              ? { ...e, ...updates }
-              : updates.isActive && effectiveCourseId && e.courseId === effectiveCourseId
-                ? { ...e, isActive: false, endedAt: now, updatedAt: now }
-                : e,
-          ),
-      ).catch(console.error);
-    }
+    await Promise.all(
+      targetUids.map((uid) =>
+        updateBackpackUserField<ScheduleEvent>(
+          uid,
+          "course.scheduleEvents",
+          (list) =>
+            list.map((e) =>
+              e.id === id
+                ? { ...e, ...updates }
+                : shouldDeactivateOtherSlot(e)
+                  ? { ...e, isActive: false, endedAt: now, updatedAt: now }
+                  : e,
+            ),
+        ).catch(console.error),
+      ),
+    );
 
     // Notify only if transition from inactive -> active
     const wasAlreadyActive = existingEvt?.isActive === true;
@@ -4916,26 +5036,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       const evt = existingEvt || scheduleEvents.find((e) => e.id === id);
       const courseTitle = course?.title || "Course";
       const eventTitle = updates.title || evt?.title || "Class Session";
-
-      const enrolledStudentIds = enrollmentRequests
-        .filter(
-          (r) => r.courseId === effectiveCourseId && r.status === "approved",
-        )
-        .map((r) => r.userId)
-        .filter(Boolean) as string[];
-
-      const courseStaffIds = [course?.createdBy, course?.orgId].filter(
-        Boolean,
-      ) as string[];
-
-      // CRITICAL: Filter out the call initiator (currentUser.id) so the person who started the class is not notified
-      const targetRecipientIds = Array.from(
-        new Set([
-          ...enrolledStudentIds,
-          ...assignedInstructorIds,
-          ...courseStaffIds,
-        ]),
-      ).filter((uid): uid is string => Boolean(uid && uid !== currentUser?.id));
+      const targetRecipientIds = resolveCourseNotificationRecipients(effectiveCourseId);
 
       for (const recipientId of targetRecipientIds) {
         addNotification({
@@ -4951,17 +5052,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
     // IF SESSION IS BEING ENDED: Resolve & Dismiss lingering live_class notifications across all enrolled users!
     if (updates.isActive === false && effectiveCourseId) {
-      const enrolledStudentIds = enrollmentRequests
-        .filter(
-          (r) => r.courseId === effectiveCourseId && r.status === "approved",
-        )
-        .map((r) => r.userId)
-        .filter(Boolean) as string[];
-
       const allRecipientIds = Array.from(
         new Set([
-          ...enrolledStudentIds,
-          ...assignedInstructorIds,
+          ...resolveCourseNotificationRecipients(effectiveCourseId),
           currentUser?.id || "",
         ]),
       ).filter(Boolean);
@@ -5019,10 +5112,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         /* ignore */
       }
     }
+    const shouldEndEventOnSweep = (e: ScheduleEvent) =>
+      (eventId && e.id === eventId) ||
+      (e.courseId === courseId && (e.isActive || e.id.startsWith("live_")));
+
     // 1. Immediately & synchronously update in-memory React state and persistent cache
     setScheduleEvents((prev) => {
       const next = prev.map((e) =>
-        e.courseId === courseId || (eventId && e.id === eventId)
+        shouldEndEventOnSweep(e)
           ? { ...e, isActive: false, endedAt: now, updatedAt: now }
           : e,
       );
@@ -5046,34 +5143,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     );
 
     // 3. Persist across all stakeholders (including org_ stripped IDs and org ownerId)
-    const course = courses.find((c) => c.id === courseId);
-    const matchedOrg = organizations.find(
-      (o) =>
-        o.id === course?.orgId ||
-        o.ownerId === course?.orgId ||
-        `org_${o.id}` === course?.orgId ||
-        `org_${o.ownerId}` === course?.orgId,
-    );
-    const targetUids = new Set<string>();
-    const addUidVariants = (rawUid?: string) => {
-      if (!rawUid) return;
-      targetUids.add(rawUid);
-      if (rawUid.startsWith("org_")) {
-        targetUids.add(rawUid.replace(/^org_/, ""));
-      }
-    };
-    addUidVariants(currentUser?.id);
-    addUidVariants(course?.orgId);
-    addUidVariants(course?.createdBy);
-    addUidVariants(course?.instructorId);
-    addUidVariants(matchedOrg?.id);
-    addUidVariants(matchedOrg?.ownerId);
-
-    const assignedInstructorIds = orgMembers
-      .filter((m) => m.courseIds?.includes(courseId))
-      .map((m) => m.userId || m.id)
-      .filter(Boolean) as string[];
-    assignedInstructorIds.forEach((uid) => addUidVariants(uid));
+    const targetUids = new Set<string>(resolveCourseStakeholderDocUids(courseId));
 
     await Promise.all(
       Array.from(targetUids).map((uid) =>
@@ -5082,7 +5152,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           "course.scheduleEvents",
           (list) =>
             list.map((e) =>
-              e.courseId === courseId || (eventId && e.id === eventId)
+              shouldEndEventOnSweep(e)
                 ? { ...e, isActive: false, endedAt: now, updatedAt: now }
                 : e,
             ),
@@ -5111,7 +5181,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             "course.scheduleEvents",
             (list) =>
               list.map((e) =>
-                e.courseId === courseId || (eventId && e.id === eventId)
+                shouldEndEventOnSweep(e)
                   ? { ...e, isActive: false, endedAt: now, updatedAt: now }
                   : e,
               ),
@@ -5125,30 +5195,25 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   const deleteScheduleEvent = async (id: string) => {
     const existingEvt = scheduleEvents.find((e) => e.id === id);
-    const course = courses.find((c) => c.id === existingEvt?.courseId);
-    const targetUid = currentUser?.id || "";
-    if (targetUid) {
-      await updateBackpackUserField<ScheduleEvent>(
-        targetUid,
-        "course.scheduleEvents",
-        (list) => list.filter((e) => e.id !== id),
-      );
-    }
-    if (course?.orgId && course.orgId !== targetUid) {
-      await updateBackpackUserField<ScheduleEvent>(
-        course.orgId,
-        "course.scheduleEvents",
-        (list) => list.filter((e) => e.id !== id),
-      );
-    }
-    if (course?.createdBy && course.createdBy !== targetUid && course.createdBy !== course?.orgId) {
-      await updateBackpackUserField<ScheduleEvent>(
-        course.createdBy,
-        "course.scheduleEvents",
-        (list) => list.filter((e) => e.id !== id),
-      ).catch(console.error);
-    }
-    setScheduleEvents((prev) => prev.filter((e) => e.id !== id));
+    const stakeholderDocUids = resolveCourseStakeholderDocUids(existingEvt?.courseId);
+    await Promise.all(
+      stakeholderDocUids.map((uid) =>
+        updateBackpackUserField<ScheduleEvent>(
+          uid,
+          "course.scheduleEvents",
+          (list) => list.filter((e) => e.id !== id),
+        ).catch(console.error),
+      ),
+    );
+    setScheduleEvents((prev) => {
+      const next = prev.filter((e) => e.id !== id);
+      try {
+        localStorage.setItem("bp_cache_course.scheduleEvents", JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
   };
 
   // Real-time course chat messages

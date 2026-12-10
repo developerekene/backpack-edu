@@ -2902,21 +2902,99 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     sessionStartTimeRef.current = Date.now();
   }, []);
 
+  const getFullscreenElement = (): Element | null => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      mozFullScreenElement?: Element | null;
+      msFullscreenElement?: Element | null;
+    };
+    return (
+      doc.fullscreenElement ||
+      doc.webkitFullscreenElement ||
+      doc.mozFullScreenElement ||
+      doc.msFullscreenElement ||
+      null
+    );
+  };
+
   const toggleFullscreen = () => {
     if (!containerRef.current) return;
-    if (!document.fullscreenElement) {
-      containerRef.current.requestFullscreen().then(() => setIsFullscreen(true)).catch(() => {});
+    const el = containerRef.current as HTMLDivElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+      mozRequestFullScreen?: () => Promise<void> | void;
+      msRequestFullscreen?: () => Promise<void> | void;
+    };
+    const doc = document as Document & {
+      webkitExitFullscreen?: () => Promise<void> | void;
+      mozCancelFullScreen?: () => Promise<void> | void;
+      msExitFullscreen?: () => Promise<void> | void;
+    };
+    const currentFs = getFullscreenElement();
+
+    if (!currentFs && !isFullscreen) {
+      const req =
+        el.requestFullscreen ||
+        el.webkitRequestFullscreen ||
+        el.mozRequestFullScreen ||
+        el.msRequestFullscreen;
+      if (typeof req === 'function') {
+        try {
+          const result = req.call(el);
+          if (result && typeof (result as Promise<void>).then === 'function') {
+            (result as Promise<void>)
+              .then(() => setIsFullscreen(true))
+              .catch(() => setIsFullscreen(true));
+          } else {
+            setIsFullscreen(true);
+          }
+        } catch {
+          setIsFullscreen(true);
+        }
+      } else {
+        // iOS Safari & browsers without Element Fullscreen API: use viewport fullscreen CSS mode cleanly
+        setIsFullscreen(true);
+      }
+    } else if (currentFs) {
+      const exit =
+        doc.exitFullscreen ||
+        doc.webkitExitFullscreen ||
+        doc.mozCancelFullScreen ||
+        doc.msExitFullscreen;
+      if (typeof exit === 'function') {
+        try {
+          const result = exit.call(doc);
+          if (result && typeof (result as Promise<void>).then === 'function') {
+            (result as Promise<void>)
+              .then(() => setIsFullscreen(false))
+              .catch(() => setIsFullscreen(false));
+          } else {
+            setIsFullscreen(false);
+          }
+        } catch {
+          setIsFullscreen(false);
+        }
+      } else {
+        setIsFullscreen(false);
+      }
     } else {
-      document.exitFullscreen().then(() => setIsFullscreen(false)).catch(() => {});
+      setIsFullscreen(false);
     }
   };
 
   useEffect(() => {
     const handleFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      setIsFullscreen(Boolean(getFullscreenElement()));
     };
     document.addEventListener('fullscreenchange', handleFsChange);
-    return () => document.removeEventListener('fullscreenchange', handleFsChange);
+    document.addEventListener('webkitfullscreenchange', handleFsChange);
+    document.addEventListener('mozfullscreenchange', handleFsChange);
+    document.addEventListener('MSFullscreenChange', handleFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFsChange);
+      document.removeEventListener('webkitfullscreenchange', handleFsChange);
+      document.removeEventListener('mozfullscreenchange', handleFsChange);
+      document.removeEventListener('MSFullscreenChange', handleFsChange);
+    };
   }, []);
 
   // In-Call Controls State
@@ -3286,23 +3364,46 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     [cleanRoomName, courseId, eventId]
   );
 
-  const handleCopyAttendeeLink = async () => {
+  const copyTextCrossBrowser = async (text: string): Promise<boolean> => {
     try {
-      await navigator.clipboard.writeText(attendeeJoinUrl);
+      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      /* fallback below */
+    }
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      textarea.style.pointerEvents = 'none';
+      document.body.appendChild(textarea);
+      textarea.focus();
+      textarea.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      return copied;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleCopyAttendeeLink = async () => {
+    const ok = await copyTextCrossBrowser(attendeeJoinUrl);
+    if (ok) {
       setCopiedAttendeeUrl(true);
       setTimeout(() => setCopiedAttendeeUrl(false), 2500);
-    } catch {
-      // Fallback
     }
   };
 
   const handleCopySpeakerLink = async () => {
-    try {
-      await navigator.clipboard.writeText(speakerJoinUrl);
+    const ok = await copyTextCrossBrowser(speakerJoinUrl);
+    if (ok) {
       setCopiedSpeakerUrl(true);
       setTimeout(() => setCopiedSpeakerUrl(false), 2500);
-    } catch {
-      // Fallback
     }
   };
 
@@ -5893,7 +5994,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     void handleSelectCameraOrientation(next);
   }, [handleSelectCameraOrientation]);
 
-  // Shared browser display-capture helper (supports standard + legacy getDisplayMedia without ever falling back to camera)
+  // Native browser OS screen-capture helper (requests direct display-capture permission inside the user gesture)
   const acquireDisplayCaptureStream = useCallback(async (): Promise<MediaStream> => {
     if (typeof navigator === 'undefined') {
       const err = new Error('DISPLAY_MEDIA_UNAVAILABLE');
@@ -5905,6 +6006,12 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     const legacyNav = navigator as Navigator & {
       getDisplayMedia?: (constraints?: DisplayMediaStreamOptions) => Promise<MediaStream>;
     };
+    const ua = navigator.userAgent || '';
+    const isFirefox = /firefox|fxios/i.test(ua);
+    const isSafari = /safari/i.test(ua) && !/chrome|chromium|crios|edg|opr/i.test(ua);
+    const isMobileOrTablet =
+      /android|iphone|ipad|ipod|mobile|tablet/i.test(ua) ||
+      (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
 
     const callDisplayCapture = async (
       constraints: DisplayMediaStreamOptions
@@ -5915,10 +6022,21 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       if (typeof legacyNav.getDisplayMedia === 'function') {
         return legacyNav.getDisplayMedia(constraints);
       }
+      // Strictly Firefox-only legacy screen capture fallback (never called on Chrome/Safari so camera is never opened)
+      if (isFirefox && mediaDevices && typeof mediaDevices.getUserMedia === 'function') {
+        return mediaDevices.getUserMedia({
+          video: { mediaSource: 'screen' } as MediaTrackConstraints,
+        });
+      }
       const err = new Error('DISPLAY_MEDIA_UNAVAILABLE');
       err.name = 'DisplayMediaUnavailableError';
       throw err;
     };
+
+    // Safari, Firefox, and mobile/tablet browsers prompt directly for OS screen capture with { video: true }
+    if (isFirefox || isSafari || isMobileOrTablet) {
+      return callDisplayCapture({ video: true });
+    }
 
     try {
       return await callDisplayCapture({ video: true, audio: true });
@@ -6031,10 +6149,10 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         if (name === 'DisplayMediaUnavailableError') {
           if (inIframe) {
             setShowScreenShareNotice(true);
-          } else if (typeof window !== 'undefined' && !window.isSecureContext) {
-            setMediaDeviceWarning('Screen sharing requires a secure HTTPS connection.');
           } else {
-            setMediaDeviceWarning('Screen capture is not available in this mobile browser. Open this call on a desktop browser to share your screen.');
+            setMediaDeviceWarning(
+              'Screen sharing is not exposed by this browser. Please allow screen capture in a supported browser (such as Safari 18+ on iOS/iPadOS, Firefox, or a desktop browser).'
+            );
           }
         } else if (name === 'NotAllowedError' || name === 'SecurityError') {
           if (inIframe) {
@@ -6908,6 +7026,60 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     [canEndCallForEveryone, authorizedScreenSharers, useLiveKitRoom, lkRoom, effectiveRoomName, courseId, eventId, myUserId, displayName, roleLabel]
   );
 
+  const publishLiveKitScreenStream = useCallback(
+    async (room: Room, screenStream: MediaStream) => {
+      const videoTrack = screenStream.getVideoTracks()[0];
+      if (!videoTrack || videoTrack.readyState !== 'live') {
+        screenStream.getTracks().forEach((t) => t.stop());
+        setMediaDeviceWarning('No active screen video stream was returned by your browser.');
+        return;
+      }
+
+      try {
+        videoTrack.contentHint = 'detail';
+      } catch {
+        /* ignore */
+      }
+
+      // Unpublish any stale screen share tracks before publishing fresh capture
+      const existingScreenPub = room.localParticipant.getTrackPublication(Track.Source.ScreenShare);
+      if (existingScreenPub?.track) {
+        await room.localParticipant.unpublishTrack(existingScreenPub.track, true).catch(() => {});
+      }
+      const existingAudioPub = room.localParticipant.getTrackPublication(Track.Source.ScreenShareAudio);
+      if (existingAudioPub?.track) {
+        await room.localParticipant.unpublishTrack(existingAudioPub.track, true).catch(() => {});
+      }
+
+      // userProvidedTrack = true ensures LiveKit treats this as an explicit shared-screen track and NEVER falls back to camera getUserMedia
+      const localVideoTrack = new LocalVideoTrack(videoTrack, undefined, true);
+      localVideoTrack.source = Track.Source.ScreenShare;
+      await room.localParticipant.publishTrack(localVideoTrack, {
+        source: Track.Source.ScreenShare,
+        simulcast: false,
+      });
+
+      const audioTrack = screenStream.getAudioTracks()[0];
+      if (audioTrack && audioTrack.readyState === 'live') {
+        const localAudioTrack = new LocalAudioTrack(audioTrack, undefined, true);
+        localAudioTrack.source = Track.Source.ScreenShareAudio;
+        await room.localParticipant
+          .publishTrack(localAudioTrack, { source: Track.Source.ScreenShareAudio })
+          .catch(() => {});
+      }
+
+      videoTrack.addEventListener('ended', () => {
+        screenShareErrorSuppressUntilRef.current = Date.now() + 2500;
+        void cleanupLiveKitScreenShare(room);
+      });
+
+      activeLiveKitScreenStreamRef.current = screenStream;
+      setIsScreenSharing(true);
+      setMediaDeviceWarning(null);
+    },
+    [cleanupLiveKitScreenShare]
+  );
+
   const handleToggleLiveKitScreenShare = useCallback(async () => {
     if (!useLiveKitRoomRef.current) {
       await toggleScreenShareRef.current?.();
@@ -6936,55 +7108,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     let screenStream: MediaStream | null = null;
     try {
       screenStream = await acquireDisplayCaptureStream();
-
-      const videoTrack = screenStream.getVideoTracks()[0];
-      if (!videoTrack || videoTrack.readyState !== 'live') {
-        screenStream.getTracks().forEach((t) => t.stop());
-        setMediaDeviceWarning('No active screen video stream was returned by your browser.');
-        return;
-      }
-
-      try {
-        videoTrack.contentHint = 'detail';
-      } catch {
-        /* ignore */
-      }
-
-      // Unpublish any stale screen share tracks before publishing fresh capture
-      const existingScreenPub = room.localParticipant.getTrackPublication(Track.Source.ScreenShare);
-      if (existingScreenPub?.track) {
-        await room.localParticipant.unpublishTrack(existingScreenPub.track, true).catch(() => {});
-      }
-      const existingAudioPub = room.localParticipant.getTrackPublication(Track.Source.ScreenShareAudio);
-      if (existingAudioPub?.track) {
-        await room.localParticipant.unpublishTrack(existingAudioPub.track, true).catch(() => {});
-      }
-
-      // userProvidedTrack = true ensures LiveKit treats this as a browser-owned display track and NEVER falls back to camera getUserMedia
-      const localVideoTrack = new LocalVideoTrack(videoTrack, undefined, true);
-      localVideoTrack.source = Track.Source.ScreenShare;
-      await room.localParticipant.publishTrack(localVideoTrack, {
-        source: Track.Source.ScreenShare,
-        simulcast: false,
-      });
-
-      const audioTrack = screenStream.getAudioTracks()[0];
-      if (audioTrack && audioTrack.readyState === 'live') {
-        const localAudioTrack = new LocalAudioTrack(audioTrack, undefined, true);
-        localAudioTrack.source = Track.Source.ScreenShareAudio;
-        await room.localParticipant
-          .publishTrack(localAudioTrack, { source: Track.Source.ScreenShareAudio })
-          .catch(() => {});
-      }
-
-      videoTrack.addEventListener('ended', () => {
-        screenShareErrorSuppressUntilRef.current = Date.now() + 2500;
-        void cleanupLiveKitScreenShare(room);
-      });
-
-      activeLiveKitScreenStreamRef.current = screenStream;
-      setIsScreenSharing(true);
-      setMediaDeviceWarning(null);
+      await publishLiveKitScreenStream(room, screenStream);
     } catch (err) {
       console.warn('LiveKit screen share cancelled or restricted:', err);
       if (screenStream) {
@@ -7002,10 +7126,10 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       if (name === 'DisplayMediaUnavailableError') {
         if (inIframe) {
           setShowScreenShareNotice(true);
-        } else if (typeof window !== 'undefined' && !window.isSecureContext) {
-          setMediaDeviceWarning('Screen sharing requires a secure HTTPS connection.');
         } else {
-          setMediaDeviceWarning('Screen capture is not available in this mobile browser. Open this call on a desktop browser to share your screen.');
+          setMediaDeviceWarning(
+            'Screen sharing is not exposed by this browser. Please allow screen capture in a supported browser (such as Safari 18+ on iOS/iPadOS, Firefox, or a desktop browser).'
+          );
         }
       } else if (name === 'NotAllowedError' || name === 'SecurityError') {
         if (inIframe) {
@@ -7022,7 +7146,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       screenShareErrorSuppressUntilRef.current = Date.now() + 2000;
       isScreenShareActionRef.current = false;
     }
-  }, [canShareScreen, cleanupLiveKitScreenShare, acquireDisplayCaptureStream]);
+  }, [canShareScreen, cleanupLiveKitScreenShare, acquireDisplayCaptureStream, publishLiveKitScreenStream]);
 
   const handleDismissMediaWarning = useCallback(() => {
     setMediaDeviceWarning(null);

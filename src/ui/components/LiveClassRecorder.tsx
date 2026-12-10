@@ -574,23 +574,30 @@ export const LiveClassRecorder: React.FC<LiveClassRecorderProps> = ({
 
     let displayStream: MediaStream;
     try {
-      const displayConstraints: any = {
-        video: {
-          displaySurface: 'browser',
-          frameRate: { ideal: 30, max: 30 },
-        },
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-          suppressLocalAudioPlayback: false,
-        },
-        preferCurrentTab: true,
-        selfBrowserSurface: 'include',
-        surfaceSwitching: 'exclude',
-        monitorTypeSurfaces: 'exclude',
-        systemAudio: 'include',
-      };
+      const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+      const isChromium = /chrome|chromium|edg|opr/i.test(ua) && !/firefox|fxios/i.test(ua);
+      const displayConstraints: any = isChromium
+        ? {
+            video: {
+              displaySurface: 'browser',
+              frameRate: { ideal: 30, max: 30 },
+            },
+            audio: {
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false,
+              suppressLocalAudioPlayback: false,
+            },
+            preferCurrentTab: true,
+            selfBrowserSurface: 'include',
+            surfaceSwitching: 'exclude',
+            monitorTypeSurfaces: 'exclude',
+            systemAudio: 'include',
+          }
+        : {
+            video: { frameRate: { ideal: 30, max: 30 } },
+            audio: false,
+          };
       displayStream = await navigator.mediaDevices.getDisplayMedia(displayConstraints);
     } catch (err: any) {
       const name = err?.name || '';
@@ -836,14 +843,28 @@ export const LiveClassRecorder: React.FC<LiveClassRecorderProps> = ({
       ]);
       streamRef.current = combinedStream;
 
+      if (typeof MediaRecorder === 'undefined') {
+        throw new Error('Recording is not supported in this browser version.');
+      }
+
       const mimeTypes = [
         'video/webm;codecs=vp9,opus',
         'video/webm;codecs=vp8,opus',
         'video/webm;codecs=h264,opus',
         'video/webm',
+        'video/mp4;codecs=h264,aac',
         'video/mp4',
       ];
-      const selectedMime = mimeTypes.find((type) => MediaRecorder.isTypeSupported(type)) || '';
+      const selectedMime =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? mimeTypes.find((type) => {
+              try {
+                return MediaRecorder.isTypeSupported(type);
+              } catch {
+                return false;
+              }
+            }) || ''
+          : '';
       const options: MediaRecorderOptions = selectedMime
         ? { mimeType: selectedMime, videoBitsPerSecond: 2500000 }
         : {};
@@ -857,7 +878,7 @@ export const LiveClassRecorder: React.FC<LiveClassRecorderProps> = ({
 
       recorder.onstop = () => {
         const fullBlob = new Blob(recordedChunksRef.current, {
-          type: selectedMime || 'video/webm',
+          type: selectedMime || recorder.mimeType || 'video/webm',
         });
         const url = URL.createObjectURL(fullBlob);
         setRecordedBlobUrl(url);
