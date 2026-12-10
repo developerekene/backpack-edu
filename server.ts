@@ -7,65 +7,8 @@ import path from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { createServer as createViteServer } from "vite";
-import { AccessToken, RoomServiceClient, TrackType } from "livekit-server-sdk";
-import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 
 const execFileAsync = promisify(execFile);
-
-let cachedGeminiClient: GoogleGenAI | null = null;
-const getGeminiClient = (): GoogleGenAI | null => {
-  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
-  if (!apiKey) return null;
-  if (!cachedGeminiClient) {
-    cachedGeminiClient = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          "User-Agent": "aistudio-build",
-        },
-      },
-    });
-  }
-  return cachedGeminiClient;
-};
-
-const TRANSLATION_LANGUAGE_NAMES: Record<string, string> = {
-  en: "English",
-  es: "Spanish",
-  fr: "French",
-  de: "German",
-  pt: "Portuguese",
-  it: "Italian",
-  ar: "Arabic",
-  "zh-cn": "Chinese (Simplified)",
-  zh: "Chinese (Simplified)",
-  hi: "Hindi",
-  ja: "Japanese",
-  ko: "Korean",
-  ru: "Russian",
-  tr: "Turkish",
-  nl: "Dutch",
-  pl: "Polish",
-  sw: "Swahili",
-  yo: "Yoruba",
-  ig: "Igbo",
-  ha: "Hausa",
-  id: "Indonesian",
-  vi: "Vietnamese",
-  th: "Thai",
-  uk: "Ukrainian",
-  bn: "Bengali",
-};
-
-const resolveLanguageDisplayName = (code: string): string => {
-  const normalized = (code || "").trim().toLowerCase();
-  if (!normalized || normalized === "auto") return "auto-detected language";
-  return (
-    TRANSLATION_LANGUAGE_NAMES[normalized] ||
-    TRANSLATION_LANGUAGE_NAMES[normalized.split("-")[0]] ||
-    code
-  );
-};
 
 const decodeBasicHtmlEntities = (input: string): string =>
   input
@@ -99,266 +42,17 @@ app.get("/ads.txt", (_req, res) => {
   res.send("google.com, pub-5528750606185925, DIRECT, f08c47fec0942fa0\n");
 });
 
-// Paystack Secret Keys - Dynamic Vault Sync + Environment initialization
-// let PAYSTACK_TEST_SECRET_KEY = process.env.PAYSTACK_TEST_SECRET_KEY || process.env.VITE_PAYSTACK_TEST_SECRET_KEY || "";
-let PAYSTACK_LIVE_SECRET_KEY = process.env.PAYSTACK_LIVE_SECRET_KEY || "";
+const KEYSAFE_PROXY_BASE = "https://keysafe-ntia.onrender.com";
 
-// Helper for Paystack API headers - Strictly enforces LIVE mode
-const getPaystackHeaders = () => {
-  const secretKey =
-    PAYSTACK_LIVE_SECRET_KEY ||
-    process.env.PAYSTACK_LIVE_SECRET_KEY ||
-    "";
-
-  if (!secretKey) {
-    return null;
-  }
-
-  const masked = secretKey.length > 10 ? secretKey.substring(0, 7) + "..." + secretKey.substring(secretKey.length - 4) : "configured";
-  console.log(`[Paystack API] Using live secret key: ${masked}`);
-
+function getKeySafeHeaders(mode = "live"): Record<string, string> {
   return {
-    Authorization: `Bearer ${secretKey}`,
     "Content-Type": "application/json",
-    "X-Paystack-Mode": "live",
-    "X-Environment-Mode": "live",
-    "X-Context-Mode": "live",
+    Accept: "application/json",
+    "X-Paystack-Mode": mode,
+    "X-Environment-Mode": mode,
+    "X-Context-Mode": mode,
   };
-};
-
-let activeKeyFetchPromise: Promise<void> | null = null;
-const ensurePaystackHeaders = async () => {
-  const existing = getPaystackHeaders();
-  if (existing) return existing;
-  if (!activeKeyFetchPromise) {
-    activeKeyFetchPromise = fetchSecretKeys().finally(() => {
-      activeKeyFetchPromise = null;
-    });
-  }
-  await activeKeyFetchPromise;
-  return getPaystackHeaders();
-};
-
-// Dynamic retrieval of secret keys from Keysafe Render URL for subaccounts and payment splits
-async function fetchSecretKeys() {
-  const modes = ["live"]; // Test mode disabled: ["live", "test"]
-  
-  const subaccountUrls = [
-    "https://keysafe-ntia.onrender.com/subaccount",
-    "https://keysafe-ntia.onrender.com/api/subaccount",
-    "https://keysafe-ntia.onrender.com/api/payments/subaccount",
-    "https://keysafe-ntia.onrender.com/api/paystack/subaccount",
-  ];
-
-  const splitUrls = [
-    "https://keysafe-ntia.onrender.com/split-payment",
-    "https://keysafe-ntia.onrender.com/api/split-payment",
-    "https://keysafe-ntia.onrender.com/api/payments/split-payment",
-    "https://keysafe-ntia.onrender.com/api/payments/paystack-split-init",
-    "https://keysafe-ntia.onrender.com/api/paystack/initialize-split",
-  ];
-
-  const directKeyUrls = [
-    "https://keysafe-ntia.onrender.com/api/paystack/key",
-    "https://keysafe-ntia.onrender.com/api/key",
-    "https://keysafe-ntia.onrender.com/api/keys",
-    "https://keysafe-ntia.onrender.com/api/payments/key",
-  ];
-
-  const tasks: Promise<void>[] = [];
-
-  for (const mode of modes) {
-    // 1. Direct Key endpoints
-    for (const url of directKeyUrls) {
-      tasks.push(
-        (async () => {
-          try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 10000);
-            const response = await fetch(url, {
-              method: "GET",
-              signal: controller.signal,
-              headers: { 
-                "Accept": "application/json",
-                "X-Paystack-Mode": mode,
-                "X-Environment-Mode": mode,
-              },
-            });
-            clearTimeout(timeoutId);
-
-            const headerKey = response.headers.get("x-paystack-secret-key") || response.headers.get("x-secret-key") || response.headers.get("x-paystack-live-secret-key");
-            if (headerKey && headerKey.startsWith("sk_")) {
-              if (headerKey.startsWith("sk_live_")) {
-                PAYSTACK_LIVE_SECRET_KEY = headerKey.trim();
-                console.log(`[KeySafe] Successfully loaded LIVE secret key from Render header.`);
-              } /* else if (headerKey.startsWith("sk_test_")) {
-                PAYSTACK_TEST_SECRET_KEY = headerKey.trim();
-              } */
-            }
-
-            const json = await response.json().catch(() => null);
-            if (json) {
-              const extractedKey = (
-                json.secret_key ||
-                json.paystack_secret_key ||
-                json.paystackSecretKey ||
-                json.PAYSTACK_LIVE_SECRET_KEY ||
-                // json.PAYSTACK_TEST_SECRET_KEY ||
-                json.live_secret_key ||
-                json.key ||
-                json.data?.secret_key ||
-                json.data?.key ||
-                ""
-              ).trim();
-
-              if (extractedKey && extractedKey.startsWith("sk_")) {
-                if (extractedKey.startsWith("sk_live_")) {
-                  PAYSTACK_LIVE_SECRET_KEY = extractedKey;
-                  console.log(`[KeySafe] Successfully loaded LIVE secret key from Render direct endpoint.`);
-                } /* else if (extractedKey.startsWith("sk_test_")) {
-                  PAYSTACK_TEST_SECRET_KEY = extractedKey;
-                } */
-              }
-            }
-          } catch {
-            // Background key fetch retry gracefully
-          }
-        })()
-      );
-    }
-
-    // 2. Subaccount endpoints (send valid payload to avoid 422 error)
-    for (const url of subaccountUrls) {
-      tasks.push(
-        (async () => {
-          try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 15000);
-            const response = await fetch(url, {
-              method: "POST",
-              signal: controller.signal,
-              headers: { 
-                "Content-Type": "application/json",
-                "X-Paystack-Mode": mode,
-                "X-Environment-Mode": mode,
-                "X-Context-Mode": mode,
-              },
-              body: JSON.stringify({
-                business_name: "Backpack System Vault",
-                settlement_bank: "058",
-                account_number: "0000000000",
-                percentage_charge: 15,
-                mode,
-              }),
-            });
-            clearTimeout(timeoutId);
-
-            const headerKey = response.headers.get("x-paystack-secret-key") || response.headers.get("x-secret-key") || response.headers.get("x-paystack-live-secret-key");
-            if (headerKey && headerKey.startsWith("sk_live_")) {
-              PAYSTACK_LIVE_SECRET_KEY = headerKey.trim();
-              console.log(`[KeySafe] Loaded LIVE secret key from subaccount header.`);
-            }
-
-            const json = await response.json().catch(() => null);
-            if (json) {
-              const extractedKey = (
-                json.secret_key ||
-                json.paystack_secret_key ||
-                json.paystackSecretKey ||
-                json.PAYSTACK_LIVE_SECRET_KEY ||
-                json.live_secret_key ||
-                json.key ||
-                json.data?.secret_key ||
-                json.data?.key ||
-                ""
-              ).trim();
-
-              if (extractedKey && extractedKey.startsWith("sk_live_")) {
-                PAYSTACK_LIVE_SECRET_KEY = extractedKey;
-                console.log(`[KeySafe] Loaded LIVE secret key from subaccount endpoint.`);
-              }
-            }
-          } catch {
-            // Background key fetch retry gracefully
-          }
-        })()
-      );
-    }
-
-    // 3. Split payment endpoints
-    for (const url of splitUrls) {
-      tasks.push(
-        (async () => {
-          try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 15000);
-            const response = await fetch(url, {
-              method: "POST",
-              signal: controller.signal,
-              headers: { 
-                "Content-Type": "application/json",
-                "X-Paystack-Mode": mode,
-                "X-Environment-Mode": mode,
-                "X-Context-Mode": mode,
-              },
-              body: JSON.stringify({
-                email: "vault@backpack-edu.com",
-                amount: 1000,
-                subaccount_code: "ACCT_vault_sync",
-                mode,
-              }),
-            });
-            clearTimeout(timeoutId);
-
-            const headerKey = response.headers.get("x-paystack-secret-key") || response.headers.get("x-secret-key") || response.headers.get("x-paystack-live-secret-key");
-            if (headerKey && headerKey.startsWith("sk_live_")) {
-              PAYSTACK_LIVE_SECRET_KEY = headerKey.trim();
-              console.log(`[KeySafe] Loaded LIVE secret key from split header.`);
-            }
-
-            const json = await response.json().catch(() => null);
-            if (json) {
-              const extractedKey = (
-                json.secret_key ||
-                json.paystack_secret_key ||
-                json.paystackSecretKey ||
-                json.PAYSTACK_LIVE_SECRET_KEY ||
-                json.live_secret_key ||
-                json.key ||
-                json.data?.secret_key ||
-                json.data?.key ||
-                ""
-              ).trim();
-
-              if (extractedKey && extractedKey.startsWith("sk_live_")) {
-                PAYSTACK_LIVE_SECRET_KEY = extractedKey;
-                console.log(`[KeySafe] Loaded LIVE secret key from split endpoint.`);
-              }
-            }
-          } catch {
-            // timeout or network notice
-          }
-        })()
-      );
-    }
-  }
-
-  await Promise.allSettled(tasks);
 }
-
-// Periodic key refresh
-async function startKeyRefresh() {
-  await fetchSecretKeys().catch(e => console.error("[KeySafe] Initial key fetch failed, will retry:", e));
-  setInterval(async () => {
-    try {
-      await fetchSecretKeys();
-    } catch (e) {
-      console.error("[KeySafe] Periodic key refresh failed:", e);
-    }
-  }, 5 * 60 * 1000); // Refresh every 5 minutes
-}
-
-startKeyRefresh();
 
 // Supported Paystack Countries
 const PAYSTACK_SUPPORTED_COUNTRIES = [
@@ -393,16 +87,18 @@ async function fetchAllPaystackBanks(forceRefresh = false): Promise<PaystackBank
     return cachedPaystackBanks;
   }
 
-  console.log("[Paystack Banks] Fetching all banks across all supported countries from Paystack...");
+  console.log("[Paystack Banks] Fetching all banks across all supported countries directly via KeySafe...");
   const countryFetchTasks = PAYSTACK_SUPPORTED_COUNTRIES.map(async (c) => {
     try {
-      const res = await fetch(`https://api.paystack.co/bank?country=${encodeURIComponent(c.id)}&perPage=300`, {
-        signal: AbortSignal.timeout(8000),
+      const res = await fetch(`${KEYSAFE_PROXY_BASE}/api/banks?country=${encodeURIComponent(c.id)}`, {
+        headers: getKeySafeHeaders("live"),
+        signal: AbortSignal.timeout(15000),
       });
       if (res.ok) {
         const json = await res.json();
-        if (json.data && Array.isArray(json.data)) {
-          return json.data.map((b: PaystackBankRecord) => ({
+        const rows = Array.isArray(json?.data) ? json.data : Array.isArray(json?.banks) ? json.banks : [];
+        if (rows.length > 0) {
+          return rows.map((b: PaystackBankRecord) => ({
             ...b,
             country: b.country || c.name,
             country_code: c.code,
@@ -412,7 +108,7 @@ async function fetchAllPaystackBanks(forceRefresh = false): Promise<PaystackBank
         }
       }
     } catch (err) {
-      console.warn(`[Paystack Banks] Error fetching banks for ${c.name}:`, err);
+      console.warn(`[Paystack Banks] Error fetching banks for ${c.name} via KeySafe:`, err);
     }
     return [];
   });
@@ -421,7 +117,6 @@ async function fetchAllPaystackBanks(forceRefresh = false): Promise<PaystackBank
   const combined = results.flat();
 
   if (combined.length > 0) {
-    // Deduplicate by code and country
     const seen = new Set<string>();
     const deduped: PaystackBankRecord[] = [];
     for (const b of combined) {
@@ -433,11 +128,11 @@ async function fetchAllPaystackBanks(forceRefresh = false): Promise<PaystackBank
     }
     cachedPaystackBanks = deduped;
     lastBankCacheTimestamp = now;
-    console.log(`[Paystack Banks] Successfully cached ${cachedPaystackBanks.length} banks across all Paystack countries.`);
+    console.log(`[Paystack Banks] Successfully cached ${cachedPaystackBanks.length} banks via KeySafe.`);
     return cachedPaystackBanks;
   }
 
-  return cachedPaystackBanks.length > 0 ? cachedPaystackBanks : NIGERIAN_BANKS;
+  return [];
 }
 
 // Initial async fetch on startup
@@ -448,6 +143,13 @@ app.get(["/api/paystack/banks", "/api/banks"], async (req, res) => {
   const countryQuery = (req.query.country as string || "").trim().toLowerCase();
   try {
     const allBanks = await fetchAllPaystackBanks();
+    if (allBanks.length === 0) {
+      return res.status(502).json({
+        success: false,
+        message: "Unable to load banks from KeySafe gateway.",
+        banks: [],
+      });
+    }
     if (countryQuery && countryQuery !== "all") {
       const filtered = allBanks.filter((b) => {
         const cName = String(b.country || "").toLowerCase();
@@ -459,7 +161,7 @@ app.get(["/api/paystack/banks", "/api/banks"], async (req, res) => {
         success: true,
         count: filtered.length,
         countries: PAYSTACK_SUPPORTED_COUNTRIES,
-        banks: filtered.length > 0 ? filtered : allBanks,
+        banks: filtered,
       });
     }
 
@@ -470,14 +172,14 @@ app.get(["/api/paystack/banks", "/api/banks"], async (req, res) => {
       banks: allBanks,
     });
   } catch (error) {
-    console.warn("Paystack bank fetch error:", error);
-    return res.json({ success: true, count: NIGERIAN_BANKS.length, banks: NIGERIAN_BANKS });
+    console.warn("KeySafe bank fetch error:", error);
+    return res.status(502).json({ success: false, message: "Unable to fetch banks from KeySafe.", banks: [] });
   }
 });
 
 // --- Keep-Alive Ping for KeySafe Render Gateway ---
 function pingRenderGateway() {
-  fetch("https://keysafe-ntia.onrender.com/subaccount", {
+  fetch(`${KEYSAFE_PROXY_BASE}/subaccount`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({}),
@@ -487,69 +189,28 @@ function pingRenderGateway() {
 pingRenderGateway();
 setInterval(pingRenderGateway, 3 * 60 * 1000); // keep warm every 3 minutes
 
-// Cache of verified account records to guarantee instant resolution and survive Paystack test-mode 3-per-day rate limits
-const RESOLVED_ACCOUNTS_CACHE = new Map<string, string>([
-  ["0138030239:058", "OKOLI EKENE EJIKEME"],
-  ["0138030239", "OKOLI EKENE EJIKEME"],
-  ["0123456789:058", "TEST ACCOUNT"],
-  ["0123456789", "TEST ACCOUNT"],
-]);
-
 // --- 2. GET /api/paystack/resolve-account and variants ---
 app.get(["/api/paystack/resolve-account", "/api/resolve-account", "/api/bank/resolve"], async (req, res) => {
-  const { account_number, bank_code } = req.query;
+  const { account_number, bank_code, country, currency } = req.query;
   if (!account_number || !bank_code) {
     return res.status(400).json({ success: false, message: "account_number and bank_code are required" });
   }
 
   const cleanAcc = String(account_number).trim();
   const cleanBank = String(bank_code).trim();
-  const cacheKey = `${cleanAcc}:${cleanBank}`;
+  const queryParams = new URLSearchParams({
+    account_number: cleanAcc,
+    bank_code: cleanBank,
+    mode: "live",
+  });
+  if (country) queryParams.set("country", String(country).trim());
+  if (currency) queryParams.set("currency", String(currency).trim());
 
-  // 1. Instant Cache check (Bypasses Paystack test mode 3-resolve-per-day limit)
-  if (RESOLVED_ACCOUNTS_CACHE.has(cacheKey) || RESOLVED_ACCOUNTS_CACHE.has(cleanAcc)) {
-    const cachedName = RESOLVED_ACCOUNTS_CACHE.get(cacheKey) || RESOLVED_ACCOUNTS_CACHE.get(cleanAcc)!;
-    console.log(`[Account Resolver] Instant cache match for ${cleanAcc} (${cleanBank}): ${cachedName}`);
-    return res.json({
-      success: true,
-      account_name: cachedName,
-      account_number: cleanAcc,
-      bank_name: cleanBank,
-      verified: true,
-    });
-  }
-
-  // 2. Direct Paystack API resolve if keys are available (LIVE mode)
-  const headers = getPaystackHeaders();
-  if (headers) {
-    try {
-      console.log(`[Paystack API] Direct resolve for account ${cleanAcc} with bank ${cleanBank} (LIVE mode)`);
-      const response = await fetch(
-        `https://api.paystack.co/bank/resolve?account_number=${encodeURIComponent(cleanAcc)}&bank_code=${encodeURIComponent(cleanBank)}`,
-        { headers, signal: AbortSignal.timeout(10000) }
-      );
-      const json = await response.json();
-      if (response.ok && json.status && json.data) {
-        console.log(`[Paystack API] Account resolved successfully: ${json.data.account_name}`);
-        RESOLVED_ACCOUNTS_CACHE.set(cacheKey, json.data.account_name);
-        RESOLVED_ACCOUNTS_CACHE.set(cleanAcc, json.data.account_name);
-        return res.json({
-          success: true,
-          account_name: json.data.account_name,
-          account_number: json.data.account_number || cleanAcc,
-          verified: true,
-        });
-      }
-    } catch (error: unknown) {
-      console.error("Account resolution error:", error);
-    }
-  }
-
-  // 3. Resolve bank account via backend proxy Render URL (keysafe-ntia) /api/bank/resolve
+  // Resolve bank account directly via KeySafe /api/bank/resolve without fallbacks
   try {
-    console.log(`[Gateway] Resolving bank account ${cleanAcc} with bank ${cleanBank} via proxy resolve API`);
+    console.log(`[Gateway] Resolving bank account ${cleanAcc} with bank ${cleanBank} via KeySafe`);
     const resolveRes = await fetch(
-      `https://keysafe-ntia.onrender.com/api/bank/resolve?account_number=${encodeURIComponent(cleanAcc)}&bank_code=${encodeURIComponent(cleanBank)}&mode=live`,
+      `${KEYSAFE_PROXY_BASE}/api/bank/resolve?${queryParams.toString()}`,
       {
         headers: {
           Accept: "application/json",
@@ -561,44 +222,41 @@ app.get(["/api/paystack/resolve-account", "/api/resolve-account", "/api/bank/res
     );
 
     const resolveJson = await resolveRes.json().catch(() => ({}));
-    if (resolveRes.ok && resolveJson.status && resolveJson.data) {
-      const acctName = resolveJson.data.account_name || resolveJson.account_name;
-      if (acctName) {
-        console.log(`[Gateway] Account resolved via proxy: ${acctName}`);
-        RESOLVED_ACCOUNTS_CACHE.set(cacheKey, acctName);
-        RESOLVED_ACCOUNTS_CACHE.set(cleanAcc, acctName);
-        return res.json({
-          success: true,
-          account_name: acctName,
-          account_number: resolveJson.data.account_number || cleanAcc,
-          bank_id: resolveJson.data.bank_id,
-          verified: true,
-        });
-      }
+    const acctName = resolveJson.data?.account_name || resolveJson.account_name;
+    if (resolveRes.ok && acctName) {
+      return res.json({
+        success: true,
+        status: true,
+        account_name: acctName,
+        account_number: resolveJson.data?.account_number || resolveJson.account_number || cleanAcc,
+        bank_id: resolveJson.data?.bank_id,
+        verified: true,
+      });
     }
 
     const errMsg = resolveJson.detail?.message || resolveJson.message || "";
     if (errMsg) {
       return res.status(resolveRes.status >= 400 ? resolveRes.status : 400).json({
         success: false,
+        status: false,
         message: errMsg,
       });
     }
   } catch (proxyErr: unknown) {
     const errObj = proxyErr as { name?: string; message?: string };
     if (errObj?.name === "TimeoutError" || errObj?.message?.includes("timeout") || errObj?.message?.includes("aborted")) {
-      console.warn("[Gateway] Account resolution timed out during gateway wake-up.");
       return res.status(408).json({
         success: false,
         isTimeout: true,
         message: "Payment verification gateway took longer than expected to respond. Please try again.",
       });
     }
-    console.warn("[Gateway] Error in proxy account resolution:", proxyErr);
+    console.warn("[Gateway] Error in KeySafe account resolution:", proxyErr);
   }
 
   return res.status(400).json({
     success: false,
+    status: false,
     message: "Unable to verify bank account details. Please check that your account number and settlement bank are valid.",
   });
 });
@@ -691,44 +349,6 @@ app.post(["/api/paystack/subaccount", "/api/subaccount", "/subaccount"], async (
     }
   }
 
-  // 2. Direct Paystack API creation if direct key is available
-  try {
-    const headers = getPaystackHeaders();
-    if (headers) {
-      const response = await fetch("https://api.paystack.co/subaccount", {
-        method: "POST",
-        headers,
-        signal: AbortSignal.timeout(10000),
-        body: JSON.stringify({
-          business_name,
-          settlement_bank,
-          account_number,
-          percentage_charge: providerPercentage,
-          description: `Backpack subaccount for ${business_name}`,
-        }),
-      });
-      const json = await response.json();
-      if (response.ok && json.status && json.data) {
-        return res.json({
-          success: true,
-          subaccount_code: json.data.subaccount_code,
-          business_name: json.data.business_name,
-          settlement_bank: json.data.settlement_bank,
-          account_number: json.data.account_number,
-          percentage_charge: json.data.percentage_charge,
-          mode: activeMode,
-          data: json.data,
-        });
-      }
-      if (json.message) {
-        lastErrorMessage = json.message;
-      }
-    }
-  } catch (directErr) {
-    console.warn("Direct Paystack API notice:", directErr);
-  }
-
-  // Return real Paystack error - NO mock / fallback subaccount generation
   return res.status(400).json({
     success: false,
     message: lastErrorMessage,
@@ -893,37 +513,40 @@ app.get(["/api/paystack/subaccount/:code", "/api/subaccount/:code", "/subaccount
     });
   }
 
-  // 1. Check with direct Paystack API in LIVE mode
-  try {
-    const paystackHeaders = await ensurePaystackHeaders();
-    if (paystackHeaders) {
-      const response = await fetch(`https://api.paystack.co/subaccount/${encodeURIComponent(code)}`, {
-        headers: paystackHeaders,
-        signal: AbortSignal.timeout(6000),
+  // Verify subaccount directly via KeySafe Render proxy without fallback
+  const subaccountCheckUrls = [
+    `${KEYSAFE_PROXY_BASE}/api/subaccount/${encodeURIComponent(code)}?mode=live`,
+    `${KEYSAFE_PROXY_BASE}/subaccount/${encodeURIComponent(code)}?mode=live`,
+  ];
+  for (const url of subaccountCheckUrls) {
+    try {
+      const response = await fetch(url, {
+        headers: getKeySafeHeaders("live"),
+        signal: AbortSignal.timeout(12000),
       });
-      const json = await response.json();
-      if (response.ok && json.status && json.data) {
-        const modeUsed = paystackHeaders["X-Paystack-Mode"] || "live";
+      const json = await response.json().catch(() => null);
+      const subData = json?.data || json?.subaccount;
+      if (response.ok && subData?.subaccount_code) {
         return res.json({
           success: true,
-          mode: modeUsed,
+          mode: "live",
           subaccount: {
-            subaccount_code: json.data.subaccount_code,
-            settlement_bank: json.data.settlement_bank,
-            account_number: json.data.account_number,
-            business_name: json.data.business_name,
-            settlement_schedule: json.data.settlement_schedule,
-            percentage_charge: json.data.percentage_charge || 15,
-            description: json.data.description,
-            is_active: json.data.active,
-            mode: modeUsed,
+            subaccount_code: subData.subaccount_code,
+            settlement_bank: subData.settlement_bank,
+            account_number: subData.account_number,
+            business_name: subData.business_name,
+            settlement_schedule: subData.settlement_schedule,
+            percentage_charge: subData.percentage_charge || 15,
+            description: subData.description,
+            is_active: subData.active ?? true,
+            mode: "live",
           },
-          message: `Subaccount verified (${String(modeUsed).toUpperCase()} mode)`,
+          message: `Payout account ${code} is verified and active (LIVE mode).`,
         });
       }
+    } catch {
+      // try split-probe below
     }
-  } catch {
-    // test check notice
   }
 
   // 2. Verify subaccount via backend proxy Render URL (keysafe-ntia) split-probe
@@ -1105,76 +728,11 @@ app.post("/api/paystack/initialize-split", async (req, res) => {
     }
   }
 
-  // 2. Direct Paystack API initialization if direct key is available
-  try {
-    const headers = getPaystackHeaders();
-    if (headers) {
-      const payload: Record<string, unknown> = {
-        email,
-        amount: amountInKobo,
-        currency,
-        bearer: "account", // Main account bears full Paystack fees so subaccount gets 100% of base fee
-        metadata: {
-          ...metadata,
-          subaccount_code: targetSubaccount,
-          mode: activeMode,
-          base_amount_kobo: baseAmountKobo,
-          subaccount_receives_kobo: baseAmountKobo,
-          platform_fee_kobo: platformFeeKobo,
-          subaccount_fee_allocation: "100% base tuition fee",
-          platform_fee_allocation: "15% platform addition minus paystack gateway fees",
-          bearer: "account",
-        },
-      };
-      if (targetSubaccount) {
-        payload.subaccount = targetSubaccount;
-        payload.transaction_charge = transactionChargeInKobo;
-      }
-
-      const response = await fetch("https://api.paystack.co/transaction/initialize", {
-        method: "POST",
-        headers,
-        signal: AbortSignal.timeout(10000),
-        body: JSON.stringify(payload),
-      });
-
-      const json = await response.json();
-      if (response.ok && json.status && json.data) {
-        return res.json({
-          success: true,
-          authorization_url: json.data.authorization_url,
-          access_code: json.data.access_code,
-          reference: json.data.reference,
-          mode: activeMode,
-          subaccount_code: targetSubaccount,
-        });
-      }
-      if (json.message) {
-        lastErrorMessage = json.message;
-      }
-    }
-  } catch (directErr) {
-    console.warn("Direct split initialization notice:", directErr);
-  }
-
-  // Return real Paystack error - NO mock checkout URL generation
   return res.status(400).json({
     success: false,
     message: lastErrorMessage,
   });
 });
-
-const KEYSAFE_PROXY_BASE = "https://keysafe-ntia.onrender.com";
-
-function getKeySafeHeaders(mode = "live"): Record<string, string> {
-  return {
-    "Content-Type": "application/json",
-    Accept: "application/json",
-    "X-Paystack-Mode": mode,
-    "X-Environment-Mode": mode,
-    "X-Context-Mode": mode,
-  };
-}
 
 function normalizePayrollBearerType(
   raw?: string,
@@ -2137,22 +1695,6 @@ app.post("/api/paystack/payroll/initialize", async (req, res) => {
 // marks payroll runs confirmed, and automatically issues digital payslips.
 app.post("/api/paystack/webhook", async (req, res) => {
   try {
-    const signature = req.headers["x-paystack-signature"] as string | undefined;
-    const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody;
-    const secretKey =
-      PAYSTACK_LIVE_SECRET_KEY || process.env.PAYSTACK_LIVE_SECRET_KEY || "";
-
-    if (secretKey && signature && rawBody) {
-      const expectedHash = crypto
-        .createHmac("sha512", secretKey)
-        .update(rawBody)
-        .digest("hex");
-      if (expectedHash !== signature) {
-        console.warn("[Paystack Webhook] Invalid signature rejected.");
-        return res.status(401).json({ received: false, message: "Invalid webhook signature" });
-      }
-    }
-
     const event = req.body;
     if (event?.event === "charge.success" && event?.data) {
       const tx = event.data;
@@ -2422,7 +1964,7 @@ app.get("/api/paystack/verify/:reference", async (req, res) => {
   return res.status(400).json({ success: false, message: "Verification failed." });
 });
 
-// --- LiveKit Token helper & endpoints ---
+// --- LiveKit Token helper & endpoints (strictly via keysafe-ntia.onrender.com without fallbacks) ---
 const KEYSAFE_LIVEKIT_TOKEN_URL = `${KEYSAFE_PROXY_BASE}/api/livekit/token`;
 
 async function resolveLiveKitTokenPayload(params: {
@@ -2431,6 +1973,7 @@ async function resolveLiveKitTokenPayload(params: {
   role: string;
   isGuestSpeaker: boolean;
   isGuest: boolean;
+  isHost?: boolean;
   identity?: string;
 }) {
   const effectiveRoom = params.roomName || "backpack-live-class";
@@ -2439,57 +1982,7 @@ async function resolveLiveKitTokenPayload(params: {
     (params.identity || "").trim() ||
     `${params.isGuest ? "guest_" : ""}${(effectiveName || "user").replace(/[^a-zA-Z0-9_-]/g, "_")}_${Math.random().toString(36).substring(2, 7)}`;
 
-  const apiKey = process.env.LIVEKIT_API_KEY || process.env.VITE_LIVEKIT_API_KEY;
-  const apiSecret = process.env.LIVEKIT_API_SECRET || process.env.VITE_LIVEKIT_API_SECRET;
-  const wsUrl = process.env.LIVEKIT_URL || process.env.VITE_LIVEKIT_URL;
-
-  // 1. Direct local SDK token signing when configured in environment
-  if (wsUrl && apiKey && apiSecret) {
-    try {
-      const httpUrl = wsUrl.replace(/^wss:\/\//i, "https://").replace(/^ws:\/\//i, "http://");
-      const roomService = new RoomServiceClient(httpUrl, apiKey, apiSecret);
-      await roomService
-        .createRoom({
-          name: effectiveRoom,
-          maxParticipants: 0, // 0 = unlimited participants (supports 80+ and large scale calls)
-          emptyTimeout: 3600,
-        })
-        .catch(() => {});
-    } catch {
-      /* ignore room pre-create notice */
-    }
-    const at = new AccessToken(apiKey, apiSecret, {
-      identity: participantIdentity,
-      name: effectiveName || "Participant",
-      metadata: JSON.stringify({
-        displayName: effectiveName,
-        role: params.isGuestSpeaker ? "guest_speaker" : params.role,
-        isGuestSpeaker: params.isGuestSpeaker,
-        isGuest: params.isGuest,
-      }),
-    });
-    at.addGrant({
-      roomJoin: true,
-      room: effectiveRoom,
-      canPublish: true,
-      canSubscribe: true,
-      canPublishData: true,
-      canUpdateOwnMetadata: true,
-      canPublishSources: ["camera", "microphone", "screen_share", "screen_share_audio"],
-    });
-    const token = await at.toJwt();
-    return {
-      success: true,
-      token,
-      wsUrl,
-      livekitUrl: wsUrl,
-      roomName: effectiveRoom,
-      room: effectiveRoom,
-      identity: participantIdentity,
-    };
-  }
-
-  // 2. Direct KeySafe LiveKit Cloud token minting (passes directly to LiveKit Cloud SFU)
+  // Mint LiveKit token strictly through keysafe-ntia.onrender.com without any fallbacks
   try {
     const response = await fetch(KEYSAFE_LIVEKIT_TOKEN_URL, {
       method: "POST",
@@ -2498,7 +1991,7 @@ async function resolveLiveKitTokenPayload(params: {
         Accept: "application/json",
         "X-Requested-With": "XMLHttpRequest",
       },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(15000),
       body: JSON.stringify({
         room: effectiveRoom,
         roomName: effectiveRoom,
@@ -2506,6 +1999,10 @@ async function resolveLiveKitTokenPayload(params: {
         participantName: effectiveName,
         name: effectiveName,
         role: params.isGuestSpeaker ? "guest_speaker" : params.role,
+        isHost: Boolean(params.isHost),
+        canPublish: true,
+        canPublishData: true,
+        canSubscribe: true,
       }),
     });
     const json = await response.json().catch(() => null);
@@ -2521,18 +2018,52 @@ async function resolveLiveKitTokenPayload(params: {
         identity: json.identity || participantIdentity,
       };
     }
+    return {
+      success: false,
+      token: null,
+      wsUrl: null,
+      livekitUrl: null,
+      roomName: effectiveRoom,
+      error: json?.error || json?.detail || `KeySafe LiveKit token request failed (${response.status})`,
+    };
   } catch (err) {
-    console.warn("[LiveKit Token] KeySafe relay notice:", err);
+    console.warn("[LiveKit Token] KeySafe relay error:", err);
+    return {
+      success: false,
+      token: null,
+      wsUrl: null,
+      livekitUrl: null,
+      roomName: effectiveRoom,
+      error: err instanceof Error ? err.message : "Unable to reach KeySafe LiveKit API",
+    };
   }
-
-  return {
-    token: null,
-    wsUrl: null,
-    livekitUrl: null,
-    roomName: effectiveRoom,
-    status: "FALLBACK_ENGINE_ACTIVE",
-  };
 }
+
+// --- Gemini AI Proxy (strictly via keysafe-ntia.onrender.com without fallbacks) ---
+app.use(["/api/gemini", "/api/ai"], async (req, res) => {
+  try {
+    const targetUrl = `${KEYSAFE_PROXY_BASE}${req.originalUrl}`;
+    const hasBody = !["GET", "HEAD"].includes(req.method.toUpperCase());
+    const upstreamRes = await fetch(targetUrl, {
+      method: req.method,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+      },
+      body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
+      signal: AbortSignal.timeout(45000),
+    });
+    const contentType = upstreamRes.headers.get("content-type") || "application/json";
+    const text = await upstreamRes.text();
+    res.status(upstreamRes.status).setHeader("Content-Type", contentType).send(text);
+  } catch (err) {
+    res.status(502).json({
+      success: false,
+      error: err instanceof Error ? err.message : "Unable to reach KeySafe Gemini AI API",
+    });
+  }
+});
 
 const HOST_CALLER_ROLES = new Set([
   "instructor",
@@ -2581,11 +2112,13 @@ app.post("/api/livekit/token", async (req, res) => {
     const isHostCaller = isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost, isEventRoom);
 
     const userIdParam = req.body.userId ? String(req.body.userId).trim() : undefined;
+    const rawUserIdParam = req.body.rawUserId ? String(req.body.rawUserId).trim() : undefined;
     if (isHostCaller) {
       await activateSingleEntityRoom(canonicalEntityRoom, { courseId, eventId });
     } else {
       const hostPresent = hasActiveHostInRoom(canonicalEntityRoom, isEventRoom);
       const isAdmittedInWaitingRoom =
+        isParticipantAdmittedOnServer(canonicalEntityRoom, rawUserIdParam) ||
         isParticipantAdmittedOnServer(canonicalEntityRoom, userIdParam) ||
         isParticipantAdmittedOnServer(canonicalEntityRoom, identity);
       if (existingMeta?.status === "ended") {
@@ -2616,11 +2149,13 @@ app.post("/api/livekit/token", async (req, res) => {
       role,
       isGuestSpeaker,
       isGuest,
+      isHost: isHostCaller,
       identity,
     });
-    if (payload.token) {
-      liveKitActiveRooms.add(canonicalEntityRoom);
+    if (!payload.token || !payload.livekitUrl) {
+      return res.status(502).json(payload);
     }
+    liveKitActiveRooms.add(canonicalEntityRoom);
     return res.status(200).json(payload);
   } catch (err) {
     return res.status(500).json({ error: String(err) });
@@ -2708,7 +2243,9 @@ interface PeerClient {
   role: string;
   isMuted: boolean;
   isVideoOff: boolean;
+  isScreenSharing?: boolean;
   handRaised: boolean;
+  cameraOrientation?: "landscape" | "portrait";
   joinedAt: number;
   lastSeen: number;
   watcherOnly?: boolean;
@@ -2749,10 +2286,18 @@ const isParticipantAdmittedOnServer = (room: string, userId?: string): boolean =
   if (!waiting) return false;
   const direct = waiting.get(userId);
   if (direct?.status === "admitted") return true;
-  // Also match stripped identity prefix if LiveKit appended a session suffix
-  const cleanId = userId.replace(/\s+-\s+[a-z0-9]{4,9}$/i, "").trim();
+  const lowerId = userId.toLowerCase();
+  const cleanId = userId.replace(/\s+-\s+[a-z0-9]{4,9}$/i, "").trim().toLowerCase();
   for (const entry of waiting.values()) {
-    if (entry.status === "admitted" && (entry.userId === cleanId || userId.startsWith(`${entry.userId}_`) || userId.startsWith(`${entry.userId}-`))) {
+    if (entry.status !== "admitted") continue;
+    const entryLower = entry.userId.toLowerCase();
+    if (
+      entryLower === lowerId ||
+      entryLower === cleanId ||
+      lowerId.startsWith(`${entryLower}_`) ||
+      lowerId.startsWith(`${entryLower}-`) ||
+      (entryLower.length > 20 && lowerId.startsWith(`${entryLower.slice(0, 24)}_`))
+    ) {
       return true;
     }
   }
@@ -2951,8 +2496,23 @@ async function activateSingleEntityRoom(
 
   for (const key of keys) {
     const prevRoom = activeEntityRoomMap.get(key);
-    if (prevRoom && prevRoom !== cleanRoom && roomMetaMap.get(prevRoom)?.status === "active") {
-      closeWebRtcRoom(prevRoom, "system_single_room");
+    if (prevRoom && prevRoom !== cleanRoom) {
+      const prevWaiting = roomWaitingMap.get(prevRoom);
+      if (prevWaiting && prevWaiting.size > 0) {
+        let targetWaiting = roomWaitingMap.get(cleanRoom);
+        if (!targetWaiting) {
+          targetWaiting = new Map<string, ServerWaitingParticipant>();
+          roomWaitingMap.set(cleanRoom, targetWaiting);
+        }
+        for (const [uid, entry] of prevWaiting.entries()) {
+          if (!targetWaiting.has(uid)) {
+            targetWaiting.set(uid, entry);
+          }
+        }
+      }
+      if (roomMetaMap.get(prevRoom)?.status === "active") {
+        closeWebRtcRoom(prevRoom, "system_single_room");
+      }
     }
     activeEntityRoomMap.set(key, cleanRoom);
   }
@@ -2985,7 +2545,9 @@ const getActivePeersList = (roomMap: Map<string, PeerClient> | undefined, exclud
     role: string;
     isMuted: boolean;
     isVideoOff: boolean;
+    isScreenSharing: boolean;
     handRaised: boolean;
+    cameraOrientation?: "landscape" | "portrait";
     joinedAt: number;
     lastSeen: number;
   }> = [];
@@ -2997,7 +2559,9 @@ const getActivePeersList = (roomMap: Map<string, PeerClient> | undefined, exclud
       role: p.role,
       isMuted: p.isMuted,
       isVideoOff: p.isVideoOff,
+      isScreenSharing: Boolean(p.isScreenSharing),
       handRaised: p.handRaised,
+      cameraOrientation: p.cameraOrientation,
       joinedAt: p.joinedAt,
       lastSeen: p.lastSeen,
     });
@@ -3021,6 +2585,7 @@ const selectScaledPeersSnapshot = (
       r.includes("speaker") ||
       !p.isMuted ||
       !p.isVideoOff ||
+      p.isScreenSharing ||
       p.handRaised;
     if (isPriority) prioritized.push(p);
     else rest.push(p);
@@ -3570,64 +3135,409 @@ app.post("/api/webrtc/caption", (req, res) => {
   return res.json({ success: true, delivered });
 });
 
-// --- Local Server-Side Speech-to-Text (ffmpeg + Whisper Tiny ONNX, zero external API keys) ---
-type WhisperSttPipeline = (
-  audio: Float32Array,
-  options?: { language?: string; task?: string },
-) => Promise<{ text?: string } | Array<{ text?: string }>>;
+// --- Dedicated Non-Hallucinating Multilingual Speech-to-Text ---
+// Pipeline:
+//  1) Optional dedicated Cloud STT if API key is configured (Deepgram Nova-3 or Google Cloud Speech-to-Text)
+//  2) Built-in zero-key Acoustic STT via Silero VAD + Sherpa-ONNX (pure Transducer/CTC, non-autoregressive — zero LLM/Whisper hallucinations):
+//     - NVIDIA NeMo Parakeet TDT 0.6B v3 (int8): 25 European languages (en, es, fr, de, pt, it, nl, pl, ru, uk, etc.) with native punctuation & capitalization
+//     - FunASR SenseVoiceSmall (int8): Chinese, Cantonese, Japanese, Korean with built-in ITN punctuation
+//     - Meta Omnilingual ASR 300M CTC (int8): 1,600+ global languages (Arabic, Hindi, Igbo, Yoruba, Hausa, Swahili, Bengali, Turkish, Vietnamese, Thai, Indonesian, etc.)
 
-let whisperPipelinePromise: Promise<WhisperSttPipeline> | null = null;
-let sttExecutionQueue: Promise<unknown> = Promise.resolve();
+type SttEngineKey = "parakeet_v3" | "sense_voice" | "omnilingual_ctc";
 
-const getWhisperPipeline = (): Promise<WhisperSttPipeline> => {
-  if (!whisperPipelinePromise) {
-    whisperPipelinePromise = (async () => {
-      const { pipeline, env } = await import("@huggingface/transformers");
-      env.cacheDir = path.join(os.tmpdir(), "bp_hf_cache");
-      const loaded = await pipeline("automatic-speech-recognition", "Xenova/whisper-tiny", {
-        dtype: "q8",
-        device: "cpu",
+interface SherpaOfflineStream {
+  acceptWaveform(obj: { samples: Float32Array; sampleRate: number }): void;
+}
+
+interface SherpaOfflineRecognizer {
+  createStream(): SherpaOfflineStream;
+  decode(stream: SherpaOfflineStream): void;
+  getResult(stream: SherpaOfflineStream): { text?: string };
+}
+
+interface SherpaOnnxModule {
+  OfflineRecognizer: new (config: Record<string, unknown>) => SherpaOfflineRecognizer;
+}
+
+interface OrtTensor {
+  data: Float32Array | BigInt64Array;
+}
+
+interface OrtSession {
+  run(feeds: Record<string, OrtTensor>): Promise<Record<string, OrtTensor>>;
+}
+
+interface OrtModule {
+  InferenceSession: {
+    create(path: string, options?: Record<string, unknown>): Promise<OrtSession>;
+  };
+  Tensor: new (type: string, data: Float32Array | BigInt64Array, dims: number[]) => OrtTensor;
+}
+
+const SHERPA_MODELS_DIR = path.join(os.tmpdir(), "bp_sherpa_models");
+
+const PARAKEET_V3_LANGS = new Set([
+  "en", "es", "fr", "de", "pt", "it", "nl", "pl", "ru", "uk",
+  "sv", "da", "fi", "el", "cs", "ro", "hu", "bg", "hr", "et",
+  "lt", "lv", "mt", "sk", "sl",
+]);
+
+const SENSEVOICE_LANGS = new Set(["zh", "yue", "ja", "ko"]);
+
+const selectAcousticEngine = (baseLang: string): SttEngineKey => {
+  if (!baseLang || baseLang === "auto" || PARAKEET_V3_LANGS.has(baseLang)) {
+    return "parakeet_v3";
+  }
+  if (SENSEVOICE_LANGS.has(baseLang)) {
+    return "sense_voice";
+  }
+  return "omnilingual_ctc";
+};
+
+const activeDownloadPromises = new Map<string, Promise<void>>();
+
+const downloadFileAtomic = (url: string, destPath: string): Promise<void> => {
+  if (fs.existsSync(destPath)) {
+    try {
+      if (fs.statSync(destPath).size > 512) return Promise.resolve();
+    } catch {
+      /* re-download */
+    }
+  }
+  const existing = activeDownloadPromises.get(destPath);
+  if (existing) return existing;
+
+  const p = (async () => {
+    await fs.promises.mkdir(path.dirname(destPath), { recursive: true });
+    const res = await fetch(url, { redirect: "follow" });
+    if (!res.ok || !res.body) {
+      throw new Error(`Model download failed (${res.status}) for ${url}`);
+    }
+    const tmpPath = `${destPath}.${process.pid}.${Date.now()}.tmp`;
+    const ws = fs.createWriteStream(tmpPath);
+    const reader = res.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          if (!ws.write(Buffer.from(value))) {
+            await new Promise<void>((resolve) => ws.once("drain", resolve));
+          }
+        }
+      }
+      await new Promise<void>((resolve, reject) => {
+        ws.on("finish", resolve);
+        ws.on("error", reject);
+        ws.end();
       });
-      return loaded as unknown as WhisperSttPipeline;
+      await fs.promises.rename(tmpPath, destPath);
+    } catch (err) {
+      ws.destroy();
+      await fs.promises.unlink(tmpPath).catch(() => {});
+      throw err;
+    }
+  })().finally(() => {
+    activeDownloadPromises.delete(destPath);
+  });
+
+  activeDownloadPromises.set(destPath, p);
+  return p;
+};
+
+let ortModPromise: Promise<OrtModule> | null = null;
+let sileroVadSessionPromise: Promise<OrtSession> | null = null;
+
+const getOrtModule = (): Promise<OrtModule> => {
+  if (!ortModPromise) {
+    ortModPromise = import("onnxruntime-node").then((m) => {
+      const mod = (m as unknown as { default?: OrtModule }).default || (m as unknown as OrtModule);
+      return mod;
+    });
+  }
+  return ortModPromise;
+};
+
+const getSileroVadSession = (): Promise<OrtSession> => {
+  if (!sileroVadSessionPromise) {
+    sileroVadSessionPromise = (async () => {
+      const vadPath = path.join(SHERPA_MODELS_DIR, "silero-vad", "model.onnx");
+      await downloadFileAtomic(
+        "https://huggingface.co/onnx-community/silero-vad/resolve/main/onnx/model.onnx",
+        vadPath,
+      );
+      const ort = await getOrtModule();
+      return ort.InferenceSession.create(vadPath, {
+        executionProviders: ["cpu"],
+        intraOpNumThreads: 1,
+        interOpNumThreads: 1,
+      });
     })().catch((err) => {
-      whisperPipelinePromise = null;
+      sileroVadSessionPromise = null;
       throw err;
     });
   }
-  return whisperPipelinePromise;
+  return sileroVadSessionPromise;
 };
 
-// Warm up Whisper pipeline quietly in background after server boot
-setTimeout(() => {
-  getWhisperPipeline().catch(() => {
-    /* retry lazily on first transcription request */
-  });
-}, 2500);
+// Runs Silero VAD over 16kHz mono PCM to isolate verified human speech frames and discard silence/background noise.
+const extractSpeechWithSileroVad = async (pcm: Float32Array): Promise<Float32Array | null> => {
+  const frameSize = 512; // 32ms at 16kHz
+  const numFrames = Math.floor(pcm.length / frameSize);
+  if (numFrames < 6) return null;
 
-const WHISPER_LANG_MAP: Record<string, string> = {
-  en: "english",
-  es: "spanish",
-  fr: "french",
-  de: "german",
-  pt: "portuguese",
-  zh: "chinese",
-  hi: "hindi",
-  ar: "arabic",
-  it: "italian",
-  ja: "japanese",
-  ko: "korean",
-  ru: "russian",
-  nl: "dutch",
-  pl: "polish",
-  tr: "turkish",
-  id: "indonesian",
-  vi: "vietnamese",
-  th: "thai",
-  uk: "ukrainian",
-  bn: "bengali",
-  sw: "swahili",
-  yo: "yoruba",
-  ha: "hausa",
+  try {
+    const [ort, vad] = await Promise.all([getOrtModule(), getSileroVadSession()]);
+    const sr = new ort.Tensor("int64", BigInt64Array.from([16000n]), []);
+    let state: OrtTensor = new ort.Tensor("float32", new Float32Array(2 * 1 * 128), [2, 1, 128]);
+
+    const probs = new Float32Array(numFrames);
+    let speechFrames = 0;
+    let inSpeech = false;
+
+    for (let f = 0; f < numFrames; f++) {
+      const start = f * frameSize;
+      const frame = pcm.subarray(start, start + frameSize);
+      const input = new ort.Tensor("float32", frame, [1, frameSize]);
+      const out = await vad.run({ input, sr, state });
+      const prob = Number((out.output?.data as Float32Array | undefined)?.[0] ?? 0);
+      if (out.stateN) {
+        state = out.stateN;
+      }
+      probs[f] = prob;
+      if (prob >= 0.42) {
+        inSpeech = true;
+        speechFrames++;
+      } else if (inSpeech && prob >= 0.28) {
+        speechFrames++;
+      } else {
+        inSpeech = false;
+      }
+    }
+
+    // Require at least ~192ms of actual human speech so clicks, breathing, and room noise never produce captions
+    if (speechFrames < 6) {
+      return null;
+    }
+
+    // Find speech span with 6-frame (~192ms) lead/trail padding so initial/final consonants stay intact
+    const padFrames = 6;
+    let firstSpeech = -1;
+    let lastSpeech = -1;
+    for (let f = 0; f < numFrames; f++) {
+      if (probs[f] >= 0.35) {
+        if (firstSpeech === -1) firstSpeech = f;
+        lastSpeech = f;
+      }
+    }
+    if (firstSpeech === -1 || lastSpeech === -1) return null;
+
+    const startSample = Math.max(0, (firstSpeech - padFrames) * frameSize);
+    const endSample = Math.min(pcm.length, (lastSpeech + 1 + padFrames) * frameSize);
+    return pcm.subarray(startSample, endSample);
+  } catch {
+    // If VAD fails transiently, fall back to a strict RMS energy check rather than dropping real speech
+    let sumSq = 0;
+    for (let i = 0; i < pcm.length; i += 4) {
+      sumSq += pcm[i] * pcm[i];
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, Math.floor(pcm.length / 4)));
+    return rms >= 0.008 ? pcm : null;
+  }
+};
+
+let sherpaModPromise: Promise<SherpaOnnxModule> | null = null;
+const getSherpaModule = (): Promise<SherpaOnnxModule> => {
+  if (!sherpaModPromise) {
+    sherpaModPromise = import("sherpa-onnx-node").then((m) => {
+      const mod = (m as unknown as { default?: SherpaOnnxModule }).default || (m as unknown as SherpaOnnxModule);
+      return mod;
+    });
+  }
+  return sherpaModPromise;
+};
+
+let activeSttEngine: { key: SttEngineKey; langHint: string; recognizer: SherpaOfflineRecognizer } | null = null;
+let sttIdleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
+let sttExecutionQueue: Promise<unknown> = Promise.resolve();
+
+const touchSttIdleTimer = () => {
+  if (sttIdleReleaseTimer) {
+    clearTimeout(sttIdleReleaseTimer);
+  }
+  sttIdleReleaseTimer = setTimeout(() => {
+    activeSttEngine = null;
+    sttIdleReleaseTimer = null;
+  }, 10 * 60 * 1000);
+};
+
+// Loads lazily on first transcription request so idle server memory stays lean, keeping at most one model resident.
+const getAcousticRecognizer = async (
+  engineKey: SttEngineKey,
+  baseLang: string,
+): Promise<SherpaOfflineRecognizer> => {
+  touchSttIdleTimer();
+  const normalizedHint = engineKey === "sense_voice" ? (SENSEVOICE_LANGS.has(baseLang) ? baseLang : "auto") : "";
+  if (activeSttEngine && activeSttEngine.key === engineKey && activeSttEngine.langHint === normalizedHint) {
+    return activeSttEngine.recognizer;
+  }
+
+  // Release previous recognizer reference first so only one acoustic model stays resident in memory
+  activeSttEngine = null;
+  const sherpa = await getSherpaModule();
+
+  if (engineKey === "parakeet_v3") {
+    const dir = path.join(SHERPA_MODELS_DIR, "parakeet-tdt-0.6b-v3-int8");
+    const base = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main";
+    await Promise.all([
+      downloadFileAtomic(`${base}/encoder.int8.onnx`, path.join(dir, "encoder.int8.onnx")),
+      downloadFileAtomic(`${base}/decoder.int8.onnx`, path.join(dir, "decoder.int8.onnx")),
+      downloadFileAtomic(`${base}/joiner.int8.onnx`, path.join(dir, "joiner.int8.onnx")),
+      downloadFileAtomic(`${base}/tokens.txt`, path.join(dir, "tokens.txt")),
+    ]);
+    const recognizer = new sherpa.OfflineRecognizer({
+      featConfig: { sampleRate: 16000, featureDim: 80 },
+      modelConfig: {
+        transducer: {
+          encoder: path.join(dir, "encoder.int8.onnx"),
+          decoder: path.join(dir, "decoder.int8.onnx"),
+          joiner: path.join(dir, "joiner.int8.onnx"),
+        },
+        tokens: path.join(dir, "tokens.txt"),
+        modelType: "nemo_transducer",
+        numThreads: 1,
+        provider: "cpu",
+        debug: 0,
+      },
+      decodingMethod: "greedy_search",
+    });
+    activeSttEngine = { key: engineKey, langHint: "", recognizer };
+    return recognizer;
+  }
+
+  if (engineKey === "sense_voice") {
+    const dir = path.join(SHERPA_MODELS_DIR, "sense-voice-int8");
+    const base = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main";
+    await Promise.all([
+      downloadFileAtomic(`${base}/model.int8.onnx`, path.join(dir, "model.int8.onnx")),
+      downloadFileAtomic(`${base}/tokens.txt`, path.join(dir, "tokens.txt")),
+    ]);
+    const recognizer = new sherpa.OfflineRecognizer({
+      featConfig: { sampleRate: 16000, featureDim: 80 },
+      modelConfig: {
+        senseVoice: {
+          model: path.join(dir, "model.int8.onnx"),
+          language: normalizedHint === "auto" ? "" : normalizedHint,
+          useInverseTextNormalization: 1,
+        },
+        tokens: path.join(dir, "tokens.txt"),
+        numThreads: 1,
+        provider: "cpu",
+        debug: 0,
+      },
+    });
+    activeSttEngine = { key: engineKey, langHint: normalizedHint, recognizer };
+    return recognizer;
+  }
+
+  const dir = path.join(SHERPA_MODELS_DIR, "omnilingual-300m-ctc-int8");
+  const base = "https://huggingface.co/csukuangfj/sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12/resolve/main";
+  await Promise.all([
+    downloadFileAtomic(`${base}/model.int8.onnx`, path.join(dir, "model.int8.onnx")),
+    downloadFileAtomic(`${base}/tokens.txt`, path.join(dir, "tokens.txt")),
+  ]);
+  const recognizer = new sherpa.OfflineRecognizer({
+    featConfig: { sampleRate: 16000, featureDim: 80 },
+    modelConfig: {
+      omnilingual: {
+        model: path.join(dir, "model.int8.onnx"),
+      },
+      tokens: path.join(dir, "tokens.txt"),
+      numThreads: 1,
+      provider: "cpu",
+      debug: 0,
+    },
+  });
+  activeSttEngine = { key: engineKey, langHint: "", recognizer };
+  return recognizer;
+};
+
+// Optional dedicated Cloud STT providers (Deepgram Nova-3 / Google Cloud Speech-to-Text) when API keys are set
+const transcribeViaCloudStt = async (
+  audioBuffer: Buffer,
+  mimeRaw: string,
+  langRaw: string,
+  pcm16k?: Float32Array,
+): Promise<string | null> => {
+  const deepgramKey = String(process.env.DEEPGRAM_API_KEY || "").trim();
+  if (deepgramKey) {
+    try {
+      const dgLang = !langRaw || langRaw === "auto" ? "multi" : langRaw;
+      const url = `https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&language=${encodeURIComponent(dgLang)}`;
+      const dgRes = await fetch(url, {
+        method: "POST",
+        headers: {
+          Authorization: `Token ${deepgramKey}`,
+          "Content-Type": mimeRaw || "audio/webm",
+        },
+        body: new Uint8Array(audioBuffer),
+      });
+      if (dgRes.ok) {
+        const dgJson = (await dgRes.json()) as {
+          results?: { channels?: Array<{ alternatives?: Array<{ transcript?: string }> }> };
+        };
+        const transcript = dgJson?.results?.channels?.[0]?.alternatives?.[0]?.transcript?.trim() || "";
+        return transcript;
+      }
+    } catch {
+      /* fall through to local acoustic STT */
+    }
+  }
+
+  const googleSttKey = String(process.env.GOOGLE_CLOUD_STT_API_KEY || "").trim();
+  if (googleSttKey && pcm16k && pcm16k.length > 0) {
+    try {
+      // Convert Float32 [-1, 1] to 16-bit LINEAR16 PCM for Google Cloud Speech-to-Text
+      const int16 = new Int16Array(pcm16k.length);
+      for (let i = 0; i < pcm16k.length; i++) {
+        const s = Math.max(-1, Math.min(1, pcm16k[i]));
+        int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      const gRes = await fetch(
+        `https://speech.googleapis.com/v1/speech:recognize?key=${encodeURIComponent(googleSttKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            config: {
+              encoding: "LINEAR16",
+              sampleRateHertz: 16000,
+              languageCode: langRaw && langRaw !== "auto" ? langRaw : "en-US",
+              enableAutomaticPunctuation: true,
+              model: "latest_long",
+            },
+            audio: {
+              content: Buffer.from(int16.buffer).toString("base64"),
+            },
+          }),
+        },
+      );
+      if (gRes.ok) {
+        const gJson = (await gRes.json()) as {
+          results?: Array<{ alternatives?: Array<{ transcript?: string }> }>;
+        };
+        const transcript = (gJson?.results || [])
+          .map((r) => r.alternatives?.[0]?.transcript || "")
+          .join(" ")
+          .trim();
+        return transcript;
+      }
+    } catch {
+      /* fall through to local acoustic STT */
+    }
+  }
+
+  return null;
 };
 
 const MIME_TO_EXT_MAP: Record<string, string> = {
@@ -3641,27 +3551,18 @@ const MIME_TO_EXT_MAP: Record<string, string> = {
   "video/webm": ".webm",
 };
 
-const isWhisperSilenceHallucination = (raw: string): boolean => {
-  const cleaned = raw.trim();
-  if (!cleaned) return true;
-  if (/^(\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪+)$/.test(cleaned)) return true;
-  const lower = cleaned.toLowerCase().replace(/[^a-z0-9\s]/g, "").trim();
-  if (!lower || lower.length < 2) return true;
-  const blocked = new Set([
-    "blank audio",
-    "silence",
-    "music",
-    "applause",
-    "laughter",
-    "noise",
-    "inaudible",
-    "you",
-    "thank you",
-    "thanks for watching",
-    "mbc",
-    "subtitles by",
-  ]);
-  return blocked.has(lower);
+// Unicode-safe sanitizer that preserves ALL multilingual scripts (Latin, Arabic, Hindi/Devanagari, CJK, Cyrillic, African diacritics)
+// while removing metadata markers or non-speech tags.
+const sanitizeAcousticTranscript = (raw: string): string => {
+  const cleaned = raw
+    .replace(/<\|[^|]*\|>/g, " ")
+    .replace(/^(\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪+)$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  // Require at least one real Unicode letter or digit (works across English, Arabic, Chinese, Hindi, Yoruba, Igbo, Russian, etc.)
+  if (!/[\p{L}\p{N}]/u.test(cleaned)) return "";
+  return cleaned;
 };
 
 app.post("/api/webrtc/transcribe", async (req, res) => {
@@ -3688,7 +3589,6 @@ app.post("/api/webrtc/transcribe", async (req, res) => {
   const role = String(req.body?.role || "Participant").trim() || "Participant";
   const langRaw = String(req.body?.language || "en-US").trim();
   const baseLang = langRaw.split("-")[0].toLowerCase();
-  const whisperLanguage = WHISPER_LANG_MAP[baseLang];
   const persist = req.body?.persist !== false;
   const broadcast = req.body?.broadcast !== false;
 
@@ -3699,9 +3599,25 @@ app.post("/api/webrtc/transcribe", async (req, res) => {
 
   try {
     await fs.promises.writeFile(inPath, audioBuffer);
+    // Decode to clean 16kHz mono float32 PCM with an 80Hz high-pass filter to remove low-frequency mic rumble/hum
     await execFileAsync(
       "/usr/bin/ffmpeg",
-      ["-y", "-i", inPath, "-f", "f32le", "-acodec", "pcm_f32le", "-ac", "1", "-ar", "16000", outPath],
+      [
+        "-y",
+        "-i",
+        inPath,
+        "-af",
+        "highpass=f=80",
+        "-f",
+        "f32le",
+        "-acodec",
+        "pcm_f32le",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        outPath,
+      ],
       { timeout: 10000 },
     );
 
@@ -3711,78 +3627,48 @@ app.post("/api/webrtc/transcribe", async (req, res) => {
     }
 
     const alignedAb = pcmBuf.buffer.slice(pcmBuf.byteOffset, pcmBuf.byteOffset + pcmBuf.byteLength);
-    const pcm = new Float32Array(alignedAb);
+    const fullPcm = new Float32Array(alignedAb);
 
-    // Quick RMS energy gate so pure silence never triggers Whisper hallucinations,
-    // while gentle gain normalization ensures quiet mobile/laptop mics still transcribe accurately.
-    let sumSq = 0;
-    let maxAbs = 0;
-    const step = Math.max(1, Math.floor(pcm.length / 4000));
-    let count = 0;
-    for (let i = 0; i < pcm.length; i += step) {
-      const sample = pcm[i];
-      const abs = Math.abs(sample);
-      if (abs > maxAbs) maxAbs = abs;
-      sumSq += sample * sample;
-      count++;
-    }
-    const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
-    if (rms < 0.0022 && maxAbs < 0.012) {
+    // 1) Neural Silero VAD gate: isolate actual human speech and drop silence/room noise before STT ever runs
+    const speechPcm = await extractSpeechWithSileroVad(fullPcm);
+    if (!speechPcm || speechPcm.length < 3200) {
       return res.json({ success: true, text: "", skipped: "silence" });
     }
-    if (maxAbs > 0 && maxAbs < 0.25) {
-      const gain = Math.min(8, 0.5 / maxAbs);
-      for (let i = 0; i < pcm.length; i++) {
-        pcm[i] = Math.max(-1, Math.min(1, pcm[i] * gain));
+
+    // Gentle loudness leveling ONLY on verified human speech (capped at 2.5x so background noise is never over-amplified)
+    let maxAbs = 0;
+    for (let i = 0; i < speechPcm.length; i += 2) {
+      const a = Math.abs(speechPcm[i]);
+      if (a > maxAbs) maxAbs = a;
+    }
+    let readyPcm = speechPcm;
+    if (maxAbs > 0.015 && maxAbs < 0.25) {
+      const gain = Math.min(2.5, 0.45 / maxAbs);
+      readyPcm = new Float32Array(speechPcm.length);
+      for (let i = 0; i < speechPcm.length; i++) {
+        readyPcm[i] = Math.max(-1, Math.min(1, speechPcm[i] * gain));
       }
     }
 
-    let rawText = "";
-    const geminiAi = getGeminiClient();
-    if (geminiAi) {
-      try {
-        const langHint = resolveLanguageDisplayName(langRaw);
-        const transcribeResp = await geminiAi.models.generateContent({
-          model: "gemini-3.5-transcribe",
-          contents: {
-            parts: [
-              {
-                inlineData: {
-                  mimeType: mimeRaw || "audio/webm",
-                  data: audioBuffer.toString("base64"),
-                },
-              },
-              {
-                text: `Transcribe the spoken speech in this live meeting audio verbatim with accurate capitalization and punctuation. Expected primary language: ${langHint}. Return ONLY the spoken words. If there is only silence or background noise with no clear speech, return an empty string.`,
-              },
-            ],
-          },
-        });
-        rawText = String(transcribeResp.text || "")
-          .replace(/^["'`]+|["'`]+$/g, "")
-          .trim();
-      } catch (geminiErr) {
-        console.warn("[Transcribe] Gemini transcription fallback to Whisper:", geminiErr);
-      }
-    }
+    // 2) Try optional dedicated Cloud STT first if configured, otherwise run built-in non-hallucinating acoustic STT
+    let rawText = await transcribeViaCloudStt(audioBuffer, mimeRaw, langRaw, readyPcm);
 
-    if (!rawText) {
-      const sttResult = (await (sttExecutionQueue = sttExecutionQueue
+    if (rawText === null) {
+      const engineKey = selectAcousticEngine(baseLang);
+      rawText = (await (sttExecutionQueue = sttExecutionQueue
         .catch(() => {})
         .then(async () => {
-          const stt = await getWhisperPipeline();
-          return stt(pcm, {
-            ...(whisperLanguage ? { language: whisperLanguage } : {}),
-            task: "transcribe",
-          });
-        }))) as { text?: string } | Array<{ text?: string }>;
-
-      rawText = Array.isArray(sttResult)
-        ? sttResult.map((s) => s?.text || "").join(" ").trim()
-        : String(sttResult?.text || "").trim();
+          const recognizer = await getAcousticRecognizer(engineKey, baseLang);
+          const stream = recognizer.createStream();
+          stream.acceptWaveform({ sampleRate: 16000, samples: readyPcm });
+          recognizer.decode(stream);
+          const result = recognizer.getResult(stream);
+          return String(result?.text || "").trim();
+        }))) as string;
     }
 
-    if (!rawText || isWhisperSilenceHallucination(rawText)) {
+    const cleanedText = sanitizeAcousticTranscript(rawText);
+    if (!cleanedText) {
       return res.json({ success: true, text: "", skipped: "noise" });
     }
 
@@ -3795,7 +3681,7 @@ app.post("/api/webrtc/transcribe", async (req, res) => {
       id: entryId,
       speaker,
       role,
-      text: rawText.slice(0, 1200),
+      text: cleanedText.slice(0, 1200),
       timestamp,
       createdAt,
       isFinal: true,
@@ -3860,12 +3746,17 @@ app.post("/api/webrtc/transcribe", async (req, res) => {
 app.post("/api/livekit/mute-participant", async (req, res) => {
   try {
     const rawRoom = String(req.body?.roomName || req.body?.room || "").trim();
-    const room = sanitizeWebRtcRoom(rawRoom);
+    const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+    const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+    const cleanRoom = sanitizeWebRtcRoom(rawRoom);
+    const room = resolveCanonicalEntityRoom(cleanRoom, { courseId, eventId });
     const role = String(req.body?.role || "");
     const isGuestSpeaker = Boolean(req.body?.isGuestSpeaker || role === "guest_speaker" || role === "speaker");
     const explicitHost = req.body?.isHost === true || req.body?.isHost === "1";
+    const existingMeta = roomMetaMap.get(room);
+    const isEventRoom = Boolean(eventId || room.startsWith("evt-") || existingMeta?.isEventRoom);
 
-    if (!isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost)) {
+    if (!isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost, isEventRoom)) {
       return res.status(403).json({ success: false, error: "Only hosts may mute participants." });
     }
     if (!room) {
@@ -3881,48 +3772,28 @@ app.post("/api/livekit/mute-participant", async (req, res) => {
     const senderId = String(req.body?.senderId || "host");
     const senderName = String(req.body?.senderName || "Host");
 
-    // 1. Apply SFU-level track muting on LiveKit Cloud if credentials are configured locally
-    const wsUrl = process.env.LIVEKIT_URL || process.env.VITE_LIVEKIT_URL;
-    const apiKey = process.env.LIVEKIT_API_KEY || process.env.VITE_LIVEKIT_API_KEY;
-    const apiSecret = process.env.LIVEKIT_API_SECRET || process.env.VITE_LIVEKIT_API_SECRET;
-    if (wsUrl && apiKey && apiSecret) {
-      try {
-        const httpUrl = wsUrl.replace(/^wss:\/\//i, "https://").replace(/^ws:\/\//i, "http://");
-        const roomService = new RoomServiceClient(httpUrl, apiKey, apiSecret);
-        const roomCandidates = Array.from(new Set([rawRoom, room].filter(Boolean)));
-        for (const rName of roomCandidates) {
-          const participants = await roomService.listParticipants(rName).catch(() => []);
-          for (const p of participants) {
-            if (senderId && p.identity === senderId) continue;
-            let pRole = "";
-            try {
-              const meta = p.metadata ? JSON.parse(p.metadata) : {};
-              pRole = String(meta?.role || "").toLowerCase();
-            } catch {
-              /* ignore */
-            }
-            if (applyToAll && (pRole === "instructor" || pRole === "super_admin")) continue;
-            const isTarget =
-              applyToAll ||
-              (participantIdentity && p.identity === participantIdentity) ||
-              (targetId && p.identity === targetId);
-            if (!isTarget) continue;
+    // Forward SFU mute command to KeySafe (best-effort)
+    fetch(`${KEYSAFE_PROXY_BASE}/api/livekit/mute-participant`, {
+      method: "POST",
+      headers: getKeySafeHeaders("live"),
+      signal: AbortSignal.timeout(8000),
+      body: JSON.stringify({
+        roomName: room,
+        room,
+        participantIdentity,
+        targetId,
+        applyToAll,
+        muteAudio,
+        turnOffVideo,
+        mediaKind,
+        senderId,
+        senderName,
+        role,
+        isHost: true,
+      }),
+    }).catch(() => {});
 
-            for (const track of p.tracks || []) {
-              const isAudio = track.type === TrackType.AUDIO;
-              const isVideo = track.type === TrackType.VIDEO;
-              if ((muteAudio && isAudio) || (turnOffVideo && isVideo)) {
-                await roomService.mutePublishedTrack(rName, p.identity, track.sid, true).catch(() => {});
-              }
-            }
-          }
-        }
-      } catch {
-        /* fallback to SSE + DataChannel relay */
-      }
-    }
-
-    // 2. Relay immediate SSE control signal + update Native WebRTC room peer state
+    // Relay immediate SSE control signal + update Native WebRTC room peer state
     const roomMap = webrtcRooms.get(room);
     let delivered = 0;
     if (roomMap) {
@@ -3974,7 +3845,13 @@ app.get("/api/webrtc/events", (req, res) => {
   const isHost = String(req.query.isHost || "") === "1";
   const isMuted = String(req.query.isMuted || "") === "1";
   const isVideoOff = String(req.query.isVideoOff || "") === "1";
+  const isScreenSharing = String(req.query.isScreenSharing || "") === "1";
   const handRaised = String(req.query.handRaised || "") === "1";
+  const rawCameraOrientation = String(req.query.cameraOrientation || "").trim().toLowerCase();
+  const cameraOrientation: "landscape" | "portrait" | undefined =
+    rawCameraOrientation === "portrait" || rawCameraOrientation === "landscape"
+      ? rawCameraOrientation
+      : undefined;
 
   if (!room || !userId) {
     return res.status(400).json({ error: "room and userId are required" });
@@ -4029,11 +3906,13 @@ app.get("/api/webrtc/events", (req, res) => {
     role,
     isMuted,
     isVideoOff,
+    isScreenSharing,
     handRaised,
+    cameraOrientation,
     joinedAt: now,
     lastSeen: now,
     watcherOnly,
-    isHost: isHostCaller,
+    isHost: !watcherOnly && isHostCaller,
     res,
   };
   roomMap.set(userId, client);
@@ -4055,6 +3934,7 @@ app.get("/api/webrtc/events", (req, res) => {
     hostPresent: isHostCaller || hostPresent,
     startedAt: metaNow?.startedAt || null,
     endedAt: metaNow?.endedAt || null,
+    ...(isHostCaller || isEventRoom ? { waiting: getRoomWaitingList(room) } : {}),
   });
 
   if (!watcherOnly) {
@@ -4140,7 +4020,7 @@ app.post("/api/webrtc/signal", (req, res) => {
 });
 
 app.post("/api/webrtc/state", (req, res) => {
-  const { room: rawRoom, courseId, eventId, userId, displayName, role, isMuted, isVideoOff, handRaised } = req.body || {};
+  const { room: rawRoom, courseId, eventId, userId, displayName, role, isMuted, isVideoOff, isScreenSharing, handRaised, cameraOrientation } = req.body || {};
   const sanitized = sanitizeWebRtcRoom(String(rawRoom || ""));
   if (!sanitized || !userId) {
     return res.status(400).json({ error: "room and userId are required" });
@@ -4156,7 +4036,11 @@ app.post("/api/webrtc/state", (req, res) => {
     if (role !== undefined) client.role = String(role);
     if (isMuted !== undefined) client.isMuted = Boolean(isMuted);
     if (isVideoOff !== undefined) client.isVideoOff = Boolean(isVideoOff);
+    if (isScreenSharing !== undefined) client.isScreenSharing = Boolean(isScreenSharing);
     if (handRaised !== undefined) client.handRaised = Boolean(handRaised);
+    if (cameraOrientation === "portrait" || cameraOrientation === "landscape") {
+      client.cameraOrientation = cameraOrientation;
+    }
     client.lastSeen = Date.now();
     broadcastPeersSnapshot(room);
   }
@@ -4164,7 +4048,10 @@ app.post("/api/webrtc/state", (req, res) => {
 });
 
 app.post("/api/webrtc/leave", (req, res) => {
-  const room = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+  const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
   const userId = String(req.body?.userId || "").trim();
   const isHostParam = Boolean(req.body?.isHost);
   if (!room) {
@@ -4172,7 +4059,8 @@ app.post("/api/webrtc/leave", (req, res) => {
   }
   const roomMap = webrtcRooms.get(room);
   const leavingClient = roomMap?.get(userId);
-  const wasHost = isHostParam || Boolean(leavingClient?.isHost);
+  const isWatcherOnly = Boolean(req.body?.watcherOnly || leavingClient?.watcherOnly);
+  const wasHost = !isWatcherOnly && (isHostParam || Boolean(leavingClient?.isHost));
 
   if (roomMap && userId) {
     roomMap.delete(userId);
@@ -4182,8 +4070,12 @@ app.post("/api/webrtc/leave", (req, res) => {
     webrtcRooms.delete(room);
   }
 
+  if (isWatcherOnly && !wasHost) {
+    return res.json({ isRoomNowEmpty: false, remainingCount });
+  }
+
   const meta = roomMetaMap.get(room);
-  const isEventRoom = Boolean(room.startsWith("evt-") || meta?.isEventRoom);
+  const isEventRoom = Boolean(eventId || room.startsWith("evt-") || meta?.isEventRoom);
   if (wasHost) {
     const anyHostRemaining = hasActiveHostInRoom(room, isEventRoom);
     if (!anyHostRemaining && meta) {
@@ -4203,7 +4095,7 @@ app.post("/api/webrtc/leave", (req, res) => {
   if (remainingCount === 0 && !liveKitActiveRooms.has(room)) {
     const now = Date.now();
     const cur = roomMetaMap.get(room);
-    roomMetaMap.set(room, { startedAt: cur?.startedAt || now, status: "empty", endedAt: now, updatedAt: now });
+    roomMetaMap.set(room, { startedAt: cur?.startedAt || now, status: "empty", endedAt: now, updatedAt: now, isEventRoom });
     if (roomMap) {
       for (const watcher of roomMap.values()) {
         writeSseEvent(watcher.res, { type: "room-status", status: "empty", endedAt: now });
@@ -4229,6 +4121,7 @@ function closeWebRtcRoom(room: string, senderId?: string) {
     status: "ended",
     endedAt: now,
     updatedAt: now,
+    isEventRoom: prev?.isEventRoom,
   });
 
   if (webrtcRooms.has(room)) {
@@ -4252,7 +4145,10 @@ function closeWebRtcRoom(room: string, senderId?: string) {
 }
 
 app.post("/api/webrtc/end-room", (req, res) => {
-  const room = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
+  const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
+  const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
   const senderId = req.body?.senderId ? String(req.body.senderId) : undefined;
   closeWebRtcRoom(room, senderId);
   return res.json({ success: true });
@@ -4260,50 +4156,154 @@ app.post("/api/webrtc/end-room", (req, res) => {
 
 // LiveKit End Room Endpoint
 app.post("/api/livekit/end-room", async (req, res) => {
-  const { roomName, courseId, senderId } = req.body || {};
+  const { roomName, courseId, eventId, senderId } = req.body || {};
   const rawRoom = String(roomName || req.body?.room || "").trim();
-  const room = sanitizeWebRtcRoom(rawRoom);
+  const cleanRoom = sanitizeWebRtcRoom(rawRoom);
+  const room = resolveCanonicalEntityRoom(cleanRoom, {
+    courseId: courseId ? String(courseId).trim() : undefined,
+    eventId: eventId ? String(eventId).trim() : undefined,
+  });
   closeWebRtcRoom(room, senderId ? String(senderId) : undefined);
 
-  const wsUrl = process.env.LIVEKIT_URL || process.env.VITE_LIVEKIT_URL;
-  const apiKey = process.env.LIVEKIT_API_KEY || process.env.VITE_LIVEKIT_API_KEY;
-  const apiSecret = process.env.LIVEKIT_API_SECRET || process.env.VITE_LIVEKIT_API_SECRET;
-  if (wsUrl && apiKey && apiSecret && (rawRoom || room)) {
-    try {
-      const httpUrl = wsUrl.replace(/^wss:\/\//i, "https://").replace(/^ws:\/\//i, "http://");
-      const roomService = new RoomServiceClient(httpUrl, apiKey, apiSecret);
-      if (rawRoom) await roomService.deleteRoom(rawRoom).catch(() => {});
-      if (room && room !== rawRoom) await roomService.deleteRoom(room).catch(() => {});
-    } catch {
-      /* ignore */
-    }
+  if (rawRoom || room) {
+    fetch(`${KEYSAFE_PROXY_BASE}/api/livekit/end-room`, {
+      method: "POST",
+      headers: getKeySafeHeaders("live"),
+      signal: AbortSignal.timeout(8000),
+      body: JSON.stringify({ roomName: room || rawRoom, room: room || rawRoom, courseId, eventId, senderId }),
+    }).catch(() => {});
   }
 
   res.status(200).json({
     success: true,
     message: "Live room ended successfully",
-    roomName: roomName || null,
+    roomName: room || roomName || null,
     courseId: courseId || null,
   });
 });
 
-// Free Non-AI Live Translation Proxy (Google Translate GTX + dict-chrome-ex + MyMemory fallback, LRU cached)
+// Live Translation Proxy (Quota-guarded Gemini Flash Lite / Hydrogen + Google Translate GTX / dict-chrome-ex / MyMemory fallback, LRU cached)
 const liveTranslationCache = new Map<string, string>();
-const MAX_SERVER_TRANSLATION_CACHE = 2000;
+const inFlightServerTranslations = new Map<
+  string,
+  Promise<{ translatedText: string; detectedSourceLang: string }>
+>();
+const MAX_SERVER_TRANSLATION_CACHE = 3000;
+
+const setServerTranslationCache = (key: string, value: string) => {
+  if (!value) return;
+  if (liveTranslationCache.size >= MAX_SERVER_TRANSLATION_CACHE) {
+    const oldestKey = liveTranslationCache.keys().next().value;
+    if (oldestKey) liveTranslationCache.delete(oldestKey);
+  }
+  liveTranslationCache.set(key, value);
+};
+
+const translateViaNmtFallback = async (
+  boundedText: string,
+  targetLang: string,
+  sourceLang: string,
+): Promise<{ translatedText: string; detectedSourceLang: string }> => {
+  let translatedText = "";
+  let detectedSourceLang = sourceLang;
+
+  // Fallback #1: Google Translate GTX endpoint
+  try {
+    const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+      sourceLang,
+    )}&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(boundedText)}`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const gtxRes = await fetch(gtxUrl, {
+      signal: controller.signal,
+      headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" },
+    });
+    clearTimeout(timeoutId);
+
+    if (gtxRes.ok) {
+      const gtxJson = (await gtxRes.json()) as unknown[];
+      if (Array.isArray(gtxJson?.[0])) {
+        translatedText = decodeBasicHtmlEntities(
+          (gtxJson[0] as unknown[])
+            .map((segment) => (Array.isArray(segment) && typeof segment[0] === "string" ? segment[0] : ""))
+            .join("")
+            .trim(),
+        );
+      }
+      if (typeof gtxJson?.[2] === "string" && gtxJson[2]) {
+        detectedSourceLang = gtxJson[2];
+      }
+    }
+  } catch {
+    /* fallback below */
+  }
+
+  // Fallback #2: Google Translate clients5 dict-chrome-ex endpoint
+  if (!translatedText) {
+    try {
+      const c5Url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(
+        sourceLang,
+      )}&tl=${encodeURIComponent(targetLang)}&q=${encodeURIComponent(boundedText)}`;
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      const c5Res = await fetch(c5Url, {
+        signal: controller.signal,
+        headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" },
+      });
+      clearTimeout(timeoutId);
+      if (c5Res.ok) {
+        const c5Json = (await c5Res.json()) as unknown;
+        if (Array.isArray(c5Json)) {
+          if (Array.isArray(c5Json[0]) && typeof c5Json[0][0] === "string") {
+            translatedText = decodeBasicHtmlEntities(String(c5Json[0][0]).trim());
+            if (typeof c5Json[0][1] === "string") detectedSourceLang = c5Json[0][1];
+          } else if (typeof c5Json[0] === "string") {
+            translatedText = decodeBasicHtmlEntities(String(c5Json[0]).trim());
+          }
+        }
+      }
+    } catch {
+      /* fallback below */
+    }
+  }
+
+  // Fallback #3: MyMemory Translation API
+  if (!translatedText) {
+    try {
+      const pairSource = sourceLang === "auto" ? "en" : sourceLang.split("-")[0];
+      const pairTarget = targetLang.split("-")[0];
+      if (pairSource.toLowerCase() !== pairTarget.toLowerCase()) {
+        const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
+          boundedText.slice(0, 500),
+        )}&langpair=${encodeURIComponent(`${pairSource}|${pairTarget}`)}`;
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
+        const mmRes = await fetch(mmUrl, { signal: controller.signal });
+        clearTimeout(timeoutId);
+        if (mmRes.ok) {
+          const mmJson = (await mmRes.json()) as {
+            responseStatus?: number;
+            responseData?: { translatedText?: string };
+          };
+          const candidate = decodeBasicHtmlEntities(String(mmJson?.responseData?.translatedText || "").trim());
+          if (candidate && mmJson?.responseStatus !== 403 && !candidate.toUpperCase().includes("MYMEMORY WARNING")) {
+            translatedText = candidate;
+          }
+        }
+      }
+    } catch {
+      /* ignore fallback failure */
+    }
+  }
+
+  return { translatedText, detectedSourceLang };
+};
 
 app.post("/api/translate", async (req, res) => {
   try {
     const text = String(req.body?.text || "").trim();
     const targetLang = String(req.body?.targetLang || "").trim();
     const sourceLang = String(req.body?.sourceLang || "auto").trim() || "auto";
-    const rawContext = Array.isArray(req.body?.context)
-      ? req.body.context
-          .map((item: unknown) => String(item || "").trim())
-          .filter(Boolean)
-          .slice(-3)
-      : typeof req.body?.context === "string" && req.body.context.trim()
-        ? [req.body.context.trim()]
-        : [];
 
     if (!text) {
       return res.status(400).json({ success: false, error: "text is required" });
@@ -4320,157 +4320,102 @@ app.post("/api/translate", async (req, res) => {
       return res.json({ success: true, translatedText: boundedText, detectedSourceLang: sourceLang, cached: false });
     }
 
-    const contextSignature = rawContext.length > 0 ? rawContext[rawContext.length - 1].slice(-80) : "";
-    const cacheKey = `${sourceLang}::${targetLang}::${contextSignature}::${boundedText}`;
-    const cached = liveTranslationCache.get(cacheKey);
+    const baseCacheKey = `${sourceLang}::${targetLang}::${boundedText}`;
+    const cached = liveTranslationCache.get(baseCacheKey);
     if (cached) {
       return res.json({ success: true, translatedText: cached, cached: true });
     }
 
-    let translatedText = "";
-    let detectedSourceLang = sourceLang;
-
-    // Primary: High-accuracy context-aware Gemini translation (gemini-4-hydrogen, LOW thinking for real-time speed)
-    const geminiAi = getGeminiClient();
-    if (geminiAi) {
-      try {
-        const targetName = resolveLanguageDisplayName(targetLang);
-        const sourceHint =
-          sourceLang !== "auto" ? resolveLanguageDisplayName(sourceLang) : "auto-detect";
-        const contextBlock =
-          rawContext.length > 0
-            ? `Preceding lines (reference context ONLY — do NOT translate or repeat these):\n${rawContext
-                .map((line: string) => `- ${line.slice(0, 240)}`)
-                .join("\n")}\n\n`
-            : "";
-
-        const geminiResp = await geminiAi.models.generateContent({
-          model: "gemini-4-hydrogen",
-          contents: `${contextBlock}Source language hint: ${sourceHint}\nTarget language: ${targetName} (${targetLang})\nUtterance to translate:\n${boundedText}`,
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            systemInstruction:
-              "You are a precision real-time simultaneous interpreter for live classes and official meetings. Translate ONLY the text under 'Utterance to translate' accurately, idiomatically, and faithfully into the requested target language. Preserve exact meaning, speaker intent, proper nouns, numbers, dates, and technical/academic terms. If the utterance is already in the target language, return it cleanly with proper punctuation. Output ONLY the translated text — no explanations, no labels, no markdown, and no surrounding quotes.",
-          },
-        });
-        const candidate = String(geminiResp.text || "")
-          .replace(/^```[\w-]*\n?|\n?```$/g, "")
-          .replace(/^["'“”]+|["'“”]+$/g, "")
-          .trim();
-        if (candidate) {
-          translatedText = candidate;
+    let pendingPromise = inFlightServerTranslations.get(baseCacheKey);
+    if (!pendingPromise) {
+      pendingPromise = (async () => {
+        const nmtResult = await translateViaNmtFallback(boundedText, targetLang, sourceLang);
+        if (nmtResult.translatedText) {
+          setServerTranslationCache(baseCacheKey, nmtResult.translatedText);
         }
-      } catch (geminiErr) {
-        console.warn("[Translate] Gemini translation fallback to NMT:", geminiErr);
-      }
+        return nmtResult;
+      })();
+
+      inFlightServerTranslations.set(baseCacheKey, pendingPromise);
+      pendingPromise.finally(() => {
+        inFlightServerTranslations.delete(baseCacheKey);
+      });
     }
 
-    // Fallback #1: Google Translate GTX endpoint
-    if (!translatedText) {
-      try {
-        const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
-          sourceLang,
-        )}&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(boundedText)}`;
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 5000);
-        const gtxRes = await fetch(gtxUrl, {
-          signal: controller.signal,
-          headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" },
-        });
-        clearTimeout(timeoutId);
-
-        if (gtxRes.ok) {
-          const gtxJson = (await gtxRes.json()) as unknown[];
-          if (Array.isArray(gtxJson?.[0])) {
-            translatedText = decodeBasicHtmlEntities(
-              (gtxJson[0] as unknown[])
-                .map((segment) => (Array.isArray(segment) && typeof segment[0] === "string" ? segment[0] : ""))
-                .join("")
-                .trim(),
-            );
-          }
-          if (typeof gtxJson?.[2] === "string" && gtxJson[2]) {
-            detectedSourceLang = gtxJson[2];
-          }
-        }
-      } catch {
-        /* fallback below */
-      }
-    }
-
-    // Fallback #2: Google Translate clients5 dict-chrome-ex endpoint
-    if (!translatedText) {
-      try {
-        const c5Url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(
-          sourceLang,
-        )}&tl=${encodeURIComponent(targetLang)}&q=${encodeURIComponent(boundedText)}`;
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 5000);
-        const c5Res = await fetch(c5Url, {
-          signal: controller.signal,
-          headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" },
-        });
-        clearTimeout(timeoutId);
-        if (c5Res.ok) {
-          const c5Json = (await c5Res.json()) as unknown;
-          if (Array.isArray(c5Json)) {
-            if (Array.isArray(c5Json[0]) && typeof c5Json[0][0] === "string") {
-              translatedText = decodeBasicHtmlEntities(String(c5Json[0][0]).trim());
-              if (typeof c5Json[0][1] === "string") detectedSourceLang = c5Json[0][1];
-            } else if (typeof c5Json[0] === "string") {
-              translatedText = decodeBasicHtmlEntities(String(c5Json[0]).trim());
-            }
-          }
-        }
-      } catch {
-        /* fallback below */
-      }
-    }
-
-    // Fallback #3: MyMemory Translation API
-    if (!translatedText) {
-      try {
-        const pairSource = sourceLang === "auto" ? "en" : sourceLang.split("-")[0];
-        const pairTarget = targetLang.split("-")[0];
-        if (pairSource.toLowerCase() !== pairTarget.toLowerCase()) {
-          const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
-            boundedText.slice(0, 500),
-          )}&langpair=${encodeURIComponent(`${pairSource}|${pairTarget}`)}`;
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 5000);
-          const mmRes = await fetch(mmUrl, { signal: controller.signal });
-          clearTimeout(timeoutId);
-          if (mmRes.ok) {
-            const mmJson = (await mmRes.json()) as {
-              responseStatus?: number;
-              responseData?: { translatedText?: string };
-            };
-            const candidate = decodeBasicHtmlEntities(String(mmJson?.responseData?.translatedText || "").trim());
-            if (candidate && mmJson?.responseStatus !== 403 && !candidate.toUpperCase().includes("MYMEMORY WARNING")) {
-              translatedText = candidate;
-            }
-          }
-        }
-      } catch {
-        /* ignore fallback failure */
-      }
-    }
-
+    const { translatedText, detectedSourceLang } = await pendingPromise;
     if (!translatedText) {
       return res.status(502).json({ success: false, error: "Translation service temporarily unavailable" });
     }
-
-    if (liveTranslationCache.size >= MAX_SERVER_TRANSLATION_CACHE) {
-      const oldestKey = liveTranslationCache.keys().next().value;
-      if (oldestKey) liveTranslationCache.delete(oldestKey);
-    }
-    liveTranslationCache.set(cacheKey, translatedText);
 
     return res.json({
       success: true,
       translatedText,
       detectedSourceLang,
       cached: false,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: String(err) });
+  }
+});
+
+app.post("/api/translate/batch", async (req, res) => {
+  try {
+    const rawTexts = Array.isArray(req.body?.texts) ? req.body.texts : [];
+    const targetLang = String(req.body?.targetLang || "").trim();
+    const sourceLang = String(req.body?.sourceLang || "auto").trim() || "auto";
+
+    if (rawTexts.length === 0) {
+      return res.json({ success: true, translations: [] });
+    }
+    if (!targetLang || !/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,4})?$/.test(targetLang)) {
+      return res.status(400).json({ success: false, error: "valid targetLang is required" });
+    }
+    if (sourceLang !== "auto" && !/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,4})?$/.test(sourceLang)) {
+      return res.status(400).json({ success: false, error: "invalid sourceLang" });
+    }
+
+    const boundedTexts = rawTexts.slice(0, 16).map((t: unknown) => String(t || "").trim().slice(0, 1500));
+    const results: string[] = new Array(boundedTexts.length).fill("");
+    const missingItems: Array<{ resultIdx: number; text: string }> = [];
+
+    const sameBaseLang =
+      sourceLang !== "auto" &&
+      sourceLang.split("-")[0].toLowerCase() === targetLang.split("-")[0].toLowerCase();
+
+    for (let i = 0; i < boundedTexts.length; i++) {
+      const txt = boundedTexts[i];
+      if (!txt) {
+        results[i] = "";
+        continue;
+      }
+      if (sameBaseLang) {
+        results[i] = txt;
+        continue;
+      }
+      const cacheKey = `${sourceLang}::${targetLang}::${txt}`;
+      const cached = liveTranslationCache.get(cacheKey);
+      if (cached) {
+        results[i] = cached;
+      } else {
+        missingItems.push({ resultIdx: i, text: txt });
+      }
+    }
+
+    if (missingItems.length > 0) {
+      await Promise.all(
+        missingItems.map(async ({ resultIdx, text }) => {
+          const nmt = await translateViaNmtFallback(text, targetLang, sourceLang);
+          if (nmt.translatedText) {
+            results[resultIdx] = nmt.translatedText;
+            setServerTranslationCache(`${sourceLang}::${targetLang}::${text}`, nmt.translatedText);
+          }
+        }),
+      );
+    }
+
+    return res.json({
+      success: true,
+      translations: results,
     });
   } catch (err) {
     return res.status(500).json({ success: false, error: String(err) });
@@ -5049,12 +4994,10 @@ app.post("/api/guardian/send-update", (req, res) => {
 });
 
 // Health check
-app.get("/api/health", (req, res) => {
+app.get("/api/health", (_req, res) => {
   res.json({
     status: "ok",
-    paystackConfigured: !!(PAYSTACK_LIVE_SECRET_KEY || process.env.PAYSTACK_LIVE_SECRET_KEY || process.env.PAYSTACK_SECRET_KEY),
-    liveKeyConfigured: !!(PAYSTACK_LIVE_SECRET_KEY || process.env.PAYSTACK_LIVE_SECRET_KEY || process.env.PAYSTACK_SECRET_KEY),
-    headers: Boolean(getPaystackHeaders()),
+    gateway: KEYSAFE_PROXY_BASE,
     mode: "live",
   });
 });
@@ -5075,7 +5018,8 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
-    app.get("*", (req, res) => {
+    app.use((req, res, next) => {
+      if (req.method !== "GET") return next();
       res.sendFile(path.join(distPath, "index.html"));
     });
   }

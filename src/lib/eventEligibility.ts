@@ -247,10 +247,26 @@ export const canJoinEvent = (
     return true;
   }
 
-  // Private event: must be signed in AND accepted member of the organization
+  // Private event: allow directly admitted users, anyone-invited private events, or matching org/course members
   const user = extra?.currentUser;
   if (extra && user !== undefined) {
     if (!user) return false;
+
+    const directlyAdmitted =
+      (event.attendees ?? []).some(
+        (a) => a.userId === user.id && a.status === "going",
+      ) ||
+      (event.waitingRoom ?? []).some(
+        (w) => w.userId === user.id && w.status === "admitted",
+      );
+    if (directlyAdmitted) return true;
+
+    if (
+      event.privateAudience === "anyone_invited" ||
+      (!event.privateAudience && !event.courseId && !event.courseType)
+    ) {
+      return true;
+    }
 
     const acceptedOrgMember = isAcceptedOrgMemberForEvent(event, user, {
       organizations: extra.organizations ?? [],
@@ -309,6 +325,10 @@ export const eventAudienceLabel = (event: AppEvent): string => {
     return `accepted members enrolled in ${event.courseTitle}`;
   }
 
+  if (event.privateAudience === "org_affiliates") {
+    return `accepted students and instructors of ${event.orgName || event.createdBy?.name || "this organization"}`;
+  }
+
   if (event.courseType) {
     const level = COURSE_TYPE_OPTIONS.find(
       (option) => option.value === event.courseType,
@@ -316,7 +336,7 @@ export const eventAudienceLabel = (event: AppEvent): string => {
     return `accepted organization members in ${level?.label ?? "this"} program`;
   }
 
-  return `accepted students and instructors of ${event.orgName || event.createdBy?.name || "this organization"}`;
+  return "anyone invited via invite link or direct invite";
 };
 
 export const resolveEnrolledCourse = (

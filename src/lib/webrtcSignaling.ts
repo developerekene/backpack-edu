@@ -6,7 +6,9 @@ export interface WebRtcParticipant {
   role: string;
   isMuted?: boolean;
   isVideoOff?: boolean;
+  isScreenSharing?: boolean;
   handRaised?: boolean;
+  cameraOrientation?: 'landscape' | 'portrait';
   isSpeaking?: boolean;
   joinedAt?: number;
   lastSeen?: number;
@@ -25,7 +27,10 @@ export interface WebRtcSignal {
     | 'candidates'
     | 'mute-state'
     | 'video-state'
+    | 'screen-state'
+    | 'speaking-state'
     | 'hand-state'
+    | 'camera-orientation'
     | 'chat'
     | 'caption'
     | 'host-media-control'
@@ -431,7 +436,16 @@ export function watchWebRtcRoomEnd(
     if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
       try {
         const blob = new Blob(
-          [JSON.stringify({ room: cleanRoom, userId: watcherId, isHost: true })],
+          [
+            JSON.stringify({
+              room: cleanRoom,
+              courseId: options?.courseId,
+              eventId: options?.eventId,
+              userId: watcherId,
+              watcherOnly: true,
+              isHost: true,
+            }),
+          ],
           { type: 'application/json' }
         );
         navigator.sendBeacon('/api/webrtc/leave', blob);
@@ -451,7 +465,14 @@ export function watchWebRtcRoomEnd(
     if (isHost && typeof window !== 'undefined') {
       window.removeEventListener('beforeunload', handleHostBeforeUnload);
       window.removeEventListener('pagehide', handleHostBeforeUnload);
-      postJson('/api/webrtc/leave', { room: cleanRoom, userId: watcherId, isHost: true }).catch(() => {});
+      postJson('/api/webrtc/leave', {
+        room: cleanRoom,
+        courseId: options?.courseId,
+        eventId: options?.eventId,
+        userId: watcherId,
+        watcherOnly: true,
+        isHost: true,
+      }).catch(() => {});
     }
     eventSource?.close();
     bc?.close();
@@ -511,8 +532,10 @@ export function joinWebRtcRoom(
       isHost: isHost ? '1' : '0',
       isMuted: participant.isMuted ? '1' : '0',
       isVideoOff: participant.isVideoOff ? '1' : '0',
+      isScreenSharing: participant.isScreenSharing ? '1' : '0',
       handRaised: participant.handRaised ? '1' : '0',
     });
+    if (participant.cameraOrientation) qs.set('cameraOrientation', participant.cameraOrientation);
     if (options?.courseId) qs.set('courseId', options.courseId);
     if (options?.eventId) qs.set('eventId', options.eventId);
 
@@ -602,7 +625,15 @@ export function joinWebRtcRoom(
     if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
       try {
         const blob = new Blob(
-          [JSON.stringify({ room: cleanRoom, userId: participant.id })],
+          [
+            JSON.stringify({
+              room: cleanRoom,
+              courseId: options?.courseId,
+              eventId: options?.eventId,
+              userId: participant.id,
+              isHost,
+            }),
+          ],
           { type: 'application/json' }
         );
         navigator.sendBeacon('/api/webrtc/leave', blob);
@@ -625,7 +656,13 @@ export function joinWebRtcRoom(
     }
     eventSource?.close();
     bc?.close();
-    postJson('/api/webrtc/leave', { room: cleanRoom, userId: participant.id }).catch(() => {});
+    postJson('/api/webrtc/leave', {
+      room: cleanRoom,
+      courseId: options?.courseId,
+      eventId: options?.eventId,
+      userId: participant.id,
+      isHost,
+    }).catch(() => {});
   };
 }
 
@@ -635,12 +672,14 @@ export function joinWebRtcRoom(
 export async function leaveWebRtcRoomAndCheckEmpty(
   roomName: string,
   userId: string,
-  options?: { isHost?: boolean }
+  options?: { isHost?: boolean; courseId?: string; eventId?: string }
 ): Promise<{ isRoomNowEmpty: boolean; remainingCount: number }> {
   const cleanRoom = normalizeLiveRoomName(roomName);
   try {
     const res = await postJson('/api/webrtc/leave', {
       room: cleanRoom,
+      courseId: options?.courseId,
+      eventId: options?.eventId,
       userId,
       isHost: Boolean(options?.isHost),
     });
@@ -662,11 +701,14 @@ export async function leaveWebRtcRoomAndCheckEmpty(
  */
 export async function sendWebRtcSignal(
   roomName: string,
-  signal: Omit<WebRtcSignal, 'createdAt'>
+  signal: Omit<WebRtcSignal, 'createdAt'>,
+  scope?: { courseId?: string; eventId?: string }
 ): Promise<void> {
   const cleanRoom = normalizeLiveRoomName(roomName);
   await postJson('/api/webrtc/signal', {
     room: cleanRoom,
+    courseId: scope?.courseId,
+    eventId: scope?.eventId,
     senderId: signal.senderId,
     senderName: signal.senderName || 'Participant',
     senderRole: signal.senderRole || 'student',
@@ -687,12 +729,17 @@ export async function updateParticipantMediaState(
     role?: string;
     isMuted?: boolean;
     isVideoOff?: boolean;
+    isScreenSharing?: boolean;
     handRaised?: boolean;
-  }
+    cameraOrientation?: 'landscape' | 'portrait';
+  },
+  scope?: { courseId?: string; eventId?: string }
 ): Promise<void> {
   const cleanRoom = normalizeLiveRoomName(roomName);
   await postJson('/api/webrtc/state', {
     room: cleanRoom,
+    courseId: scope?.courseId,
+    eventId: scope?.eventId,
     userId,
     ...state,
   });
@@ -703,7 +750,8 @@ export async function updateParticipantMediaState(
  */
 export async function endWebRtcClassroom(
   roomName: string,
-  senderId: string
+  senderId: string,
+  scope?: { courseId?: string; eventId?: string }
 ): Promise<void> {
   const cleanRoom = normalizeLiveRoomName(roomName);
   const bc = openRoomBroadcastChannel(cleanRoom);
@@ -719,6 +767,8 @@ export async function endWebRtcClassroom(
   await postJson('/api/webrtc/end-room', {
     room: cleanRoom,
     roomName: cleanRoom,
+    courseId: scope?.courseId,
+    eventId: scope?.eventId,
     senderId,
   });
 }

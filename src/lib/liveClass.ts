@@ -633,60 +633,27 @@ export const createLiveKitMeetingUrl = async (params: {
   renderUrlCalled?: string;
   keySafeStatus?: unknown;
 }> => {
-  try {
-    const res = await centralApiClient('/api/livekit/create-url', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        roomName: params.roomName,
-        participantName: params.participantName,
-        role: params.role,
-        courseId: params.courseId,
-        forceSync: params.forceSync ?? true,
-      }),
-    });
-
-    if (res.ok) {
-      const data = await res.json();
-      if (data.url || data.joinUrl) {
-        return {
-          success: true,
-          url: data.url || data.joinUrl,
-          joinUrl: data.joinUrl || data.url,
-          token: data.token,
-          wsUrl: data.wsUrl,
-          renderUrlCalled: data.renderUrlCalled,
-          keySafeStatus: data.keySafeStatus,
-        };
-      }
-    }
-  } catch (err) {
-    console.warn('[LiveKit API] create-url network notice, falling back to direct token generator:', err);
-  }
-
-  // Direct Render backend token fallback (critical for static Firebase Hosting)
+  const directUrl = getLiveKitDirectUrl(params.roomName, undefined, params.courseId);
   try {
     const tokenData = await fetchLiveKitToken(params.roomName, params.participantName || 'Instructor');
-    if (tokenData && tokenData.token) {
-      const directUrl = getLiveKitDirectUrl(params.roomName);
+    if (tokenData && tokenData.token && (tokenData.wsUrl || tokenData.livekitUrl)) {
       return {
         success: true,
         url: directUrl,
         joinUrl: directUrl,
         token: tokenData.token,
         wsUrl: tokenData.wsUrl || tokenData.livekitUrl,
+        renderUrlCalled: 'https://keysafe-ntia.onrender.com/api/livekit/token',
       };
     }
-  } catch {
-    // Continue to standard fallback
+  } catch (err) {
+    console.warn('[LiveKit API] KeySafe token error:', err);
   }
 
-  // Graceful fallback to deterministic direct URL
-  const fallbackUrl = getLiveKitDirectUrl(params.roomName);
   return {
-    success: true,
-    url: fallbackUrl,
-    joinUrl: fallbackUrl,
+    success: false,
+    url: directUrl,
+    joinUrl: directUrl,
   };
 };
 

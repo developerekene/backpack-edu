@@ -58,7 +58,8 @@ export async function translateLiveText(
   text: string,
   targetLang: string,
   sourceLang: string = 'auto',
-  context?: string[]
+  context?: string[],
+  options?: { isFinal?: boolean }
 ): Promise<string | null> {
   const cleaned = (text || '').trim();
   if (!cleaned || !targetLang || targetLang === 'off') {
@@ -71,11 +72,7 @@ export async function translateLiveText(
         .filter((line) => line.length > 0 && line !== cleaned)
         .slice(-3)
     : [];
-  const contextKey =
-    normalizedContext.length > 0
-      ? normalizedContext[normalizedContext.length - 1].slice(-60)
-      : '';
-  const cacheKey = `${sourceLang}::${targetLang}::${contextKey}::${cleaned}`;
+  const cacheKey = `${sourceLang}::${targetLang}::${cleaned}`;
   const cached = clientTranslationCache.get(cacheKey);
   if (cached) {
     return cached;
@@ -86,6 +83,7 @@ export async function translateLiveText(
     return existingInFlight;
   }
 
+  const isFinal = options?.isFinal !== false;
   const requestPromise = (async () => {
     try {
       const response = await centralApiClient('/api/translate', {
@@ -96,6 +94,7 @@ export async function translateLiveText(
           targetLang,
           sourceLang,
           context: normalizedContext,
+          isFinal,
         }),
       });
       if (!response.ok) return null;
@@ -105,7 +104,9 @@ export async function translateLiveText(
       };
       const translated = typeof data?.translatedText === 'string' ? data.translatedText.trim() : '';
       if (!translated) return null;
-      setCachedTranslation(cacheKey, translated);
+      if (isFinal) {
+        setCachedTranslation(cacheKey, translated);
+      }
       return translated;
     } catch {
       return null;
@@ -116,6 +117,80 @@ export async function translateLiveText(
 
   inFlightTranslations.set(cacheKey, requestPromise);
   return requestPromise;
+}
+
+export async function translateLiveTextBatch(
+  texts: string[],
+  targetLang: string,
+  sourceLang: string = 'auto'
+): Promise<Array<string | null>> {
+  if (!Array.isArray(texts) || texts.length === 0 || !targetLang || targetLang === 'off') {
+    return [];
+  }
+
+  const cleanedList = texts.map((t) => (t || '').trim());
+  const results: Array<string | null> = new Array(cleanedList.length).fill(null);
+  const missingIndices: number[] = [];
+  const missingTexts: string[] = [];
+
+  for (let i = 0; i < cleanedList.length; i++) {
+    const cleaned = cleanedList[i];
+    if (!cleaned) continue;
+    const cacheKey = `${sourceLang}::${targetLang}::${cleaned}`;
+    const cached = clientTranslationCache.get(cacheKey);
+    if (cached) {
+      results[i] = cached;
+    } else {
+      missingIndices.push(i);
+      missingTexts.push(cleaned.slice(0, 1500));
+    }
+  }
+
+  if (missingTexts.length === 0) {
+    return results;
+  }
+
+  try {
+    const response = await centralApiClient('/api/translate/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        texts: missingTexts,
+        targetLang,
+        sourceLang,
+      }),
+    });
+    if (response.ok) {
+      const data = (await response.json()) as {
+        success?: boolean;
+        translations?: string[];
+      };
+      if (Array.isArray(data?.translations)) {
+        for (let j = 0; j < missingIndices.length; j++) {
+          const resultIdx = missingIndices[j];
+          const translated =
+            typeof data.translations[j] === 'string' ? data.translations[j].trim() : '';
+          if (translated) {
+            results[resultIdx] = translated;
+            const cacheKey = `${sourceLang}::${targetLang}::${cleanedList[resultIdx]}`;
+            setCachedTranslation(cacheKey, translated);
+          }
+        }
+        return results;
+      }
+    }
+  } catch {
+    /* fallback sequentially below */
+  }
+
+  for (let j = 0; j < missingIndices.length; j++) {
+    const resultIdx = missingIndices[j];
+    const translated = await translateLiveText(cleanedList[resultIdx], targetLang, sourceLang);
+    if (translated) {
+      results[resultIdx] = translated;
+    }
+  }
+  return results;
 }
 
 let lastSpokenKey = '';

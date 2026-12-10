@@ -35,8 +35,8 @@ const Footer: React.FC = () => {
         <div className="space-y-2">
           <h4 className="font-bold font-heading text-slate-900 dark:text-white uppercase tracking-wider text-[11px]">Support</h4>
           <p className="text-slate-600 dark:text-slate-400">Questions or institutional inquiries?</p>
-          <a href="mailto:support@backpack-edu.com" className="text-[#0078d4] font-medium hover:underline block">
-            support@backpack-edu.com
+          <a href="mailto:hello@backpack-edu.com" className="text-[#0078d4] font-medium hover:underline block">
+            hello@backpack-edu.com
           </a>
         </div>
       </div>
@@ -48,7 +48,7 @@ const Footer: React.FC = () => {
           <Link to="/privacy" className="hover:text-[#0078d4]">Terms</Link>
           <Link to="/events" className="hover:text-[#0078d4]">Events</Link>
           <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-            v0.2.7
+            V0.2.9
           </span>
         </div>
       </div>

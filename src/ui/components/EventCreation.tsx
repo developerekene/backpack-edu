@@ -33,11 +33,7 @@ import type {
   EventVisibilityType,
 } from "../../types";
 import {
-  COURSE_TYPE_OPTIONS,
-  COURSE_TYPE_PREFIX,
   EVENT_FORMAT_OPTIONS,
-  courseTypeFromValue,
-  courseTypeLabel,
   normaliseEventFormat,
   normaliseEventType,
 } from "../../lib/eventMeta";
@@ -221,9 +217,13 @@ export const EventCreation: React.FC<EventCreationProps> = ({
       existingEvent?.facilitatorEmail ??
       initialDraft?.facilitatorEmail ??
       (isInstructor && currentUser?.email ? currentUser.email : ""),
-    courseId: existingEvent?.courseType
-      ? `${COURSE_TYPE_PREFIX}${existingEvent.courseType}`
-      : (existingEvent?.courseId ?? initialDraft?.courseId ?? ""),
+    courseId: existingEvent?.courseId
+      ? existingEvent.courseId
+      : existingEvent?.privateAudience === "org_affiliates"
+        ? "org_affiliates"
+        : initialDraft?.courseId && !initialDraft.courseId.startsWith("type:")
+          ? initialDraft.courseId
+          : "",
   }));
 
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -414,9 +414,13 @@ export const EventCreation: React.FC<EventCreationProps> = ({
     effectiveEventType === "private"
       ? organizationCourses.find((c) => c.id === form.courseId)
       : undefined;
-  const selectedCourseType =
+  const selectedPrivateAudience: AppEvent["privateAudience"] =
     effectiveEventType === "private"
-      ? courseTypeFromValue(form.courseId)
+      ? selectedCourse
+        ? "course"
+        : form.courseId === "org_affiliates"
+          ? "org_affiliates"
+          : "anyone_invited"
       : undefined;
 
   /* ---- Form handling ---- */
@@ -586,7 +590,8 @@ export const EventCreation: React.FC<EventCreationProps> = ({
             : undefined),
       courseId: selectedCourse?.id,
       courseTitle: selectedCourse?.title,
-      courseType: selectedCourseType,
+      courseType: undefined,
+      privateAudience: selectedPrivateAudience,
     };
 
     if (existingEvent) {
@@ -710,7 +715,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
               <button
                 type="button"
                 onClick={() => setField("eventType", "private")}
-                title="Create a private event exclusive to accepted students or organization members"
+                title="Create a private event for anyone you invite, organization affiliates, or a specific course"
                 className={`p-3.5 rounded-2xl border text-left transition cursor-pointer ${
                   effectiveEventType === "private"
                     ? "border-emerald-600 bg-emerald-500/10 ring-1 ring-emerald-500/30"
@@ -724,7 +729,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Exclusive to accepted students, course learners, and instructors — never shown on the public Home page.
+                  Host with anyone you invite, organization affiliates, or a specific course — never shown on the public Home page.
                 </p>
               </button>
             </div>
@@ -1118,6 +1123,9 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                     className="w-full appearance-none rounded-xl border border-slate-200 dark:border-slate-700 focus:border-[#0078d4] bg-white dark:bg-slate-800/70 pl-10 pr-10 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30 transition"
                   >
                     <option value="">
+                      Anyone Invited (Direct Invite or Invite Link)
+                    </option>
+                    <option value="org_affiliates">
                       All Accepted Organization Students &amp; Instructors
                     </option>
                     {organizationCourses.length > 0 && (
@@ -1130,30 +1138,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                       </optgroup>
                     )}
 
-                    <optgroup label="Course level (within organization)">
-                      {COURSE_TYPE_OPTIONS.map((option) => (
-                        <option
-                          key={option.value}
-                          value={`${COURSE_TYPE_PREFIX}${option.value}`}
-                        >
-                          {option.label}
-                        </option>
-                      ))}
-                    </optgroup>
-
-                    {existingEvent?.courseType &&
-                      !COURSE_TYPE_OPTIONS.some(
-                        (option) => option.value === existingEvent?.courseType,
-                      ) && (
-                        <option
-                          value={`${COURSE_TYPE_PREFIX}${existingEvent.courseType}`}
-                        >
-                          {courseTypeLabel(existingEvent.courseType)} (current)
-                        </option>
-                      )}
-
                     {existingEvent?.courseId &&
-                      !existingEvent.courseType &&
                       !organizationCourses.some(
                         (course) => course.id === existingEvent.courseId,
                       ) && (
@@ -1164,7 +1149,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                   </select>
                 </div>
                 <p className="mt-1 text-[11px] text-slate-400">
-                  Exclusive only to accepted students and instructors of your organization.
+                  Host with anyone you invite via link or direct invite, all organization affiliates, or a specific course.
                 </p>
               </div>
             ) : (
