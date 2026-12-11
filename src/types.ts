@@ -1035,6 +1035,7 @@ export interface ScheduleEvent {
   title: string;
   date: string;
   time: string;
+  endTime?: string;
   durationMins: number;
   type: "lecture" | "meeting" | "exam";
   meetingUrl?: string; // For the video call
@@ -1141,6 +1142,7 @@ export interface AppEvent {
   time: string;
   startTime?: string;
   endTime?: string;
+  durationMinutes?: number;
   scheduleType?: EventScheduleType;
   recurringDays?: number[];
   bannerUrl?: string;

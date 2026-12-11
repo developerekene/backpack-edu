@@ -11,6 +11,7 @@ import {
   useMyCourses,
 } from "../../lib/eventEligibility";
 import {
+  computeEndTime24FromDuration,
   formatTime12OrFallback,
   getEventReminderTrigger,
 } from "../../lib/eventSchedule";
@@ -190,7 +191,12 @@ export const EventReminderWatcher: React.FC = () => {
           firedKeysRef.current.add(scopedKey);
 
           const courseTitle = course?.title || "Course";
-          const timeLabel = formatTime12OrFallback(slot.time) || slot.time || "scheduled time";
+          const startLabel = formatTime12OrFallback(slot.time) || slot.time || "scheduled time";
+          const derivedEnd =
+            slot.endTime ||
+            computeEndTime24FromDuration(slot.time, slot.durationMins)?.endTime24;
+          const endLabel = derivedEnd ? formatTime12OrFallback(derivedEnd) : "";
+          const timeLabel = endLabel ? `${startLabel} – ${endLabel}` : startLabel;
           const title =
             kind === "30min"
               ? `⏰ Class Starting in ${Math.max(1, minsRemaining)}m: ${slot.title}`
@@ -198,8 +204,8 @@ export const EventReminderWatcher: React.FC = () => {
           const message =
             kind === "30min"
               ? isCourseStaff
-                ? `Your scheduled class "${slot.title}" for "${courseTitle}" starts at ${timeLabel}. Open the timetable to start when ready.`
-                : `"${slot.title}" for "${courseTitle}" starts at ${timeLabel}. Get ready to join from the course timetable.`
+                ? `Your scheduled class "${slot.title}" for "${courseTitle}" runs ${timeLabel}. Open the timetable to start when ready.`
+                : `"${slot.title}" for "${courseTitle}" runs ${timeLabel}. Get ready to join from the course timetable.`
               : `"${slot.title}" for "${courseTitle}" is starting now (${timeLabel}). Open the course timetable to ${isCourseStaff ? "start the live class" : "join"}.`;
 
           addNotification({

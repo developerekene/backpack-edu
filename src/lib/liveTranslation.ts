@@ -1,4 +1,9 @@
 import { centralApiClient } from './centralApiClient';
+import {
+  buildClonedTtsUrl,
+  getSpeakerVoiceProfile,
+  type SpeakerVoiceProfile,
+} from './localVoiceClone';
 
 export interface TranslationLanguageOption {
   code: string;
@@ -315,7 +320,8 @@ const playBackendTtsFallback = (
   cleaned: string,
   targetLang: string,
   sessionId: number,
-  onSpeakingChange?: (speaking: boolean) => void
+  onSpeakingChange?: (speaking: boolean) => void,
+  voiceProfile?: SpeakerVoiceProfile | null
 ) => {
   const audioEl = getOrCreateTtsAudioElement();
   if (!audioEl) {
@@ -338,7 +344,7 @@ const playBackendTtsFallback = (
     audioEl.pause();
     audioEl.muted = false;
     audioEl.volume = 1;
-    audioEl.src = `/api/tts?lang=${encodeURIComponent(targetLang)}&text=${encodeURIComponent(cleaned.slice(0, 420))}`;
+    audioEl.src = buildClonedTtsUrl(cleaned, targetLang, voiceProfile || null);
     audioEl.onplaying = () => {
       if (sessionId !== activeSpeakingSessionId) return;
       onSpeakingChange?.(true);
@@ -368,6 +374,8 @@ export function speakTranslatedText(
   targetLang: string,
   options?: {
     key?: string;
+    speakerKey?: string;
+    voiceProfile?: SpeakerVoiceProfile | null;
     onSpeakingChange?: (speaking: boolean) => void;
   }
 ) {
@@ -417,9 +425,18 @@ export function speakTranslatedText(
     voices.find((v) => v.lang.toLowerCase().startsWith(`${baseLang}-`) || v.lang.toLowerCase() === baseLang) ||
     null;
 
+  const activeVoiceProfile =
+    options?.voiceProfile ?? (options?.speakerKey ? getSpeakerVoiceProfile(options.speakerKey) : null);
+
+  // When a local zero-shot speaker voice profile has been extracted, synthesize with cloned pitch/formants
+  if (activeVoiceProfile && activeVoiceProfile.sampleCount >= 2) {
+    playBackendTtsFallback(cleaned, targetLang, sessionId, options?.onSpeakingChange, activeVoiceProfile);
+    return;
+  }
+
   // Use reliable /api/tts server audio immediately when browser has no native voice for the target language (e.g. Igbo, Yoruba, Hausa, mobile browsers)
   if (!hasSpeechSynthesis || !matchedVoice) {
-    playBackendTtsFallback(cleaned, targetLang, sessionId, options?.onSpeakingChange);
+    playBackendTtsFallback(cleaned, targetLang, sessionId, options?.onSpeakingChange, activeVoiceProfile);
     return;
   }
 
@@ -464,7 +481,7 @@ export function speakTranslatedText(
       } catch {
         /* ignore */
       }
-      playBackendTtsFallback(cleaned, targetLang, sessionId, options?.onSpeakingChange);
+      playBackendTtsFallback(cleaned, targetLang, sessionId, options?.onSpeakingChange, activeVoiceProfile);
     };
 
     utterance.onstart = () => {
@@ -511,6 +528,6 @@ export function speakTranslatedText(
       startSpeaking();
     }
   } catch {
-    playBackendTtsFallback(cleaned, targetLang, sessionId, options?.onSpeakingChange);
+    playBackendTtsFallback(cleaned, targetLang, sessionId, options?.onSpeakingChange, activeVoiceProfile);
   }
 }

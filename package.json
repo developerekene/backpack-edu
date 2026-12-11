@@ -19,6 +19,7 @@
     "@paystack/inline-js": "^2.25.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/react-router-dom": "^5.3.3",
+    "@types/ws": "^8.18.2",
     "clsx": "^2.1.1",
     "cors": "^2.8.6",
     "date-fns": "^4.4.0",
@@ -31,6 +32,7 @@
     "livekit-client": "^2.21.0",
     "livekit-server-sdk": "^2.17.0",
     "lucide-react": "^1.29.0",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "react-markdown": "^10.1.0",
@@ -41,7 +43,8 @@
     "recharts": "^3.10.1",
     "remark-gfm": "^4.0.1",
     "sherpa-onnx-node": "^2.0.4",
-    "tailwind-merge": "^3.6.0"
+    "tailwind-merge": "^3.6.0",
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -28,6 +28,11 @@ import {
 } from "firebase/firestore";
 import { isSuperAdminUser } from "../lib/approval";
 import {
+  computeEndTime24FromDuration,
+  formatDurationHoursMinutes,
+  formatTime12OrFallback,
+} from "../lib/eventSchedule";
+import {
   Assessment,
   Submission,
   ScheduleEvent,
@@ -4945,12 +4950,22 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               { weekday: "short", month: "short", day: "numeric" },
             )
           : event.date || "Scheduled date";
+        const resolvedEnd =
+          event.endTime ||
+          computeEndTime24FromDuration(event.time, event.durationMins)?.endTime24;
+        const startTimeDisplay = formatTime12OrFallback(event.time) || event.time || "scheduled time";
+        const endTimeDisplay = resolvedEnd ? formatTime12OrFallback(resolvedEnd) : "";
+        const timeRangeLabel = endTimeDisplay
+          ? `${startTimeDisplay} – ${endTimeDisplay}`
+          : startTimeDisplay;
+        const durationLabel =
+          formatDurationHoursMinutes(event.durationMins || 60) || `${event.durationMins || 60} mins`;
         for (const recipientId of targetRecipientIds) {
           addNotification({
             userId: recipientId,
             courseId: event.courseId,
             title: `📅 New Class Scheduled: ${event.title}`,
-            message: `"${courseTitle}" timetable updated: ${dateLabel} at ${event.time || "scheduled time"} (${event.durationMins || 60} mins).`,
+            message: `"${courseTitle}" timetable updated: ${dateLabel}, ${timeRangeLabel} (${durationLabel}).`,
             type: "info",
             linkUrl: `/course/${event.courseId}?tab=schedule`,
           });

@@ -125,6 +125,131 @@ export const formatTime12OrFallback = (raw?: string): string => {
   return `${h12}:${String(parsed.minutes).padStart(2, "0")} ${suffix}`;
 };
 
+export const splitDurationHoursMinutes = (
+  totalMinutes?: number | null,
+): { hours: number; minutes: number } => {
+  const safe =
+    typeof totalMinutes === "number" && Number.isFinite(totalMinutes) && totalMinutes > 0
+      ? Math.round(totalMinutes)
+      : 0;
+  return {
+    hours: Math.floor(safe / 60),
+    minutes: safe % 60,
+  };
+};
+
+export const formatDurationHoursMinutes = (
+  totalMinutes?: number | null,
+): string => {
+  const { hours, minutes } = splitDurationHoursMinutes(totalMinutes);
+  if (hours === 0 && minutes === 0) return "";
+  if (hours > 0 && minutes > 0) return `${hours}h ${minutes}m`;
+  if (hours > 0) return `${hours}h`;
+  return `${minutes}m`;
+};
+
+export const computeEndTime24FromDuration = (
+  startTimeStr?: string,
+  durationMinutes?: number | null,
+): { endTime24: string; dayOffset: number } | null => {
+  const parsedStart = parseTimeToHoursMinutes(startTimeStr);
+  if (!parsedStart) return null;
+  const safeDuration =
+    typeof durationMinutes === "number" && Number.isFinite(durationMinutes) && durationMinutes > 0
+      ? Math.round(durationMinutes)
+      : 0;
+  if (safeDuration <= 0) return null;
+  const startTotal = parsedStart.hours * 60 + parsedStart.minutes;
+  const rawEndTotal = startTotal + safeDuration;
+  const dayOffset = Math.floor(rawEndTotal / 1440);
+  const wrapped = rawEndTotal % 1440;
+  const endHours = Math.floor(wrapped / 60);
+  const endMins = wrapped % 60;
+  return {
+    endTime24: `${String(endHours).padStart(2, "0")}:${String(endMins).padStart(2, "0")}`,
+    dayOffset,
+  };
+};
+
+export const computeDurationMinutesFromTimes = (
+  startTimeStr?: string,
+  endTimeStr?: string,
+  dayOffset = 0,
+): number | null => {
+  const parsedStart = parseTimeToHoursMinutes(startTimeStr);
+  const parsedEnd = parseTimeToHoursMinutes(endTimeStr);
+  if (!parsedStart || !parsedEnd) return null;
+  const startTotal = parsedStart.hours * 60 + parsedStart.minutes;
+  const endTotal = parsedEnd.hours * 60 + parsedEnd.minutes + Math.max(0, dayOffset) * 1440;
+  const diff = endTotal - startTotal;
+  return diff > 0 ? diff : null;
+};
+
+export const resolveEventDurationMinutes = (
+  event: Partial<AppEvent>,
+): number | null => {
+  if (
+    typeof event.durationMinutes === "number" &&
+    Number.isFinite(event.durationMinutes) &&
+    event.durationMinutes > 0
+  ) {
+    return Math.round(event.durationMinutes);
+  }
+  const startTime = event.startTime || event.time;
+  if (startTime && event.endTime) {
+    const startDay = parseLocalDateYmd(event.date);
+    const endDay = parseLocalDateYmd(event.endDate || event.date);
+    const dayDiff =
+      startDay && endDay
+        ? Math.max(0, Math.round((endDay.getTime() - startDay.getTime()) / (24 * 60 * 60 * 1000)))
+        : 0;
+    const derived = computeDurationMinutesFromTimes(startTime, event.endTime, dayDiff);
+    if (derived && derived > 0) return derived;
+  }
+  return null;
+};
+
+const resolveOccurrenceEndAt = (
+  startAt: Date,
+  endDayObj: Date,
+  event: Partial<AppEvent>,
+  hasStartTime: boolean,
+): { endAt: Date; hasExplicitEnd: boolean } => {
+  const parsedEndTime = parseTimeToHoursMinutes(event.endTime);
+  const durationMins =
+    typeof event.durationMinutes === "number" &&
+    Number.isFinite(event.durationMinutes) &&
+    event.durationMinutes > 0
+      ? Math.round(event.durationMinutes)
+      : null;
+
+  if (parsedEndTime) {
+    const candidate = combineLocalDateAndTime(endDayObj, event.endTime, 23, 59);
+    if (candidate.getTime() > startAt.getTime()) {
+      return { endAt: candidate, hasExplicitEnd: true };
+    }
+    if (durationMins && hasStartTime) {
+      return {
+        endAt: new Date(startAt.getTime() + durationMins * 60_000),
+        hasExplicitEnd: true,
+      };
+    }
+    return {
+      endAt: new Date(candidate.getTime() + 24 * 60 * 60 * 1000),
+      hasExplicitEnd: true,
+    };
+  }
+
+  if (durationMins && hasStartTime) {
+    return {
+      endAt: new Date(startAt.getTime() + durationMins * 60_000),
+      hasExplicitEnd: true,
+    };
+  }
+
+  return { endAt: getEndOfDayLocal(endDayObj), hasExplicitEnd: false };
+};
+
 export interface EventAvailability {
   scheduleType: EventScheduleType;
   status: "active" | "upcoming_locked" | "expired";
@@ -196,6 +321,46 @@ export const evaluateEventAvailability = (
     );
     const todayDay = now.getDay();
 
+    // Check if an overnight weekly occurrence started yesterday and is still within its end time
+    const yesterdayMidnight = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - 1,
+      0,
+      0,
+      0,
+      0,
+    );
+    if (allowedDays.includes(yesterdayMidnight.getDay()) && hasStartTime) {
+      const startYesterday = combineLocalDateAndTime(
+        yesterdayMidnight,
+        effectiveStartTime,
+        0,
+        0,
+      );
+      const { endAt: endYesterday, hasExplicitEnd } = resolveOccurrenceEndAt(
+        startYesterday,
+        yesterdayMidnight,
+        event,
+        hasStartTime,
+      );
+      if (hasExplicitEnd && nowMs >= startYesterday.getTime() && nowMs < endYesterday.getTime()) {
+        return {
+          scheduleType,
+          status: "active",
+          canJoinOrStart: true,
+          isExpired: false,
+          isUpcomingLocked: false,
+          isWithinPreStartWindow: false,
+          startAt: startYesterday,
+          endCutoffAt: endYesterday,
+          unlocksAt: new Date(startYesterday.getTime() - JOIN_WINDOW_BEFORE_START_MS),
+          statusLabel: "Active Now",
+          lockReason: "",
+        };
+      }
+    }
+
     if (allowedDays.includes(todayDay)) {
       const startToday = combineLocalDateAndTime(
         todayMidnight,
@@ -203,12 +368,17 @@ export const evaluateEventAvailability = (
         0,
         0,
       );
-      const endOfToday = getEndOfDayLocal(todayMidnight);
+      const { endAt: endToday } = resolveOccurrenceEndAt(
+        startToday,
+        todayMidnight,
+        event,
+        hasStartTime,
+      );
       const unlocksToday = hasStartTime
         ? new Date(startToday.getTime() - JOIN_WINDOW_BEFORE_START_MS)
         : todayMidnight;
 
-      if (nowMs >= unlocksToday.getTime() && nowMs <= endOfToday.getTime()) {
+      if (nowMs >= unlocksToday.getTime() && nowMs < endToday.getTime()) {
         return {
           scheduleType,
           status: "active",
@@ -218,7 +388,7 @@ export const evaluateEventAvailability = (
           isWithinPreStartWindow:
             hasStartTime && nowMs < startToday.getTime() && nowMs >= unlocksToday.getTime(),
           startAt: startToday,
-          endCutoffAt: endOfToday,
+          endCutoffAt: endToday,
           unlocksAt: unlocksToday,
           statusLabel:
             hasStartTime && nowMs < startToday.getTime()
@@ -237,7 +407,7 @@ export const evaluateEventAvailability = (
           isUpcomingLocked: true,
           isWithinPreStartWindow: false,
           startAt: startToday,
-          endCutoffAt: endOfToday,
+          endCutoffAt: endToday,
           unlocksAt: unlocksToday,
           statusLabel: `Opens at ${unlocksToday.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`,
           lockReason: `Can only be joined or started within 30 minutes of start time (${formatTime12OrFallback(effectiveStartTime)}). Unlocks at ${unlocksToday.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`,
@@ -245,7 +415,7 @@ export const evaluateEventAvailability = (
       }
     }
 
-    // Find next scheduled weekday (1..7 days ahead)
+    // Current occurrence end time exceeded or not scheduled today -> find next scheduled weekday (1..7 days ahead)
     let nextOccurrenceDate: Date | null = null;
     for (let offset = 1; offset <= 7; offset++) {
       const candidate = new Date(
@@ -266,6 +436,10 @@ export const evaluateEventAvailability = (
     const nextStart = nextOccurrenceDate
       ? combineLocalDateAndTime(nextOccurrenceDate, effectiveStartTime, 0, 0)
       : null;
+    const nextEnd =
+      nextOccurrenceDate && nextStart
+        ? resolveOccurrenceEndAt(nextStart, nextOccurrenceDate, event, hasStartTime).endAt
+        : null;
     const nextUnlock = nextStart
       ? hasStartTime
         ? new Date(nextStart.getTime() - JOIN_WINDOW_BEFORE_START_MS)
@@ -287,12 +461,12 @@ export const evaluateEventAvailability = (
       isUpcomingLocked: true,
       isWithinPreStartWindow: false,
       startAt: nextStart,
-      endCutoffAt: nextOccurrenceDate ? getEndOfDayLocal(nextOccurrenceDate) : null,
+      endCutoffAt: nextEnd,
       unlocksAt: nextUnlock,
       statusLabel: nextUnlock
         ? `Next: ${formatDateTimeCompact(nextUnlock)}`
         : `Runs ${daysLabel}`,
-      lockReason: `Scheduled weekly (${daysLabel})${hasStartTime ? ` at ${formatTime12OrFallback(effectiveStartTime)}` : ""}. Joining & starting unlocks 30 minutes before the next session${nextUnlock ? ` (${formatDateTimeCompact(nextUnlock)})` : ""}.`,
+      lockReason: `Scheduled weekly (${daysLabel})${hasStartTime ? ` at ${formatTime12OrFallback(effectiveStartTime)}` : ""}. Access reopens 30 minutes before the next session${nextUnlock ? ` (${formatDateTimeCompact(nextUnlock)})` : ""}.`,
     };
   }
 
@@ -317,12 +491,17 @@ export const evaluateEventAvailability = (
   }
 
   const startAt = combineLocalDateAndTime(startDay, effectiveStartTime, 0, 0);
-  const endCutoffAt = getEndOfDayLocal(endDay);
+  const { endAt: endCutoffAt, hasExplicitEnd } = resolveOccurrenceEndAt(
+    startAt,
+    endDay,
+    event,
+    hasStartTime,
+  );
   const unlocksAt = hasStartTime
     ? new Date(startAt.getTime() - JOIN_WINDOW_BEFORE_START_MS)
     : startDay;
 
-  if (nowMs > endCutoffAt.getTime()) {
+  if (nowMs >= endCutoffAt.getTime()) {
     return {
       scheduleType: "fixed",
       status: "expired",
@@ -334,7 +513,9 @@ export const evaluateEventAvailability = (
       endCutoffAt,
       unlocksAt,
       statusLabel: "Ended",
-      lockReason: `This event passed at the end of ${endDay.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })} and has been disabled.`,
+      lockReason: hasExplicitEnd
+        ? `This event ended on ${formatDateTimeCompact(endCutoffAt)} and live call access has expired.`
+        : `This event passed at the end of ${endDay.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })} and has been disabled.`,
     };
   }
 
@@ -372,8 +553,18 @@ export const evaluateEventAvailability = (
 
 export const formatEventScheduleSummary = (event: Partial<AppEvent>): string => {
   const scheduleType = normaliseScheduleType(event);
+  const durationMins = resolveEventDurationMinutes(event);
+  const durationLabel = formatDurationHoursMinutes(durationMins);
+  const rawStart = event.startTime || event.time;
+  const derivedEnd24 =
+    !event.endTime && rawStart && durationMins
+      ? computeEndTime24FromDuration(rawStart, durationMins)?.endTime24
+      : undefined;
+
   if (scheduleType === "continuous_anytime") {
-    return "Continuous · Any day & time";
+    return durationLabel
+      ? `Continuous · Any day & time (${durationLabel})`
+      : "Continuous · Any day & time";
   }
 
   if (scheduleType === "continuous_weekly") {
@@ -385,14 +576,15 @@ export const formatEventScheduleSummary = (event: Partial<AppEvent>): string => 
           .filter(Boolean)
           .join(", ")
       : "";
-    const startLabel = formatTime12OrFallback(event.startTime || event.time);
-    const endLabel = formatTime12OrFallback(event.endTime);
+    const startLabel = formatTime12OrFallback(rawStart);
+    const endLabel = formatTime12OrFallback(event.endTime || derivedEnd24);
     const timeRange = startLabel
       ? endLabel
         ? `${startLabel} – ${endLabel}`
         : startLabel
       : "All day";
-    return `Every ${days || "Week"} · ${timeRange}`;
+    const suffix = durationLabel ? ` (${durationLabel})` : "";
+    return `Every ${days || "Week"} · ${timeRange}${suffix}`;
   }
 
   const startDay = parseLocalDateYmd(event.date);
@@ -412,27 +604,36 @@ export const formatEventScheduleSummary = (event: Partial<AppEvent>): string => 
           year: "numeric",
         })}`
       : "";
-  const startTimeLabel = formatTime12OrFallback(event.startTime || event.time);
-  const endTimeLabel = formatTime12OrFallback(event.endTime);
+  const startTimeLabel = formatTime12OrFallback(rawStart);
+  const endTimeLabel = formatTime12OrFallback(event.endTime || derivedEnd24);
   const timePart = startTimeLabel
     ? endTimeLabel
       ? `${startTimeLabel} – ${endTimeLabel}`
       : startTimeLabel
     : "";
+  const suffix = durationLabel ? ` (${durationLabel})` : "";
 
-  return timePart ? `${datePart}${endDatePart} · ${timePart}` : `${datePart}${endDatePart}`;
+  return timePart ? `${datePart}${endDatePart} · ${timePart}${suffix}` : `${datePart}${endDatePart}${suffix}`;
 };
 
 export const formatEventTimeRangeLabel = (event: Partial<AppEvent>): string => {
   const scheduleType = normaliseScheduleType(event);
+  const durationMins = resolveEventDurationMinutes(event);
+  const durationLabel = formatDurationHoursMinutes(durationMins);
   if (scheduleType === "continuous_anytime") {
-    return "Any day & time";
+    return durationLabel ? `Any day & time (${durationLabel})` : "Any day & time";
   }
-  const startLabel = formatTime12OrFallback(event.startTime || event.time);
-  const endLabel = formatTime12OrFallback(event.endTime);
-  if (startLabel && endLabel) return `${startLabel} – ${endLabel}`;
-  if (startLabel) return startLabel;
-  if (scheduleType === "continuous_weekly") return "Scheduled weekly days";
+  const rawStart = event.startTime || event.time;
+  const derivedEnd24 =
+    !event.endTime && rawStart && durationMins
+      ? computeEndTime24FromDuration(rawStart, durationMins)?.endTime24
+      : undefined;
+  const startLabel = formatTime12OrFallback(rawStart);
+  const endLabel = formatTime12OrFallback(event.endTime || derivedEnd24);
+  const suffix = durationLabel ? ` (${durationLabel})` : "";
+  if (startLabel && endLabel) return `${startLabel} – ${endLabel}${suffix}`;
+  if (startLabel) return `${startLabel}${suffix}`;
+  if (scheduleType === "continuous_weekly") return `Scheduled weekly days${suffix}`;
   return "Scheduled";
 };
 

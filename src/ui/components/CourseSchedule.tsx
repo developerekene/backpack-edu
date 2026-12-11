@@ -13,8 +13,16 @@ import {
     isEventLiveActive,
     evaluateScheduleSlotWindow,
     parseScheduleSlotStartMs,
+    getScheduleSlotEndMs,
 } from '../../lib/liveClass';
-import { parseLocalDateYmd } from '../../lib/eventSchedule';
+import {
+    parseLocalDateYmd,
+    formatTime12OrFallback,
+    formatDurationHoursMinutes,
+    computeEndTime24FromDuration,
+    computeDurationMinutesFromTimes,
+    splitDurationHoursMinutes,
+} from '../../lib/eventSchedule';
 import { endWebRtcClassroom, markWebRtcRoomActive } from '../../lib/webrtcSignaling';
 
 export const CourseSchedule = ({
@@ -52,9 +60,48 @@ export const CourseSchedule = ({
     const [title, setTitle] = useState("");
     const [date, setDate] = useState("");
     const [time, setTime] = useState("");
-    const [durationMins, setDurationMins] = useState(60);
+    const [endTime, setEndTime] = useState("");
+    const [durationHours, setDurationHours] = useState(1);
+    const [durationMinutes, setDurationMinutes] = useState(0);
     const [type, setType] = useState<'lecture' | 'meeting' | 'exam'>('lecture');
+    const [scheduleFormError, setScheduleFormError] = useState<string | null>(null);
     const [isSubmittingSchedule, setIsSubmittingSchedule] = useState(false);
+
+    const handleStartTimeChange = (nextStart: string) => {
+        setTime(nextStart);
+        setScheduleFormError(null);
+        const totalMins = Math.max(0, Number(durationHours) || 0) * 60 + Math.max(0, Number(durationMinutes) || 0);
+        if (nextStart && totalMins > 0) {
+            const computed = computeEndTime24FromDuration(nextStart, totalMins);
+            if (computed) setEndTime(computed.endTime24);
+        }
+    };
+
+    const handleEndTimeChange = (nextEnd: string) => {
+        setEndTime(nextEnd);
+        setScheduleFormError(null);
+        if (time && nextEnd) {
+            const diff = computeDurationMinutesFromTimes(time, nextEnd);
+            if (diff && diff > 0) {
+                const split = splitDurationHoursMinutes(diff);
+                setDurationHours(split.hours);
+                setDurationMinutes(split.minutes);
+            }
+        }
+    };
+
+    const handleDurationChange = (nextHoursRaw: number, nextMinutesRaw: number) => {
+        const clampedHours = Math.max(0, Math.min(23, Math.floor(Number.isFinite(nextHoursRaw) ? nextHoursRaw : 0)));
+        const clampedMins = Math.max(0, Math.min(59, Math.floor(Number.isFinite(nextMinutesRaw) ? nextMinutesRaw : 0)));
+        setDurationHours(clampedHours);
+        setDurationMinutes(clampedMins);
+        setScheduleFormError(null);
+        const totalMins = clampedHours * 60 + clampedMins;
+        if (time && totalMins > 0) {
+            const computed = computeEndTime24FromDuration(time, totalMins);
+            if (computed) setEndTime(computed.endTime24);
+        }
+    };
 
     // Tick every 20 seconds so timetable start windows open and close accurately in real time
     const [currentTime, setCurrentTime] = useState(() => Date.now());
@@ -72,6 +119,26 @@ export const CourseSchedule = ({
     const handleCreateEvent = async (e: React.FormEvent) => {
         e.preventDefault();
         if (isSubmittingSchedule) return;
+
+        const computedFromDuration = Math.max(0, Number(durationHours) || 0) * 60 + Math.max(0, Number(durationMinutes) || 0);
+        const computedFromTimes = time && endTime ? computeDurationMinutesFromTimes(time, endTime) : null;
+        const resolvedDurationMins = computedFromDuration > 0 ? computedFromDuration : (computedFromTimes || 0);
+
+        if (resolvedDurationMins < 5) {
+            setScheduleFormError("Please set a valid duration of at least 5 minutes (or an end time after the start time).");
+            return;
+        }
+        if (time && endTime && !computedFromTimes) {
+            setScheduleFormError("End time must be after start time.");
+            return;
+        }
+
+        const resolvedEndTime =
+            endTime ||
+            computeEndTime24FromDuration(time, resolvedDurationMins)?.endTime24 ||
+            undefined;
+
+        setScheduleFormError(null);
         setIsSubmittingSchedule(true);
         try {
             const newEventId = `evt_${Math.random().toString(36).substring(2, 11)}_${Date.now().toString(36)}`;
@@ -84,7 +151,8 @@ export const CourseSchedule = ({
                 title: title.trim(),
                 date,
                 time,
-                durationMins: Number(durationMins) || 60,
+                endTime: resolvedEndTime,
+                durationMins: resolvedDurationMins,
                 type,
                 meetingUrl: internalRoomUrl,
                 isActive: false,
@@ -95,7 +163,9 @@ export const CourseSchedule = ({
             setTitle("");
             setDate("");
             setTime("");
-            setDurationMins(60);
+            setEndTime("");
+            setDurationHours(1);
+            setDurationMinutes(0);
         } finally {
             setIsSubmittingSchedule(false);
         }
@@ -123,12 +193,41 @@ export const CourseSchedule = ({
                             <input required type="date" value={date} onChange={e => setDate(e.target.value)} className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 text-slate-900 dark:text-white focus:ring-1 focus:ring-indigo-500 outline-none" />
                         </div>
                         <div>
-                            <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Time</label>
-                            <input required type="time" value={time} onChange={e => setTime(e.target.value)} className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 text-slate-900 dark:text-white focus:ring-1 focus:ring-indigo-500 outline-none" />
+                            <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Start Time</label>
+                            <input required type="time" value={time} onChange={e => handleStartTimeChange(e.target.value)} className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 text-slate-900 dark:text-white focus:ring-1 focus:ring-indigo-500 outline-none" />
                         </div>
                         <div>
-                            <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Duration (mins)</label>
-                            <input required type="number" min={15} value={durationMins} onChange={e => setDurationMins(Number(e.target.value))} className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 text-slate-900 dark:text-white focus:ring-1 focus:ring-indigo-500 outline-none" />
+                            <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">End Time</label>
+                            <input required type="time" value={endTime} onChange={e => handleEndTimeChange(e.target.value)} className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 text-slate-900 dark:text-white focus:ring-1 focus:ring-indigo-500 outline-none" />
+                        </div>
+                        <div>
+                            <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Duration (Hours &amp; Minutes)</label>
+                            <div className="grid grid-cols-2 gap-2">
+                                <div className="relative">
+                                    <input
+                                        type="number"
+                                        min={0}
+                                        max={23}
+                                        value={durationHours}
+                                        onChange={e => handleDurationChange(Number(e.target.value), durationMinutes)}
+                                        aria-label="Duration hours"
+                                        className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 pr-9 text-slate-900 dark:text-white focus:ring-1 focus:ring-indigo-500 outline-none"
+                                    />
+                                    <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-slate-400 pointer-events-none">hr</span>
+                                </div>
+                                <div className="relative">
+                                    <input
+                                        type="number"
+                                        min={0}
+                                        max={59}
+                                        value={durationMinutes}
+                                        onChange={e => handleDurationChange(durationHours, Number(e.target.value))}
+                                        aria-label="Duration minutes"
+                                        className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 pr-10 text-slate-900 dark:text-white focus:ring-1 focus:ring-indigo-500 outline-none"
+                                    />
+                                    <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-slate-400 pointer-events-none">min</span>
+                                </div>
+                            </div>
                         </div>
                         <div>
                             <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Type</label>
@@ -139,6 +238,9 @@ export const CourseSchedule = ({
                             </select>
                         </div>
                     </div>
+                    {scheduleFormError && (
+                        <p className="mb-3 text-xs font-semibold text-red-500">{scheduleFormError}</p>
+                    )}
                     <button
                         type="submit"
                         disabled={isSubmittingSchedule}
@@ -159,12 +261,22 @@ export const CourseSchedule = ({
                         {courseEvents.map(evt => {
                             const slotWindow = evaluateScheduleSlotWindow(evt, currentTime);
                             const isPast = slotWindow.status === "ended";
+                            const slotLiveActive = !isPast && isEventLiveActive(evt);
+                            const derivedEndTime =
+                                evt.endTime ||
+                                computeEndTime24FromDuration(evt.time, evt.durationMins)?.endTime24 ||
+                                "";
+                            const startDisplay = formatTime12OrFallback(evt.time) || evt.time;
+                            const endDisplay = derivedEndTime ? formatTime12OrFallback(derivedEndTime) : "";
+                            const durationDisplay = formatDurationHoursMinutes(evt.durationMins) || `${evt.durationMins || 60}m`;
                             return (
                                 <div key={evt.id} className={`flex flex-col sm:flex-row p-5 rounded-xl border ${isPast ? 'bg-slate-50 dark:bg-slate-900/30 border-slate-200 dark:border-slate-800 opacity-70' : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700'}`}>
-                                    <div className="flex-shrink-0 w-24 mb-3 sm:mb-0 text-center sm:text-left">
+                                    <div className="flex-shrink-0 sm:w-36 mb-3 sm:mb-0 text-center sm:text-left">
                                         <div className="text-sm font-bold text-indigo-400 uppercase tracking-wider">{(parseLocalDateYmd(evt.date) || new Date(evt.date)).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</div>
-                                        <div className="text-slate-900 dark:text-white font-medium">{evt.time}</div>
-                                        <div className="text-xs text-slate-500">{evt.durationMins} mins</div>
+                                        <div className="text-slate-900 dark:text-white font-medium text-xs sm:text-sm">
+                                            {endDisplay ? `${startDisplay} – ${endDisplay}` : startDisplay}
+                                        </div>
+                                        <div className="text-xs text-slate-500">{durationDisplay}</div>
                                     </div>
                                     <div className="flex-grow pl-0 sm:pl-6 sm:border-l border-slate-200 dark:border-slate-700 flex flex-col justify-between">
                                         <div>
@@ -189,13 +301,13 @@ export const CourseSchedule = ({
                                         </div>
                                         <div className="mt-3 flex flex-col gap-3">
                                             <div className="flex flex-wrap items-center gap-2">
-                                                {isEventLiveActive(evt) && (
+                                                {slotLiveActive && (
                                                     <span className="inline-flex items-center px-3.5 py-1.5 bg-emerald-500/10 text-emerald-500 dark:text-emerald-400 border border-emerald-500/20 rounded-lg text-xs font-bold">
                                                         <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse mr-2" /> Live Call Active
                                                     </span>
                                                 )}
 
-                                                {!isEventLiveActive(evt) ? (
+                                                {!slotLiveActive ? (
                                                     !isStudent ? (
                                                         slotWindow.canStart ? (
                                                             <button
@@ -239,7 +351,7 @@ export const CourseSchedule = ({
                                                         )
                                                     ) : (
                                                         <span className="inline-flex items-center px-3 py-1.5 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-lg text-xs font-medium">
-                                                            <Video className="w-3.5 h-3.5 mr-1.5 opacity-60" /> Waiting for instructor to start call
+                                                            <Video className="w-3.5 h-3.5 mr-1.5 opacity-60" /> {isPast ? "Session ended" : "Waiting for instructor to start call"}
                                                         </span>
                                                     )
                                                 ) : (
@@ -305,6 +417,7 @@ export const CourseSchedule = ({
                                                             isHost={!isStudent}
                                                             courseId={courseId}
                                                             courseTitle={currentCourse?.title || evt.title}
+                                                            scheduledEndAtMs={getScheduleSlotEndMs(evt) ?? undefined}
                                                             onLeaveOnly={() => setActiveLiveKitRoom(null)}
                                                             onClose={() => setActiveLiveKitRoom(null)}
                                                         />

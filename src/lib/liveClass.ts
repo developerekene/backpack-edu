@@ -165,16 +165,37 @@ export const parseScheduleSlotStartMs = (dateStr?: string, timeStr?: string): nu
 };
 
 /**
+ * Computes the exact scheduled end timestamp (ms) for a timetable class slot,
+ * honoring explicit `endTime` if set and falling back to `start + durationMins`.
+ */
+export const getScheduleSlotEndMs = (
+  event?: Partial<ScheduleEvent> | null,
+): number | null => {
+  if (!event || !event.date || !event.time) return null;
+  const slotStartMs = parseScheduleSlotStartMs(event.date, event.time);
+  if (!slotStartMs) return null;
+  if (event.endTime) {
+    const parsedEndMs = parseScheduleSlotStartMs(event.date, event.endTime);
+    if (parsedEndMs) {
+      if (parsedEndMs > slotStartMs) return parsedEndMs;
+      return parsedEndMs + 24 * 60 * 60 * 1000;
+    }
+  }
+  const durationMins = Math.max(1, Number(event.durationMins || 60));
+  return slotStartMs + durationMins * 60 * 1000;
+};
+
+/**
  * Validates whether a preset timetable class can be started at `nowMs`.
  * Enforces that only preset timetable entries (never impromptu/ad-hoc calls)
- * can be started within their scheduled window (up to 10 mins early until scheduled end + 15 mins grace).
+ * can be started within their scheduled window (up to 10 mins early until scheduled end time).
  */
 export const evaluateScheduleSlotWindow = (
   event?: Partial<ScheduleEvent> | null,
   nowMs: number = Date.now(),
 ): ScheduleSlotWindowEvaluation => {
   const earlyOpenMins = 10;
-  const graceEndMins = 15;
+  const graceEndMins = 0;
 
   if (!event || !event.id || event.id.startsWith('live_') || !event.date || !event.time) {
     return {
@@ -201,7 +222,8 @@ export const evaluateScheduleSlotWindow = (
   }
 
   const slotStartMs = parseScheduleSlotStartMs(event.date, event.time);
-  if (!slotStartMs) {
+  const slotEndMs = getScheduleSlotEndMs(event);
+  if (!slotStartMs || !slotEndMs) {
     return {
       canStart: false,
       status: 'invalid',
@@ -213,9 +235,23 @@ export const evaluateScheduleSlotWindow = (
     };
   }
 
-  const durationMins = Math.max(5, Number(event.durationMins || 60));
   const windowStartMs = slotStartMs - earlyOpenMins * 60 * 1000;
-  const windowEndMs = slotStartMs + (durationMins + graceEndMins) * 60 * 1000;
+  const windowEndMs = slotEndMs;
+
+  if (nowMs >= windowEndMs) {
+    const endLabel = event.endTime
+      ? `${event.time} – ${event.endTime}`
+      : event.time;
+    return {
+      canStart: false,
+      status: 'ended',
+      windowStartMs,
+      windowEndMs,
+      earlyOpenMins,
+      graceEndMins,
+      message: `Scheduled window for ${event.date} (${endLabel}) has ended. Schedule a new timetable slot to start a class.`,
+    };
+  }
 
   if (isEventLiveActive(event)) {
     return {
@@ -243,18 +279,6 @@ export const evaluateScheduleSlotWindow = (
         minsUntilOpen >= 60
           ? `Scheduled for ${event.date} at ${event.time} (opens ${earlyOpenMins} mins before at ${openTimeStr}).`
           : `Opens in ${minsUntilOpen} min${minsUntilOpen === 1 ? '' : 's'} at ${openTimeStr} for ${event.date} ${event.time}.`,
-    };
-  }
-
-  if (nowMs > windowEndMs) {
-    return {
-      canStart: false,
-      status: 'ended',
-      windowStartMs,
-      windowEndMs,
-      earlyOpenMins,
-      graceEndMins,
-      message: `Scheduled window for ${event.date} at ${event.time} has elapsed. Schedule a new timetable slot to start a class.`,
     };
   }
 

@@ -25,9 +25,21 @@ import {
 import { useAuth, EMAIL_REGEX } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import { useEventContext } from "../../store/EventContext";
-import { normaliseEventType } from "../../lib/eventMeta";
-import { evaluateEventAvailability } from "../../lib/eventSchedule";
-import { getShortLiveCode, normalizeLiveRoomName } from "../../lib/liveClass";
+import {
+  getEventDetailsPath,
+  normaliseEventType,
+} from "../../lib/eventMeta";
+import {
+  evaluateEventAvailability,
+  normaliseScheduleType,
+  resolveEventDurationMinutes,
+} from "../../lib/eventSchedule";
+import {
+  getScheduleSlotEndMs,
+  getShortLiveCode,
+  isEventLiveActive,
+  normalizeLiveRoomName,
+} from "../../lib/liveClass";
 import { isSuperAdminUser } from "../../lib/approval";
 import {
   markWebRtcRoomActive,
@@ -511,6 +523,7 @@ export const LiveRoomPage: React.FC = () => {
 
   const [isBusy, setIsBusy] = useState(false);
   const [latchedInCallKey, setLatchedInCallKey] = useState<string | null>(null);
+  const [hostEndedCallNoticeKey, setHostEndedCallNoticeKey] = useState<string | null>(null);
 
   // Display name for LiveKit call
   const participantName = useMemo(() => {
@@ -1182,6 +1195,14 @@ export const LiveRoomPage: React.FC = () => {
       matchedEvent?.liveSessionActive === false &&
       Boolean(matchedEvent?.liveEndedAt);
 
+    const participantWasInCallAndHostEnded =
+      !isHostUser &&
+      latchedInCallKey === currentSessionLatchKey &&
+      (isEventScheduleBlocked ||
+        isServerEndedWithoutFirestoreRestart ||
+        hostExplicitlyEndedEvent ||
+        (isEventSession && !matchedEvent?.liveSessionActive && serverRoomStatus === "empty"));
+
     if (
       isEventScheduleBlocked ||
       isServerEndedWithoutFirestoreRestart ||
@@ -1190,6 +1211,9 @@ export const LiveRoomPage: React.FC = () => {
       !hasJoinedIdentity
     ) {
       const timer = window.setTimeout(() => {
+        if (participantWasInCallAndHostEnded) {
+          setHostEndedCallNoticeKey(currentSessionLatchKey);
+        }
         setLatchedInCallKey(null);
       }, 0);
       return () => window.clearTimeout(timer);
@@ -1197,6 +1221,7 @@ export const LiveRoomPage: React.FC = () => {
   }, [
     baseInsideCallStage,
     currentSessionLatchKey,
+    latchedInCallKey,
     isEventScheduleBlocked,
     isServerEndedWithoutFirestoreRestart,
     serverRoomStatus,
@@ -1206,8 +1231,78 @@ export const LiveRoomPage: React.FC = () => {
     isHostUser,
   ]);
 
+  const isShowingHostEndedCallNotice = hostEndedCallNoticeKey === currentSessionLatchKey;
+  const resolvedEventDetailsPath = matchedEvent?.id
+    ? getEventDetailsPath(matchedEvent.id)
+    : queryEventId
+    ? getEventDetailsPath(queryEventId)
+    : "/events";
+
+  const anytimeEventDurationMins = useMemo(() => {
+    if (!matchedEvent || normaliseScheduleType(matchedEvent) !== "continuous_anytime") {
+      return null;
+    }
+    const mins = resolveEventDurationMinutes(matchedEvent);
+    return mins && mins > 0 ? mins : null;
+  }, [matchedEvent]);
+
+  const anytimeAnchorKey =
+    matchedEvent && anytimeEventDurationMins
+      ? `${matchedEvent.id}:${matchedEvent.liveSessionId || "open"}:${anytimeEventDurationMins}`
+      : null;
+
+  const [anytimeFallbackEnd, setAnytimeFallbackEnd] = useState<{ key: string; endAtMs: number } | null>(null);
+  useEffect(() => {
+    if (!anytimeAnchorKey || !anytimeEventDurationMins || matchedEvent?.liveStartedAt) return;
+    const timer = window.setTimeout(() => {
+      setAnytimeFallbackEnd((prev) =>
+        prev?.key === anytimeAnchorKey
+          ? prev
+          : { key: anytimeAnchorKey, endAtMs: Date.now() + anytimeEventDurationMins * 60_000 },
+      );
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [anytimeAnchorKey, anytimeEventDurationMins, matchedEvent?.liveStartedAt]);
+
+  const activeScheduledEndAtMs = useMemo(() => {
+    if (matchedEvent) {
+      if (eventAvailability?.endCutoffAt) {
+        return eventAvailability.endCutoffAt.getTime();
+      }
+      if (anytimeEventDurationMins) {
+        const startedAtMs = matchedEvent.liveStartedAt
+          ? new Date(matchedEvent.liveStartedAt).getTime()
+          : NaN;
+        if (!Number.isNaN(startedAtMs) && startedAtMs > 0) {
+          return startedAtMs + anytimeEventDurationMins * 60_000;
+        }
+        if (anytimeFallbackEnd && anytimeFallbackEnd.key === anytimeAnchorKey) {
+          return anytimeFallbackEnd.endAtMs;
+        }
+      }
+      return undefined;
+    }
+    if (matchedCourse) {
+      const activeSlot =
+        scheduleEvents.find(
+          (evt) => evt.courseId === matchedCourse.id && !evt.id.startsWith("live_") && isEventLiveActive(evt),
+        ) || null;
+      return getScheduleSlotEndMs(activeSlot) ?? undefined;
+    }
+    return undefined;
+  }, [
+    matchedEvent,
+    eventAvailability?.endCutoffAt,
+    anytimeEventDurationMins,
+    anytimeFallbackEnd,
+    anytimeAnchorKey,
+    matchedCourse,
+    scheduleEvents,
+  ]);
+
   const isInsideCallStage =
     baseInsideCallStage ||
+    isShowingHostEndedCallNotice ||
     (latchedInCallKey === currentSessionLatchKey &&
       !isEventScheduleBlocked &&
       !isServerEndedWithoutFirestoreRestart &&
@@ -1795,7 +1890,7 @@ export const LiveRoomPage: React.FC = () => {
             </Link>
           </div>
         </div>
-      ) : isEventScheduleBlocked && eventAvailability ? (
+      ) : isEventScheduleBlocked && eventAvailability && !isShowingHostEndedCallNotice ? (
         <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
           <div
             className={`w-14 h-14 rounded-2xl border flex items-center justify-center mx-auto ${
@@ -1823,7 +1918,7 @@ export const LiveRoomPage: React.FC = () => {
             </Link>
           </div>
         </div>
-      ) : !isSessionLive ? (
+      ) : !isSessionLive && !isShowingHostEndedCallNotice ? (
         <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
           <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
             <Hourglass className="w-7 h-7" />
@@ -1847,7 +1942,7 @@ export const LiveRoomPage: React.FC = () => {
             </Link>
           </div>
         </div>
-      ) : matchedEvent && !isInsideCallStage && !isAdmittedGoLive ? (
+      ) : matchedEvent && !isInsideCallStage && !isAdmittedGoLive && !isShowingHostEndedCallNotice ? (
         <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
           {waitingStatus === "rejected" ? (
             <>
@@ -2012,11 +2107,17 @@ export const LiveRoomPage: React.FC = () => {
             onAcceptWaitingUser={handleAcceptWaitingUser}
             onRejectWaitingUser={handleRejectWaitingUser}
             onAcceptAllWaiting={handleAcceptAllWaiting}
+            externalHostEndedCall={isShowingHostEndedCallNotice}
+            scheduledEndAtMs={activeScheduledEndAtMs}
+            onHostEndedCall={() => {
+              setHostEndedCallNoticeKey(currentSessionLatchKey);
+            }}
             onLeaveOnly={() => {
               setLatchedInCallKey(null);
+              setHostEndedCallNoticeKey(null);
               navigate(
-                matchedEvent
-                  ? "/events"
+                isEventSession
+                  ? resolvedEventDetailsPath
                   : matchedCourse
                   ? `/course/${matchedCourse.id}`
                   : "/",
@@ -2024,9 +2125,10 @@ export const LiveRoomPage: React.FC = () => {
             }}
             onClose={() => {
               setLatchedInCallKey(null);
+              setHostEndedCallNoticeKey(null);
               navigate(
-                matchedEvent
-                  ? "/events"
+                isEventSession
+                  ? resolvedEventDetailsPath
                   : matchedCourse
                   ? `/course/${matchedCourse.id}`
                   : "/",

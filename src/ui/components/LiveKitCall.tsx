@@ -118,6 +118,14 @@ import {
   warmUpTranslatedSpeech,
 } from '../../lib/liveTranslation';
 import { centralApiClient } from '../../lib/centralApiClient';
+import {
+  attachSpeakerVoiceProfiler,
+  clearSpeakerVoiceProfilers,
+} from '../../lib/localVoiceClone';
+import {
+  createFileScreenShareController,
+  type FileScreenShareController,
+} from '../../lib/liveScreenPresentation';
 import { isSuperAdminUser } from '../../lib/approval';
 import { useAppContext } from '../../store/AppContext';
 import { useEventContext } from '../../store/EventContext';
@@ -143,6 +151,9 @@ interface LiveKitCallProps {
   onAcceptWaitingUser?: (userId: string) => Promise<void> | void;
   onRejectWaitingUser?: (userId: string) => Promise<void> | void;
   onAcceptAllWaiting?: () => Promise<void> | void;
+  externalHostEndedCall?: boolean;
+  onHostEndedCall?: () => void;
+  scheduledEndAtMs?: number;
 }
 
 const stripParticipantIdentitySuffix = (raw: string): string =>
@@ -2820,6 +2831,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   onAcceptWaitingUser,
   onRejectWaitingUser,
   onAcceptAllWaiting,
+  externalHostEndedCall = false,
+  onHostEndedCall,
+  scheduledEndAtMs,
 }) => {
   const [token, setToken] = useState<string | null>(null);
   const [isConnecting, setIsConnecting] = useState<boolean>(true);
@@ -2827,6 +2841,24 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const [useLiveKitRoom, setUseLiveKitRoom] = useState<boolean>(true);
   const [sessionAccessError, setSessionAccessError] = useState<string | null>(null);
   const [callEndedByHostNotice, setCallEndedByHostNotice] = useState<boolean>(false);
+  const [callEndedReason, setCallEndedReason] = useState<'host' | 'schedule_expired'>('host');
+  const [callEndedRedirectSeconds, setCallEndedRedirectSeconds] = useState<number>(60);
+  const [scheduleWarningSecondsLeft, setScheduleWarningSecondsLeft] = useState<number | null>(null);
+  const hasPlayedScheduleWarningBeepRef = useRef<boolean>(false);
+  const hasTriggeredScheduleEndRef = useRef<boolean>(false);
+  const scheduleEndClassForEveryoneRef = useRef<() => Promise<void>>(async () => {});
+  const onCloseRef = useRef(onClose);
+  const onLeaveOnlyRef = useRef(onLeaveOnly);
+  const onHostEndedCallRef = useRef(onHostEndedCall);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+  useEffect(() => {
+    onLeaveOnlyRef.current = onLeaveOnly;
+  }, [onLeaveOnly]);
+  useEffect(() => {
+    onHostEndedCallRef.current = onHostEndedCall;
+  }, [onHostEndedCall]);
   const [mediaDeviceWarning, setMediaDeviceWarning] = useState<string | null>(null);
   const [selectedMicPreset, setSelectedMicPreset] = useState<MicAudioPreset>('default');
   const [selectedCameraPreset, setSelectedCameraPreset] = useState<CameraPreset>('front');
@@ -3031,7 +3063,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
   // Classroom / Event Captions & Live Transcript (hydrated from localStorage + server store so transcripts survive reloads/rejoins)
   const transcriptStorageKey = `bp_live_transcript_${cleanRoomName}`;
-  const [captionsLanguage, setCaptionsLanguage] = useState<string>('en-US');
+  const [captionsLanguage, setCaptionsLanguage] = useState<string>('auto');
   const [showSubtitles, setShowSubtitles] = useState<boolean>(false);
   const [transcriptEntries, setTranscriptEntries] = useState<TranscriptEntry[]>(() => {
     if (typeof window !== 'undefined') {
@@ -3133,6 +3165,13 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     }
     return false;
   });
+  const mobileScreenFileInputRef = useRef<HTMLInputElement | null>(null);
+  const fileScreenShareControllerRef = useRef<FileScreenShareController | null>(null);
+  const [sharedFilePageState, setSharedFilePageState] = useState<{
+    label: string;
+    currentPage: number;
+    totalPages: number;
+  } | null>(null);
   const [translatedEntriesMap, setTranslatedEntriesMap] = useState<Record<string, string>>({});
   const [translatedBannerState, setTranslatedBannerState] = useState<{
     sourceText: string;
@@ -3191,6 +3230,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   useEffect(() => {
     return () => {
       stopTranslatedSpeech();
+      clearSpeakerVoiceProfilers();
+      fileScreenShareControllerRef.current?.cleanup();
+      fileScreenShareControllerRef.current = null;
     };
   }, []);
 
@@ -5994,12 +6036,26 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     void handleSelectCameraOrientation(next);
   }, [handleSelectCameraOrientation]);
 
-  // Native browser OS screen-capture helper (requests direct display-capture permission inside the user gesture)
-  const acquireDisplayCaptureStream = useCallback(async (): Promise<MediaStream> => {
+  const hasNativeDisplayMedia = useCallback((): boolean => {
+    if (typeof navigator === 'undefined') return false;
+    const mediaDevices = navigator.mediaDevices;
+    const legacyNav = navigator as Navigator & {
+      getDisplayMedia?: (constraints?: DisplayMediaStreamOptions) => Promise<MediaStream>;
+    };
+    const isFirefox = /firefox|fxios/i.test(navigator.userAgent || '');
+    return Boolean(
+      (mediaDevices && typeof mediaDevices.getDisplayMedia === 'function') ||
+        typeof legacyNav.getDisplayMedia === 'function' ||
+        (isFirefox && mediaDevices && typeof mediaDevices.getUserMedia === 'function')
+    );
+  }, []);
+
+  // Native browser OS screen-capture helper (must be invoked synchronously on user gesture for Android/iOS/desktop)
+  const acquireDisplayCaptureStream = useCallback((): Promise<MediaStream> => {
     if (typeof navigator === 'undefined') {
       const err = new Error('DISPLAY_MEDIA_UNAVAILABLE');
       err.name = 'DisplayMediaUnavailableError';
-      throw err;
+      return Promise.reject(err);
     }
 
     const mediaDevices = navigator.mediaDevices;
@@ -6013,7 +6069,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       /android|iphone|ipad|ipod|mobile|tablet/i.test(ua) ||
       (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
 
-    const callDisplayCapture = async (
+    const callDisplayCapture = (
       constraints: DisplayMediaStreamOptions
     ): Promise<MediaStream> => {
       if (mediaDevices && typeof mediaDevices.getDisplayMedia === 'function') {
@@ -6022,7 +6078,6 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       if (typeof legacyNav.getDisplayMedia === 'function') {
         return legacyNav.getDisplayMedia(constraints);
       }
-      // Strictly Firefox-only legacy screen capture fallback (never called on Chrome/Safari so camera is never opened)
       if (isFirefox && mediaDevices && typeof mediaDevices.getUserMedia === 'function') {
         return mediaDevices.getUserMedia({
           video: { mediaSource: 'screen' } as MediaTrackConstraints,
@@ -6030,17 +6085,15 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       }
       const err = new Error('DISPLAY_MEDIA_UNAVAILABLE');
       err.name = 'DisplayMediaUnavailableError';
-      throw err;
+      return Promise.reject(err);
     };
 
-    // Safari, Firefox, and mobile/tablet browsers prompt directly for OS screen capture with { video: true }
+    // Call getDisplayMedia({ video: true }) synchronously inside the tap gesture on mobile/tablet/Safari/Firefox
     if (isFirefox || isSafari || isMobileOrTablet) {
       return callDisplayCapture({ video: true });
     }
 
-    try {
-      return await callDisplayCapture({ video: true, audio: true });
-    } catch (firstErr) {
+    return callDisplayCapture({ video: true, audio: true }).catch((firstErr) => {
       const errName = firstErr instanceof Error ? firstErr.name : '';
       if (
         errName === 'DisplayMediaUnavailableError' ||
@@ -6051,12 +6104,25 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         throw firstErr;
       }
       return callDisplayCapture({ video: true });
+    });
+  }, []);
+
+  const triggerFileScreenShareFallback = useCallback(() => {
+    const input = mobileScreenFileInputRef.current;
+    if (input) {
+      input.value = '';
+      input.click();
     }
   }, []);
 
-  // Native browser screen share control
+  // Native browser screen share control (with seamless multi-format file picker fallback on mobile/Android)
   const toggleScreenShare = async () => {
     const stopSharingCleanup = async () => {
+      if (fileScreenShareControllerRef.current) {
+        fileScreenShareControllerRef.current.cleanup();
+        fileScreenShareControllerRef.current = null;
+      }
+      setSharedFilePageState(null);
       if (screenStreamRef.current) {
         screenStreamRef.current.getTracks().forEach((t) => t.stop());
         screenStreamRef.current = null;
@@ -6094,12 +6160,17 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         setMediaDeviceWarning('Screen sharing is restricted to hosts, guest speakers, and host-authorized participants.');
         return;
       }
+      // If browser does not expose getDisplayMedia (e.g. Android Chrome), open the file picker synchronously inside the user tap gesture
+      if (!hasNativeDisplayMedia()) {
+        triggerFileScreenShareFallback();
+        return;
+      }
       try {
         const screenStream = await acquireDisplayCaptureStream();
         const screenTrack = screenStream.getVideoTracks()[0];
         if (!screenTrack || screenTrack.readyState !== 'live') {
           screenStream.getTracks().forEach((t) => t.stop());
-          setMediaDeviceWarning('No active screen video stream was returned by your browser.');
+          triggerFileScreenShareFallback();
           return;
         }
         try {
@@ -6145,25 +6216,12 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         console.warn('Screen share cancelled or restricted:', err);
         const name = err instanceof Error ? err.name : '';
         const lowerMsg = err instanceof Error ? err.message.toLowerCase() : '';
-        const inIframe = typeof window !== 'undefined' && window.self !== window.top;
-        if (name === 'DisplayMediaUnavailableError') {
-          if (inIframe) {
-            setShowScreenShareNotice(true);
-          } else {
-            setMediaDeviceWarning(
-              'Screen sharing is not exposed by this browser. Please allow screen capture in a supported browser (such as Safari 18+ on iOS/iPadOS, Firefox, or a desktop browser).'
-            );
-          }
-        } else if (name === 'NotAllowedError' || name === 'SecurityError') {
-          if (inIframe) {
-            setShowScreenShareNotice(true);
-          } else if (!lowerMsg.includes('cancel') && !lowerMsg.includes('dismiss')) {
-            setMediaDeviceWarning('Screen sharing permission was blocked by your browser.');
-          }
-        } else if (name === 'NotFoundError') {
-          setMediaDeviceWarning('No shareable screen or window source was found.');
-        } else if (name && name !== 'AbortError') {
-          setMediaDeviceWarning('Unable to start screen sharing right now. Please try again.');
+        const isExplicitCancel =
+          (name === 'NotAllowedError' || name === 'AbortError') &&
+          (lowerMsg.includes('cancel') || lowerMsg.includes('dismiss') || lowerMsg.includes('denied by user'));
+        if (!isExplicitCancel) {
+          // Seamless fallback: open file picker (images, videos, PDFs, slides, docs) and stream directly to screen-share
+          triggerFileScreenShareFallback();
         }
       }
     }
@@ -6468,12 +6526,47 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       return;
     }
 
+    if (scheduledEndAtMs && Date.now() >= scheduledEndAtMs - 5000) {
+      setCallEndedReason('schedule_expired');
+    }
+    setCallEndedRedirectSeconds(60);
+    onHostEndedCallRef.current?.();
     setCallEndedByHostNotice(true);
-  }, [cleanupLocalMediaAndConnections, courseId, eventId, onClose, setScheduleEvents, recordCheckOutOnce]);
+  }, [cleanupLocalMediaAndConnections, courseId, eventId, onClose, setScheduleEvents, recordCheckOutOnce, scheduledEndAtMs]);
 
   useEffect(() => {
     handleRemoteHostEndedCallRef.current = handleRemoteHostEndedCall;
   }, [handleRemoteHostEndedCall]);
+
+  useEffect(() => {
+    if (!externalHostEndedCall || callEndedByHostNotice || typeof window === 'undefined') return;
+    const timer = window.setTimeout(() => {
+      handleRemoteHostEndedCall();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [externalHostEndedCall, callEndedByHostNotice, handleRemoteHostEndedCall]);
+
+  // Auto-redirect event participants back to the event details page after 1 minute on the call ended screen
+  useEffect(() => {
+    if (!callEndedByHostNotice || !isEventCall || typeof window === 'undefined') return;
+    const interval = window.setInterval(() => {
+      setCallEndedRedirectSeconds((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(interval);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    const redirectTimer = window.setTimeout(() => {
+      if (onCloseRef.current) onCloseRef.current();
+      else if (onLeaveOnlyRef.current) onLeaveOnlyRef.current();
+    }, 60_000);
+    return () => {
+      window.clearInterval(interval);
+      window.clearTimeout(redirectTimer);
+    };
+  }, [callEndedByHostNotice, isEventCall]);
 
   // Leave Only (Any participant leaving the call while keeping it open for others unless the room is now empty)
   const handleLeave = async () => {
@@ -6570,6 +6663,105 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       onLeaveOnly();
     }
   };
+
+  useEffect(() => {
+    scheduleEndClassForEveryoneRef.current = handleEndClassForEveryone;
+  });
+
+  // Enforce scheduled live call duration: show a 1-minute earlier warning and terminate once end time is reached
+  useEffect(() => {
+    if (
+      !scheduledEndAtMs ||
+      !Number.isFinite(scheduledEndAtMs) ||
+      callEndedByHostNotice ||
+      sessionAccessError ||
+      typeof window === 'undefined'
+    ) {
+      return;
+    }
+
+    hasTriggeredScheduleEndRef.current = false;
+    hasPlayedScheduleWarningBeepRef.current = false;
+
+    const playSubtleWarningChime = () => {
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+        const playTone = (freq: number, startOffset: number, dur: number) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now + startOffset);
+          gain.gain.setValueAtTime(0.001, now + startOffset);
+          gain.gain.exponentialRampToValueAtTime(0.08, now + startOffset + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + startOffset + dur);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + startOffset);
+          osc.stop(now + startOffset + dur + 0.02);
+        };
+        playTone(660, 0, 0.18);
+        playTone(880, 0.22, 0.22);
+        window.setTimeout(() => {
+          void ctx.close().catch(() => {});
+        }, 700);
+      } catch {
+        /* ignore audio chime errors */
+      }
+    };
+
+    let intervalId: number | null = null;
+    const evaluateRemaining = () => {
+      const remainingMs = scheduledEndAtMs - Date.now();
+      if (remainingMs <= 0) {
+        if (intervalId !== null) {
+          window.clearInterval(intervalId);
+          intervalId = null;
+        }
+        setScheduleWarningSecondsLeft(null);
+        if (hasTriggeredScheduleEndRef.current) return;
+        hasTriggeredScheduleEndRef.current = true;
+        setCallEndedReason('schedule_expired');
+        if (canEndCallForEveryone) {
+          void scheduleEndClassForEveryoneRef.current();
+        } else {
+          handleRemoteHostEndedCallRef.current();
+        }
+        return;
+      }
+
+      if (remainingMs <= 60_000) {
+        setScheduleWarningSecondsLeft(Math.max(1, Math.ceil(remainingMs / 1000)));
+        if (!hasPlayedScheduleWarningBeepRef.current) {
+          hasPlayedScheduleWarningBeepRef.current = true;
+          playSubtleWarningChime();
+        }
+      } else {
+        setScheduleWarningSecondsLeft(null);
+      }
+    };
+
+    const initialTimer = window.setTimeout(evaluateRemaining, 0);
+    intervalId = window.setInterval(evaluateRemaining, 1000);
+    return () => {
+      window.clearTimeout(initialTimer);
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+      }
+    };
+  }, [scheduledEndAtMs, callEndedByHostNotice, sessionAccessError, canEndCallForEveryone]);
+
+  const activeScheduleWarningSeconds =
+    scheduledEndAtMs &&
+    Number.isFinite(scheduledEndAtMs) &&
+    !callEndedByHostNotice &&
+    !sessionAccessError
+      ? scheduleWarningSecondsLeft
+      : null;
 
   const handleProfileReceived = useCallback((identity: string, profile: LiveKitSyncedProfile) => {
     setLiveKitProfiles((prev) => ({
@@ -6909,6 +7101,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         await room.localParticipant.setScreenShareEnabled(false).catch(() => {});
       }
     }
+    if (fileScreenShareControllerRef.current) {
+      fileScreenShareControllerRef.current.cleanup();
+      fileScreenShareControllerRef.current = null;
+    }
+    setSharedFilePageState(null);
     if (activeLiveKitScreenStreamRef.current) {
       activeLiveKitScreenStreamRef.current.getTracks().forEach((t) => {
         try {
@@ -7080,6 +7277,106 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     [cleanupLiveKitScreenShare]
   );
 
+  const handleMobileScreenFileSelected = useCallback(
+    async (event: React.ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0];
+      event.target.value = '';
+      if (!file) return;
+
+      try {
+        if (fileScreenShareControllerRef.current) {
+          fileScreenShareControllerRef.current.cleanup();
+          fileScreenShareControllerRef.current = null;
+        }
+        const controller = await createFileScreenShareController(file);
+        fileScreenShareControllerRef.current = controller;
+        setSharedFilePageState({
+          label: controller.label,
+          currentPage: controller.getCurrentPage(),
+          totalPages: controller.totalPages,
+        });
+
+        if (useLiveKitRoomRef.current) {
+          const room = lkRoomRef.current;
+          if (!room || room.state !== ConnectionState.Connected) {
+            controller.cleanup();
+            fileScreenShareControllerRef.current = null;
+            setSharedFilePageState(null);
+            setMediaDeviceWarning('Connecting to live room — select your file again in a moment.');
+            return;
+          }
+          await publishLiveKitScreenStream(room, controller.stream);
+        } else {
+          const screenTrack = controller.stream.getVideoTracks()[0];
+          if (!screenTrack || screenTrack.readyState !== 'live') {
+            controller.cleanup();
+            fileScreenShareControllerRef.current = null;
+            setSharedFilePageState(null);
+            return;
+          }
+          screenStreamRef.current = controller.stream;
+          if (screenVideoRef.current) {
+            screenVideoRef.current.srcObject = controller.stream;
+            screenVideoRef.current.play().catch(() => {});
+          }
+          wasVideoOffBeforeShareRef.current = isVideoOffRef.current;
+          isScreenSharingRef.current = true;
+          setIsScreenSharing(true);
+          setMediaDeviceWarning(null);
+          updateParticipantMediaState(
+            effectiveRoomName,
+            myUserId,
+            { isVideoOff: false, isScreenSharing: true },
+            { courseId, eventId }
+          );
+          void sendWebRtcSignal(
+            effectiveRoomName,
+            {
+              senderId: myUserId,
+              senderName: displayName,
+              senderRole: roleLabel,
+              targetId: null,
+              type: 'screen-state',
+              data: { isScreenSharing: true },
+            },
+            { courseId, eventId }
+          );
+          screenTrack.onended = () => {
+            controller.cleanup();
+            fileScreenShareControllerRef.current = null;
+            setSharedFilePageState(null);
+          };
+          await pushVideoTrackToAllPeers(screenTrack, controller.stream);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to share the selected file.';
+        setMediaDeviceWarning(msg);
+      }
+    },
+    [
+      publishLiveKitScreenStream,
+      effectiveRoomName,
+      myUserId,
+      courseId,
+      eventId,
+      displayName,
+      roleLabel,
+      pushVideoTrackToAllPeers,
+    ]
+  );
+
+  const handleStepSharedFilePage = useCallback(async (delta: number) => {
+    const controller = fileScreenShareControllerRef.current;
+    if (!controller || controller.totalPages <= 1) return;
+    const nextIdx = Math.max(0, Math.min(controller.totalPages - 1, controller.getCurrentPage() + delta));
+    await controller.goToPage(nextIdx);
+    setSharedFilePageState({
+      label: controller.label,
+      currentPage: controller.getCurrentPage(),
+      totalPages: controller.totalPages,
+    });
+  }, []);
+
   const handleToggleLiveKitScreenShare = useCallback(async () => {
     if (!useLiveKitRoomRef.current) {
       await toggleScreenShareRef.current?.();
@@ -7103,6 +7400,12 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       return;
     }
 
+    // If native OS display capture is unavailable (e.g. Android Chrome), immediately trigger multi-format file picker inside the tap gesture
+    if (!hasNativeDisplayMedia()) {
+      triggerFileScreenShareFallback();
+      return;
+    }
+
     isScreenShareActionRef.current = true;
     screenShareErrorSuppressUntilRef.current = Date.now() + 4000;
     let screenStream: MediaStream | null = null;
@@ -7122,31 +7425,25 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       }
       const name = err instanceof Error ? err.name : '';
       const lowerMsg = err instanceof Error ? err.message.toLowerCase() : '';
-      const inIframe = typeof window !== 'undefined' && window.self !== window.top;
-      if (name === 'DisplayMediaUnavailableError') {
-        if (inIframe) {
-          setShowScreenShareNotice(true);
-        } else {
-          setMediaDeviceWarning(
-            'Screen sharing is not exposed by this browser. Please allow screen capture in a supported browser (such as Safari 18+ on iOS/iPadOS, Firefox, or a desktop browser).'
-          );
-        }
-      } else if (name === 'NotAllowedError' || name === 'SecurityError') {
-        if (inIframe) {
-          setShowScreenShareNotice(true);
-        } else if (!lowerMsg.includes('cancel') && !lowerMsg.includes('dismiss')) {
-          setMediaDeviceWarning('Screen sharing permission was blocked by your browser.');
-        }
-      } else if (name === 'NotFoundError') {
-        setMediaDeviceWarning('No shareable screen or window source was found.');
-      } else if (name !== 'AbortError') {
-        setMediaDeviceWarning('Unable to start screen sharing right now. Please try again.');
+      const isExplicitCancel =
+        (name === 'NotAllowedError' || name === 'AbortError') &&
+        (lowerMsg.includes('cancel') || lowerMsg.includes('dismiss') || lowerMsg.includes('denied by user'));
+      if (!isExplicitCancel) {
+        // Seamlessly fall back to opening file picker (images, videos, PDFs, slides, documents) and streaming directly onto LiveKit ScreenShare
+        triggerFileScreenShareFallback();
       }
     } finally {
       screenShareErrorSuppressUntilRef.current = Date.now() + 2000;
       isScreenShareActionRef.current = false;
     }
-  }, [canShareScreen, cleanupLiveKitScreenShare, acquireDisplayCaptureStream, publishLiveKitScreenStream]);
+  }, [
+    canShareScreen,
+    cleanupLiveKitScreenShare,
+    hasNativeDisplayMedia,
+    triggerFileScreenShareFallback,
+    acquireDisplayCaptureStream,
+    publishLiveKitScreenStream,
+  ]);
 
   const handleDismissMediaWarning = useCallback(() => {
     setMediaDeviceWarning(null);
@@ -7171,6 +7468,50 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       applyRemoteAudioDucking(false);
     }
   }, [audioTranslationEnabled, translateToLang, applyRemoteAudioDucking]);
+
+  // Attach local zero-shot speaker voice profilers to active audio tracks while Live Speech Translator is enabled
+  useEffect(() => {
+    if (callEndedByHostNotice || !audioTranslationEnabled || translateToLang === 'off' || typeof window === 'undefined') {
+      return;
+    }
+
+    const syncVoiceProfilers = () => {
+      if (useLiveKitRoomRef.current) {
+        lkRoomRef.current.remoteParticipants.forEach((p) => {
+          p.audioTrackPublications.forEach((pub) => {
+            const track = pub.track?.mediaStreamTrack;
+            if (pub.isSubscribed && !pub.isMuted && track && track.readyState === 'live') {
+              attachSpeakerVoiceProfiler(p.identity || p.name || 'remote', track);
+            }
+          });
+        });
+        const localMic = lkRoomRef.current.localParticipant.getTrackPublication(Track.Source.Microphone)?.track
+          ?.mediaStreamTrack;
+        if (localMic && localMic.readyState === 'live' && localMic.enabled) {
+          attachSpeakerVoiceProfiler(myUserId, localMic);
+        }
+      } else {
+        remoteStreamsRef.current.forEach((stream, peerId) => {
+          stream.getAudioTracks().forEach((t) => {
+            if (t.readyState === 'live' && t.enabled) {
+              attachSpeakerVoiceProfiler(peerId, t);
+            }
+          });
+        });
+        const localMic = localStreamRef.current?.getAudioTracks().find((t) => t.readyState === 'live' && t.enabled);
+        if (localMic) {
+          attachSpeakerVoiceProfiler(myUserId, localMic);
+        }
+      }
+    };
+
+    syncVoiceProfilers();
+    const syncInterval = window.setInterval(syncVoiceProfilers, 1500);
+
+    return () => {
+      window.clearInterval(syncInterval);
+    };
+  }, [audioTranslationEnabled, translateToLang, callEndedByHostNotice, myUserId]);
 
 
   const appendTranscriptEntry = useCallback(
@@ -7310,7 +7651,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   }, [transcriptEntries]);
 
   const speakRemoteTranslationIfEnabled = useCallback(
-    async (text: string, dedupeKey: string) => {
+    async (text: string, dedupeKey: string, speakerKey?: string) => {
       const target = translateToLangRef.current;
       if (!audioTranslationEnabledRef.current || !target || target === 'off') return;
       const translated =
@@ -7318,6 +7659,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       if (!audioTranslationEnabledRef.current || translateToLangRef.current !== target) return;
       speakTranslatedText(translated, target, {
         key: dedupeKey,
+        speakerKey,
         onSpeakingChange: (speaking) => {
           applyRemoteAudioDucking(speaking);
           suppressLocalSttUntilRef.current = speaking ? Date.now() + 8000 : Date.now() + 700;
@@ -7427,7 +7769,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
           isFinal: true,
         });
-        void speakRemoteTranslationIfEnabled(cleaned, entryId);
+        void speakRemoteTranslationIfEnabled(cleaned, entryId, caption.identity || caption.speaker);
       } else {
         if (pendingRemote) {
           window.clearTimeout(pendingRemote.timer);
@@ -7449,7 +7791,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             timestamp: ts,
             isFinal: true,
           });
-          void speakRemoteTranslationIfEnabled(cleaned, entryId);
+          void speakRemoteTranslationIfEnabled(cleaned, entryId, caption.identity || caption.speaker);
         }, 2800);
         pendingRemoteInterimFlushRef.current.set(pendingKey, {
           timer,
@@ -7508,7 +7850,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         updatedAt: now,
         identity: senderId,
       });
-      void speakRemoteTranslationIfEnabled(cleaned, entry.id);
+      void speakRemoteTranslationIfEnabled(cleaned, entry.id, senderId || entry.speaker);
     },
     [appendTranscriptEntry, myUserId, speakRemoteTranslationIfEnabled]
   );
@@ -7728,14 +8070,14 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         ? lkRoomRef.current.remoteParticipants.size > 0
         : prioritizedRemoteParticipantsRef.current.length > 0;
       if (!hasRemotes && audioTranslationEnabledRef.current && translateToLangRef.current !== 'off') {
-        void speakRemoteTranslationIfEnabled(finalTrimmed, entry.id);
+        void speakRemoteTranslationIfEnabled(finalTrimmed, entry.id, myUserId);
       }
       return entry.id;
     },
     [myUserId, speakRemoteTranslationIfEnabled]
   );
 
-  // 1) Dedicated browser SpeechRecognition for instant low-latency desktop captions (commits strictly finalized phrases so words never retroactively rewrite)
+  // 1) Dedicated browser SpeechRecognition for instant desktop captions
   useEffect(() => {
     if (callEndedByHostNotice || typeof window === 'undefined' || isMuted) {
       return;
@@ -7797,7 +8139,10 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         recognition.continuous = true;
         recognition.interimResults = true;
         recognition.maxAlternatives = 1;
-        recognition.lang = captionsLanguage;
+        recognition.lang =
+          captionsLanguage === 'auto'
+            ? (typeof navigator !== 'undefined' && navigator.language) || 'en-US'
+            : captionsLanguage;
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         recognition.onresult = (event: any) => {
@@ -8070,8 +8415,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           }
           if (disposed) return;
           if (chunks.length === 0 || !speechDetectedInSegment) return;
-          // Skip backend STT if browser SpeechRecognition actively produced captions during this segment
-          if (srWasHealthyDuringSegment || Date.now() - lastSrResultAtRef.current < 2200) {
+          // Skip chunked backend STT if browser SpeechRecognition actively produced captions during this segment
+          if (
+            srWasHealthyDuringSegment ||
+            Date.now() - lastSrResultAtRef.current < 2200
+          ) {
             return;
           }
           const blob = new Blob(chunks, { type: recorder.mimeType || preferredMime || 'audio/webm' });
@@ -8294,14 +8642,16 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             const mediaTrack = pub.track?.mediaStreamTrack;
             if (pub.isSubscribed && !pub.isMuted && mediaTrack && mediaTrack.readyState === 'live') {
               desiredTracks.set(mediaTrack.id, mediaTrack);
+              attachSpeakerVoiceProfiler(p.identity || p.name || 'remote', mediaTrack);
             }
           });
         });
       } else {
-        remoteStreamsRef.current.forEach((stream) => {
+        remoteStreamsRef.current.forEach((stream, peerId) => {
           stream.getAudioTracks().forEach((t) => {
             if (t.readyState === 'live' && t.enabled) {
               desiredTracks.set(t.id, t);
+              attachSpeakerVoiceProfiler(peerId, t);
             }
           });
         });
@@ -8430,7 +8780,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               updatedAt: now,
               identity: chosenMeta.identity,
             });
-            void speakRemoteTranslationIfEnabled(res.text, entryId);
+            void speakRemoteTranslationIfEnabled(
+              res.text,
+              entryId,
+              chosenMeta.identity || chosenMeta.speaker
+            );
           });
         };
 
@@ -8626,10 +8980,26 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           <PhoneOff className="w-7 h-7" />
         </div>
         <div className="space-y-2">
-          <h3 className="text-lg font-bold text-white">Live Call Ended</h3>
+          <h3 className="text-lg font-bold text-white">
+            {callEndedReason === 'schedule_expired'
+              ? isEventCall
+                ? 'Live Event Ended'
+                : 'Live Class Ended'
+              : 'Live Call Ended'}
+          </h3>
           <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-            The host has ended this session for everyone.
+            {callEndedReason === 'schedule_expired'
+              ? isEventCall
+                ? 'This live event has reached its scheduled duration and has automatically ended.'
+                : 'This live class has reached its scheduled duration and has automatically ended.'
+              : 'The host has ended this session for everyone.'}
           </p>
+          {isEventCall && (
+            <p className="text-xs text-slate-400">
+              Returning to the event details page in{' '}
+              <span className="font-semibold text-white">{callEndedRedirectSeconds}s</span>...
+            </p>
+          )}
         </div>
         <div className="flex items-center justify-center gap-3 pt-2">
           <button
@@ -8640,7 +9010,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             }}
             className="px-5 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold rounded-xl transition cursor-pointer"
           >
-            Return
+            {isEventCall ? 'Return to Event Details' : 'Return'}
           </button>
         </div>
       </div>
@@ -8938,6 +9308,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                         onChange={(e) => setCaptionsLanguage(e.target.value)}
                         className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-slate-200 outline-none cursor-pointer"
                       >
+                        <option value="auto">Auto-Detect (All Languages)</option>
                         <option value="en-US">English (US)</option>
                         <option value="en-GB">English (UK)</option>
                         <option value="en-NG">English (NG)</option>
@@ -8992,19 +9363,28 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
                     <button
                       type="button"
-                      disabled={translateToLang === 'off'}
                       onClick={() => {
-                        setAudioTranslationEnabled((prev) => {
-                          const next = !prev;
-                          if (next) warmUpTranslatedSpeech();
-                          return next;
-                        });
+                        const currentlyOn = translateToLang !== 'off' && audioTranslationEnabled;
+                        if (currentlyOn) {
+                          setAudioTranslationEnabled(false);
+                          return;
+                        }
+                        if (translateToLang === 'off') {
+                          const browserLang = (
+                            typeof navigator !== 'undefined' && navigator.language ? navigator.language : ''
+                          ).toLowerCase();
+                          setTranslateToLang(browserLang.startsWith('es') ? 'en' : 'es');
+                        }
+                        setShowSubtitles(true);
+                        setIsTranscriptionEnabled(true);
+                        setAudioTranslationEnabled(true);
+                        warmUpTranslatedSpeech();
                       }}
-                      className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-semibold bg-slate-950/70 hover:bg-slate-800 disabled:opacity-45 text-slate-200 border border-slate-800 flex items-center justify-between cursor-pointer"
+                      className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-semibold bg-slate-950/70 hover:bg-slate-800 text-slate-200 border border-slate-800 flex items-center justify-between cursor-pointer"
                     >
                       <span className="flex items-center space-x-2">
                         <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>Speak Translated Audio</span>
+                        <span>Live Speech Translator</span>
                       </span>
                       <span
                         className={`text-[10px] font-bold ${
@@ -9061,6 +9441,17 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               onMediaWarning={handleLiveKitMediaWarning}
               onLocalMediaStateChange={handleLiveKitLocalMediaStateChange}
             />
+            {activeScheduleWarningSeconds !== null && (
+              <div className="absolute top-3 inset-x-3 z-40 flex justify-center pointer-events-none">
+                <div className="pointer-events-auto max-w-lg bg-amber-500/95 text-slate-950 border border-amber-300 px-4 py-2 rounded-xl text-xs font-bold shadow-2xl flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    1-Minute Warning: This {isEventCall ? 'live event' : 'live class'} will automatically end in{' '}
+                    {activeScheduleWarningSeconds}s.
+                  </span>
+                </div>
+              </div>
+            )}
             <MobileAudioPlaybackGuard
               mediaWarning={mediaDeviceWarning}
               onDismissMediaWarning={handleDismissMediaWarning}
@@ -9264,7 +9655,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                       const target =
                         translateToLangRef.current !== 'off'
                           ? translateToLangRef.current
-                          : captionsLanguage.split('-')[0] || 'en';
+                          : captionsLanguage === 'auto'
+                            ? 'en'
+                            : captionsLanguage.split('-')[0] || 'en';
                       speakTranslatedText(text, target, {
                         key: key || `replay_${Date.now()}`,
                         onSpeakingChange: (speaking) => {
@@ -9348,6 +9741,40 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             isEventCall={isEventCall}
             canInviteSpeakers={canEndCallForEveryone}
           />
+        )}
+
+        {/* Hidden multi-format file picker for mobile/Android screen-share fallback */}
+        <input
+          ref={mobileScreenFileInputRef}
+          type="file"
+          accept="image/*,video/*,application/pdf,.pdf,.ppt,.pptx,.doc,.docx,.txt,.md,.csv"
+          onChange={handleMobileScreenFileSelected}
+          className="hidden"
+        />
+
+        {/* Floating slide/page navigation when presenting a multi-page PDF or slide deck */}
+        {isScreenSharing && sharedFilePageState && sharedFilePageState.totalPages > 1 && (
+          <div className="absolute bottom-16 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 bg-slate-900/95 border border-slate-700 px-3 py-1.5 rounded-xl shadow-xl text-xs text-white">
+            <button
+              type="button"
+              onClick={() => void handleStepSharedFilePage(-1)}
+              disabled={sharedFilePageState.currentPage <= 0}
+              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+            >
+              Prev
+            </button>
+            <span className="font-mono text-[11px] text-slate-300">
+              {sharedFilePageState.currentPage + 1} / {sharedFilePageState.totalPages}
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleStepSharedFilePage(1)}
+              disabled={sharedFilePageState.currentPage >= sharedFilePageState.totalPages - 1}
+              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+            >
+              Next
+            </button>
+          </div>
         )}
       </div>
     );
@@ -9607,6 +10034,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                       onChange={(e) => setCaptionsLanguage(e.target.value)}
                       className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-slate-200 outline-none cursor-pointer"
                     >
+                      <option value="auto">Auto-Detect (All Languages)</option>
                       <option value="en-US">English (US)</option>
                       <option value="en-GB">English (UK)</option>
                       <option value="en-NG">English (NG)</option>
@@ -9661,19 +10089,28 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
                   <button
                     type="button"
-                    disabled={translateToLang === 'off'}
                     onClick={() => {
-                      setAudioTranslationEnabled((prev) => {
-                        const next = !prev;
-                        if (next) warmUpTranslatedSpeech();
-                        return next;
-                      });
+                      const currentlyOn = translateToLang !== 'off' && audioTranslationEnabled;
+                      if (currentlyOn) {
+                        setAudioTranslationEnabled(false);
+                        return;
+                      }
+                      if (translateToLang === 'off') {
+                        const browserLang = (
+                          typeof navigator !== 'undefined' && navigator.language ? navigator.language : ''
+                        ).toLowerCase();
+                        setTranslateToLang(browserLang.startsWith('es') ? 'en' : 'es');
+                      }
+                      setShowSubtitles(true);
+                      setIsTranscriptionEnabled(true);
+                      setAudioTranslationEnabled(true);
+                      warmUpTranslatedSpeech();
                     }}
-                    className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-semibold bg-slate-950/70 hover:bg-slate-800 disabled:opacity-45 text-slate-200 border border-slate-800 flex items-center justify-between cursor-pointer"
+                    className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-semibold bg-slate-950/70 hover:bg-slate-800 text-slate-200 border border-slate-800 flex items-center justify-between cursor-pointer"
                   >
                     <span className="flex items-center space-x-2">
                       <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Speak Translated Audio</span>
+                      <span>Live Speech Translator</span>
                     </span>
                     <span
                       className={`text-[10px] font-bold ${
@@ -9699,9 +10136,18 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         />
         {/* Video Canvas Stage */}
         <div className="flex-1 bg-slate-950 flex flex-col items-center justify-center p-0 relative overflow-hidden">
-          {/* Native Audio Autoplay Unlock & Device Notice Banners */}
-          {(isNativeAudioBlocked || mediaDeviceWarning) && (
+          {/* Native Audio Autoplay Unlock, 1-Minute Duration Warning & Device Notice Banners */}
+          {(isNativeAudioBlocked || mediaDeviceWarning || activeScheduleWarningSeconds !== null) && (
             <div className="absolute top-3 inset-x-3 z-30 flex flex-col items-center gap-2 pointer-events-none">
+              {activeScheduleWarningSeconds !== null && (
+                <div className="pointer-events-auto max-w-lg bg-amber-500/95 text-slate-950 border border-amber-300 px-4 py-2 rounded-xl text-xs font-bold shadow-2xl flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    1-Minute Warning: This {isEventCall ? 'live event' : 'live class'} will automatically end in{' '}
+                    {activeScheduleWarningSeconds}s.
+                  </span>
+                </div>
+              )}
               {isNativeAudioBlocked && (
                 <button
                   type="button"
@@ -10539,7 +10985,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                       const target =
                         translateToLangRef.current !== 'off'
                           ? translateToLangRef.current
-                          : captionsLanguage.split('-')[0] || 'en';
+                          : captionsLanguage === 'auto'
+                            ? 'en'
+                            : captionsLanguage.split('-')[0] || 'en';
                       speakTranslatedText(text, target, {
                         key: key || `replay_${Date.now()}`,
                         onSpeakingChange: (speaking) => {
@@ -10581,6 +11029,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                       onChange={e => setCaptionsLanguage(e.target.value)}
                       className="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-white outline-none focus:border-indigo-500"
                     >
+                      <option value="auto">Auto-Detect (All Languages)</option>
                       <option value="en-US">English (United States)</option>
                       <option value="en-GB">English (United Kingdom)</option>
                       <option value="en-NG">English (Nigeria)</option>
@@ -10781,6 +11230,40 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           isEventCall={isEventCall}
           canInviteSpeakers={canEndCallForEveryone}
         />
+      )}
+
+      {/* Hidden multi-format file picker for mobile/Android screen-share fallback */}
+      <input
+        ref={mobileScreenFileInputRef}
+        type="file"
+        accept="image/*,video/*,application/pdf,.pdf,.ppt,.pptx,.doc,.docx,.txt,.md,.csv"
+        onChange={handleMobileScreenFileSelected}
+        className="hidden"
+      />
+
+      {/* Floating slide/page navigation when presenting a multi-page PDF or slide deck */}
+      {isScreenSharing && sharedFilePageState && sharedFilePageState.totalPages > 1 && (
+        <div className="absolute bottom-16 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 bg-slate-900/95 border border-slate-700 px-3 py-1.5 rounded-xl shadow-xl text-xs text-white">
+          <button
+            type="button"
+            onClick={() => void handleStepSharedFilePage(-1)}
+            disabled={sharedFilePageState.currentPage <= 0}
+            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+          >
+            Prev
+          </button>
+          <span className="font-mono text-[11px] text-slate-300">
+            {sharedFilePageState.currentPage + 1} / {sharedFilePageState.totalPages}
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleStepSharedFilePage(1)}
+            disabled={sharedFilePageState.currentPage >= sharedFilePageState.totalPages - 1}
+            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+          >
+            Next
+          </button>
+        </div>
       )}
     </div>
   );

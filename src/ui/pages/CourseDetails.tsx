@@ -77,6 +77,7 @@ import {
   evaluateScheduleSlotWindow,
   findStartableTimetableSlot,
   getLiveClassRoomName,
+  getScheduleSlotEndMs,
   getShortSpeakerJoinUrl,
   getShortAttendeeJoinUrl,
   endLiveClassSessionApi,
@@ -473,15 +474,26 @@ const CourseDetails = () => {
     );
   }, [scheduleEvents, courseId, targetEventId]);
 
+  const [scheduleNowMs, setScheduleNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setScheduleNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const liveCallActiveEvent = useMemo(() => {
     return (
-      scheduleEvents.find((e) => e.courseId === courseId && isEventLiveActive(e)) || null
+      scheduleEvents.find((e) => {
+        if (e.courseId !== courseId || !isEventLiveActive(e)) return false;
+        const endMs = getScheduleSlotEndMs(e);
+        if (endMs && scheduleNowMs >= endMs) return false;
+        return true;
+      }) || null
     );
-  }, [scheduleEvents, courseId]);
+  }, [scheduleEvents, courseId, scheduleNowMs]);
 
   const startableTimetableSlot = useMemo(
-    () => (courseId ? findStartableTimetableSlot(scheduleEvents, courseId).event : null),
-    [scheduleEvents, courseId],
+    () => (courseId ? findStartableTimetableSlot(scheduleEvents, courseId, scheduleNowMs).event : null),
+    [scheduleEvents, courseId, scheduleNowMs],
   );
 
   const getEffectiveRoomName = (call?: ScheduleEvent | null) => {
@@ -1700,6 +1712,7 @@ const CourseDetails = () => {
             isHost={canStartVideoCall}
             courseId={course.id}
             courseTitle={course.title}
+            scheduledEndAtMs={getScheduleSlotEndMs(liveCallActiveEvent || activeCall) ?? undefined}
             onLeaveOnly={handleLeaveCallOnly}
             onClose={() => {
               handleEndCall().catch(console.error);

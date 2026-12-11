@@ -62,6 +62,8 @@ import {
   formatEventScheduleSummary,
   formatEventTimeRangeLabel,
   isEventDateToday,
+  normaliseScheduleType,
+  resolveEventDurationMinutes,
 } from "../../lib/eventSchedule";
 import {
   isEventOrganizer,
@@ -1761,6 +1763,17 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
             courseId={event.courseId}
             eventId={event.id}
             eventTitle={event.title}
+            scheduledEndAtMs={(() => {
+              if (availability.endCutoffAt) return availability.endCutoffAt.getTime();
+              if (normaliseScheduleType(event) === "continuous_anytime") {
+                const mins = resolveEventDurationMinutes(event);
+                if (mins && mins > 0 && event.liveStartedAt) {
+                  const startMs = new Date(event.liveStartedAt).getTime();
+                  if (!Number.isNaN(startMs)) return startMs + mins * 60_000;
+                }
+              }
+              return undefined;
+            })()}
             waitingParticipants={waitingParticipants}
             onAcceptWaitingUser={async (uid) => {
               setResolvedWaitingIds((prev) => ({
@@ -1801,7 +1814,12 @@ export const EventDetailsModel: React.FC<EventDetailsModelProps> = ({
               await acceptAllWaitingRoom(event.id);
             }}
             onLeaveOnly={() => setIsLiveStageOpen(false)}
-            onClose={() => setIsLiveStageOpen(false)}
+            onClose={() => {
+              setIsLiveStageOpen(false);
+              if (!isHostUser) {
+                navigate(getEventDetailsPath(event.id));
+              }
+            }}
           />
         </div>
       )}

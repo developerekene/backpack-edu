@@ -39,8 +39,13 @@ import {
 } from "../../lib/eventMeta";
 import {
   WEEKDAY_OPTIONS,
+  computeDurationMinutesFromTimes,
+  computeEndTime24FromDuration,
   formatLocalDateYmd,
   normaliseScheduleType,
+  parseLocalDateYmd,
+  resolveEventDurationMinutes,
+  splitDurationHoursMinutes,
 } from "../../lib/eventSchedule";
 import { compressBannerImage } from "../../lib/upload";
 import { matchesOrgIdentifier } from "../../lib/eventEligibility";
@@ -181,6 +186,20 @@ export const EventCreation: React.FC<EventCreationProps> = ({
 
   const initialDraft = !isEditMode ? getEventDraft() : null;
 
+  const initialDurationSplit = (() => {
+    if (existingEvent) {
+      const mins = resolveEventDurationMinutes(existingEvent);
+      return splitDurationHoursMinutes(mins ?? 60);
+    }
+    if (initialDraft && (typeof initialDraft.durationHours === "number" || typeof initialDraft.durationMinutes === "number")) {
+      return {
+        hours: Math.max(0, Math.floor(Number(initialDraft.durationHours) || 0)),
+        minutes: Math.max(0, Math.min(59, Math.floor(Number(initialDraft.durationMinutes) || 0))),
+      };
+    }
+    return { hours: 1, minutes: 0 };
+  })();
+
   const [form, setForm] = useState(() => ({
     title: existingEvent?.title ?? initialDraft?.title ?? "",
     subject: existingEvent?.subject ?? initialDraft?.subject ?? "",
@@ -196,6 +215,8 @@ export const EventCreation: React.FC<EventCreationProps> = ({
     endTime: existingEvent
       ? to24Hour(existingEvent.endTime || "")
       : (initialDraft?.endTime ?? ""),
+    durationHours: initialDurationSplit.hours,
+    durationMinutes: initialDurationSplit.minutes,
     recurringDays: (Array.isArray(existingEvent?.recurringDays)
       ? existingEvent.recurringDays
       : Array.isArray(initialDraft?.recurringDays)
@@ -310,6 +331,8 @@ export const EventCreation: React.FC<EventCreationProps> = ({
       endDate: "",
       time: "",
       endTime: "",
+      durationHours: 1,
+      durationMinutes: 0,
       recurringDays: [],
       bannerUrl: "",
       location: "Backpack Live Room",
@@ -434,6 +457,126 @@ export const EventCreation: React.FC<EventCreationProps> = ({
     });
   };
 
+  const applyDurationToEndTime = (
+    startTime24: string,
+    hours: number,
+    minutes: number,
+    startDateYmd: string,
+    scheduleType: EventScheduleType,
+    currentEndDate: string,
+  ): { endTime: string; endDate?: string } | null => {
+    const totalMins = Math.max(0, hours) * 60 + Math.max(0, minutes);
+    if (!startTime24 || totalMins <= 0) return null;
+    const computed = computeEndTime24FromDuration(startTime24, totalMins);
+    if (!computed) return null;
+    let nextEndDate: string | undefined;
+    if (scheduleType === "fixed" && startDateYmd) {
+      const baseDate = parseLocalDateYmd(startDateYmd);
+      if (baseDate) {
+        if (computed.dayOffset > 0) {
+          const shifted = new Date(
+            baseDate.getFullYear(),
+            baseDate.getMonth(),
+            baseDate.getDate() + computed.dayOffset,
+          );
+          nextEndDate = formatLocalDateYmd(shifted);
+        } else if (currentEndDate && currentEndDate === startDateYmd) {
+          nextEndDate = startDateYmd;
+        }
+      }
+    }
+    return { endTime: computed.endTime24, endDate: nextEndDate };
+  };
+
+  const handleStartTimeChange = (nextStart: string) => {
+    setForm((prev) => {
+      const synced = applyDurationToEndTime(
+        nextStart,
+        prev.durationHours,
+        prev.durationMinutes,
+        prev.date,
+        prev.scheduleType,
+        prev.endDate,
+      );
+      return {
+        ...prev,
+        time: nextStart,
+        ...(synced ? { endTime: synced.endTime } : {}),
+        ...(synced?.endDate ? { endDate: synced.endDate } : {}),
+      };
+    });
+    setErrors((prev) => {
+      if (!prev.time && !prev.endTime) return prev;
+      const next = { ...prev };
+      delete next.time;
+      delete next.endTime;
+      return next;
+    });
+  };
+
+  const handleEndTimeChange = (nextEnd: string) => {
+    setForm((prev) => {
+      let nextHours = prev.durationHours;
+      let nextMinutes = prev.durationMinutes;
+      if (prev.time && nextEnd) {
+        const startDay = prev.scheduleType === "fixed" ? parseLocalDateYmd(prev.date) : null;
+        const endDay = prev.scheduleType === "fixed" ? parseLocalDateYmd(prev.endDate || prev.date) : null;
+        const dayOffset =
+          startDay && endDay
+            ? Math.max(0, Math.round((endDay.getTime() - startDay.getTime()) / (24 * 60 * 60 * 1000)))
+            : 0;
+        const diff = computeDurationMinutesFromTimes(prev.time, nextEnd, dayOffset);
+        if (diff && diff > 0) {
+          const split = splitDurationHoursMinutes(diff);
+          nextHours = split.hours;
+          nextMinutes = split.minutes;
+        }
+      }
+      return {
+        ...prev,
+        endTime: nextEnd,
+        durationHours: nextHours,
+        durationMinutes: nextMinutes,
+      };
+    });
+    setErrors((prev) => {
+      if (!prev.endTime && !prev.duration) return prev;
+      const next = { ...prev };
+      delete next.endTime;
+      delete next.duration;
+      return next;
+    });
+  };
+
+  const handleDurationChange = (nextHoursRaw: number, nextMinutesRaw: number) => {
+    const clampedHours = Math.max(0, Math.min(72, Math.floor(Number.isFinite(nextHoursRaw) ? nextHoursRaw : 0)));
+    const clampedMins = Math.max(0, Math.min(59, Math.floor(Number.isFinite(nextMinutesRaw) ? nextMinutesRaw : 0)));
+    setForm((prev) => {
+      const synced = applyDurationToEndTime(
+        prev.time,
+        clampedHours,
+        clampedMins,
+        prev.date,
+        prev.scheduleType,
+        prev.endDate,
+      );
+      return {
+        ...prev,
+        durationHours: clampedHours,
+        durationMinutes: clampedMins,
+        ...(synced ? { endTime: synced.endTime } : {}),
+        ...(synced?.endDate ? { endDate: synced.endDate } : {}),
+      };
+    });
+    setErrors((prev) => {
+      if (!prev.duration && !prev.endTime) return prev;
+      const next = { ...prev };
+      delete next.duration;
+      delete next.endTime;
+      return next;
+    });
+  };
+
   const toggleRecurringDay = (day: number) => {
     setForm((prev) => {
       const exists = prev.recurringDays.includes(day);
@@ -472,6 +615,9 @@ export const EventCreation: React.FC<EventCreationProps> = ({
 
   const validate = () => {
     const next: Record<string, string> = {};
+    const totalDurationMins =
+      Math.max(0, Number(form.durationHours) || 0) * 60 +
+      Math.max(0, Number(form.durationMinutes) || 0);
     if (!form.title.trim()) next.title = "Event title is required";
     if (!form.subject.trim()) next.subject = "Subject is required";
     if (form.scheduleType === "fixed") {
@@ -484,7 +630,8 @@ export const EventCreation: React.FC<EventCreationProps> = ({
         form.time &&
         form.endTime &&
         (!form.endDate || form.endDate === form.date) &&
-        form.endTime < form.time
+        form.endTime <= form.time &&
+        totalDurationMins === 0
       ) {
         next.endTime = "End time must be after start time";
       }
@@ -492,7 +639,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
       if (!form.recurringDays || form.recurringDays.length === 0) {
         next.recurringDays = "Select at least one day of the week";
       }
-      if (form.time && form.endTime && form.endTime < form.time) {
+      if (form.time && form.endTime && form.endTime <= form.time && totalDurationMins === 0) {
         next.endTime = "End time must be after start time";
       }
     }
@@ -534,8 +681,31 @@ export const EventCreation: React.FC<EventCreationProps> = ({
       form.scheduleType === "fixed"
         ? form.date
         : form.date || formatLocalDateYmd(new Date());
+    const rawDurationMins =
+      Math.max(0, Number(form.durationHours) || 0) * 60 +
+      Math.max(0, Number(form.durationMinutes) || 0);
+    const derivedEndInfo =
+      form.scheduleType !== "continuous_anytime" && form.time && rawDurationMins > 0
+        ? computeEndTime24FromDuration(form.time, rawDurationMins)
+        : null;
+    const effectiveEndTime24 =
+      form.scheduleType === "continuous_anytime"
+        ? ""
+        : form.endTime || derivedEndInfo?.endTime24 || "";
     const resolvedEndDate =
-      form.scheduleType === "fixed" ? form.endDate || form.date : undefined;
+      form.scheduleType === "fixed"
+        ? form.endDate ||
+          (derivedEndInfo && derivedEndInfo.dayOffset > 0 && form.date
+            ? (() => {
+                const base = parseLocalDateYmd(form.date);
+                return base
+                  ? formatLocalDateYmd(
+                      new Date(base.getFullYear(), base.getMonth(), base.getDate() + derivedEndInfo.dayOffset),
+                    )
+                  : form.date;
+              })()
+            : form.date)
+        : undefined;
     const resolvedStartTime =
       form.scheduleType === "continuous_anytime"
         ? undefined
@@ -545,8 +715,26 @@ export const EventCreation: React.FC<EventCreationProps> = ({
     const resolvedEndTime =
       form.scheduleType === "continuous_anytime"
         ? undefined
-        : form.endTime
-          ? to12Hour(form.endTime)
+        : effectiveEndTime24
+          ? to12Hour(effectiveEndTime24)
+          : undefined;
+    const computedDurationFromTimes =
+      form.scheduleType !== "continuous_anytime" && form.time && effectiveEndTime24
+        ? (() => {
+            const sDay = form.scheduleType === "fixed" ? parseLocalDateYmd(resolvedDate) : null;
+            const eDay = form.scheduleType === "fixed" ? parseLocalDateYmd(resolvedEndDate || resolvedDate) : null;
+            const dOff =
+              sDay && eDay
+                ? Math.max(0, Math.round((eDay.getTime() - sDay.getTime()) / (24 * 60 * 60 * 1000)))
+                : 0;
+            return computeDurationMinutesFromTimes(form.time, effectiveEndTime24, dOff);
+          })()
+        : null;
+    const resolvedDurationMinutes =
+      rawDurationMins > 0
+        ? rawDurationMins
+        : computedDurationFromTimes && computedDurationFromTimes > 0
+          ? computedDurationFromTimes
           : undefined;
     const resolvedTime =
       form.scheduleType === "continuous_anytime"
@@ -564,6 +752,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
       time: resolvedTime,
       startTime: resolvedStartTime,
       endTime: resolvedEndTime,
+      durationMinutes: resolvedDurationMinutes,
       scheduleType: form.scheduleType,
       recurringDays:
         form.scheduleType === "continuous_weekly"
@@ -882,76 +1071,161 @@ export const EventCreation: React.FC<EventCreationProps> = ({
             </div>
 
             {form.scheduleType === "fixed" && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-                <Field
-                  label="Start Date"
-                  htmlFor="event-date"
-                  icon={CalendarDays}
-                  required
-                  error={errors.date}
-                >
-                  <input
-                    id="event-date"
-                    type="date"
-                    value={form.date}
-                    onChange={(e) => setField("date", e.target.value)}
-                    className={`${inputBase} ${borderFor(errors.date)}`}
-                  />
-                </Field>
+              <div className="space-y-4 pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Field
+                    label="Start Date"
+                    htmlFor="event-date"
+                    icon={CalendarDays}
+                    required
+                    error={errors.date}
+                  >
+                    <input
+                      id="event-date"
+                      type="date"
+                      value={form.date}
+                      onChange={(e) => setField("date", e.target.value)}
+                      className={`${inputBase} ${borderFor(errors.date)}`}
+                    />
+                  </Field>
 
-                <Field
-                  label="End Date (Optional)"
-                  htmlFor="event-end-date"
-                  icon={CalendarDays}
-                  error={errors.endDate}
-                  hint="Defaults to start date; disabled after end of day."
-                >
-                  <input
-                    id="event-end-date"
-                    type="date"
-                    min={form.date || undefined}
-                    value={form.endDate}
-                    onChange={(e) => setField("endDate", e.target.value)}
-                    className={`${inputBase} ${borderFor(errors.endDate)}`}
-                  />
-                </Field>
+                  <Field
+                    label="End Date (Optional)"
+                    htmlFor="event-end-date"
+                    icon={CalendarDays}
+                    error={errors.endDate}
+                    hint="Defaults to start date; live access expires once end time is reached."
+                  >
+                    <input
+                      id="event-end-date"
+                      type="date"
+                      min={form.date || undefined}
+                      value={form.endDate}
+                      onChange={(e) => setField("endDate", e.target.value)}
+                      className={`${inputBase} ${borderFor(errors.endDate)}`}
+                    />
+                  </Field>
 
-                <Field
-                  label="Start Time"
-                  htmlFor="event-time"
-                  icon={Clock}
-                  required
-                  error={errors.time}
-                >
-                  <input
-                    id="event-time"
-                    type="time"
-                    value={form.time}
-                    onChange={(e) => setField("time", e.target.value)}
-                    className={`${inputBase} ${borderFor(errors.time)}`}
-                  />
-                </Field>
+                  <Field
+                    label="Start Time"
+                    htmlFor="event-time"
+                    icon={Clock}
+                    required
+                    error={errors.time}
+                  >
+                    <input
+                      id="event-time"
+                      type="time"
+                      value={form.time}
+                      onChange={(e) => handleStartTimeChange(e.target.value)}
+                      className={`${inputBase} ${borderFor(errors.time)}`}
+                    />
+                  </Field>
 
-                <Field
-                  label="End Time (Optional)"
-                  htmlFor="event-end-time"
-                  icon={Clock}
-                  error={errors.endTime}
-                >
-                  <input
-                    id="event-end-time"
-                    type="time"
-                    value={form.endTime}
-                    onChange={(e) => setField("endTime", e.target.value)}
-                    className={`${inputBase} ${borderFor(errors.endTime)}`}
-                  />
-                </Field>
+                  <Field
+                    label="End Time"
+                    htmlFor="event-end-time"
+                    icon={Clock}
+                    error={errors.endTime}
+                  >
+                    <input
+                      id="event-end-time"
+                      type="time"
+                      value={form.endTime}
+                      onChange={(e) => handleEndTimeChange(e.target.value)}
+                      className={`${inputBase} ${borderFor(errors.endTime)}`}
+                    />
+                  </Field>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                    Event Duration (Hours &amp; Minutes)
+                  </label>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="relative">
+                      <Clock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+                      <input
+                        id="event-duration-hours"
+                        type="number"
+                        min={0}
+                        max={72}
+                        value={form.durationHours}
+                        onChange={(e) => handleDurationChange(Number(e.target.value), form.durationMinutes)}
+                        className={`${inputBase} pr-12 ${borderFor(errors.duration)}`}
+                      />
+                      <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400 pointer-events-none">
+                        hrs
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <Clock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+                      <input
+                        id="event-duration-minutes"
+                        type="number"
+                        min={0}
+                        max={59}
+                        value={form.durationMinutes}
+                        onChange={(e) => handleDurationChange(form.durationHours, Number(e.target.value))}
+                        className={`${inputBase} pr-12 ${borderFor(errors.duration)}`}
+                      />
+                      <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400 pointer-events-none">
+                        mins
+                      </span>
+                    </div>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    Synced with start &amp; end time. Live calls automatically end when duration is reached (with a 1-minute warning).
+                  </p>
+                </div>
               </div>
             )}
 
             {form.scheduleType === "continuous_anytime" && (
-              <div className="rounded-xl border border-sky-200 dark:border-sky-500/20 bg-sky-50/70 dark:bg-sky-500/10 p-3 text-xs text-sky-800 dark:text-sky-200">
-                This continuous event stays available on any day and time — hosts can start sessions whenever needed without date expiration.
+              <div className="space-y-3">
+                <div className="rounded-xl border border-sky-200 dark:border-sky-500/20 bg-sky-50/70 dark:bg-sky-500/10 p-3 text-xs text-sky-800 dark:text-sky-200">
+                  This continuous event stays available on any day and time — hosts can start sessions whenever needed without date expiration.
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                    Session Duration (Optional · Hours &amp; Minutes)
+                  </label>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="relative">
+                      <Clock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+                      <input
+                        id="event-anytime-duration-hours"
+                        type="number"
+                        min={0}
+                        max={72}
+                        value={form.durationHours}
+                        onChange={(e) => handleDurationChange(Number(e.target.value), form.durationMinutes)}
+                        className={`${inputBase} pr-12 border-slate-200 dark:border-slate-700`}
+                      />
+                      <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400 pointer-events-none">
+                        hrs
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <Clock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+                      <input
+                        id="event-anytime-duration-minutes"
+                        type="number"
+                        min={0}
+                        max={59}
+                        value={form.durationMinutes}
+                        onChange={(e) => handleDurationChange(form.durationHours, Number(e.target.value))}
+                        className={`${inputBase} pr-12 border-slate-200 dark:border-slate-700`}
+                      />
+                      <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400 pointer-events-none">
+                        mins
+                      </span>
+                    </div>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    Set 0 hrs 0 mins for unlimited session length, or specify a per-session duration.
+                  </p>
+                </div>
               </div>
             )}
 
@@ -999,7 +1273,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                       id="event-weekly-time"
                       type="time"
                       value={form.time}
-                      onChange={(e) => setField("time", e.target.value)}
+                      onChange={(e) => handleStartTimeChange(e.target.value)}
                       className={`${inputBase} ${borderFor(errors.time)}`}
                     />
                   </Field>
@@ -1009,15 +1283,54 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                     htmlFor="event-weekly-end-time"
                     icon={Clock}
                     error={errors.endTime}
+                    hint="Access expires after end time and reopens next week."
                   >
                     <input
                       id="event-weekly-end-time"
                       type="time"
                       value={form.endTime}
-                      onChange={(e) => setField("endTime", e.target.value)}
+                      onChange={(e) => handleEndTimeChange(e.target.value)}
                       className={`${inputBase} ${borderFor(errors.endTime)}`}
                     />
                   </Field>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                    Event Duration (Hours &amp; Minutes)
+                  </label>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="relative">
+                      <Clock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+                      <input
+                        id="event-weekly-duration-hours"
+                        type="number"
+                        min={0}
+                        max={23}
+                        value={form.durationHours}
+                        onChange={(e) => handleDurationChange(Number(e.target.value), form.durationMinutes)}
+                        className={`${inputBase} pr-12 ${borderFor(errors.duration)}`}
+                      />
+                      <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400 pointer-events-none">
+                        hrs
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <Clock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+                      <input
+                        id="event-weekly-duration-minutes"
+                        type="number"
+                        min={0}
+                        max={59}
+                        value={form.durationMinutes}
+                        onChange={(e) => handleDurationChange(form.durationHours, Number(e.target.value))}
+                        className={`${inputBase} pr-12 ${borderFor(errors.duration)}`}
+                      />
+                      <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400 pointer-events-none">
+                        mins
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}

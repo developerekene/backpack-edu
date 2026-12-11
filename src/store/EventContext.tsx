@@ -409,6 +409,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         time: input.time,
         startTime: input.startTime,
         endTime: input.endTime,
+        durationMinutes: input.durationMinutes,
         scheduleType: input.scheduleType || "fixed",
         recurringDays: input.recurringDays,
         bannerUrl: input.bannerUrl,
