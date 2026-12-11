@@ -10,6 +10,34 @@ import { createServer as createViteServer } from "vite";
 
 const execFileAsync = promisify(execFile);
 
+const loadLocalEnvFile = (): void => {
+  try {
+    const envPath = path.join(process.cwd(), ".env");
+    if (!fs.existsSync(envPath)) return;
+    const raw = fs.readFileSync(envPath, "utf8");
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eqIdx = trimmed.indexOf("=");
+      if (eqIdx <= 0) continue;
+      const key = trimmed.slice(0, eqIdx).trim();
+      let val = trimmed.slice(eqIdx + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      if (!process.env[key]) {
+        process.env[key] = val;
+      }
+    }
+  } catch {
+    /* ignore .env read errors */
+  }
+};
+loadLocalEnvFile();
+
 const decodeBasicHtmlEntities = (input: string): string =>
   input
     .replace(/&amp;/g, "&")
@@ -4882,8 +4910,95 @@ app.post("/api/blog/posts/:id/reject", (req, res) => {
   return res.json({ success: true, post: updated });
 });
 
+const parseCloudinaryAssetFromUrl = (
+  rawUrl: string,
+): { publicId: string; resourceType: "image" | "video" | "raw" } | null => {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (!/res\.cloudinary\.com$/i.test(parsed.hostname)) return null;
+    const match = parsed.pathname.match(
+      /^\/[^/]+\/(image|video|raw)\/upload\/(?:v\d+\/)?(.+)$/i,
+    );
+    if (!match) return null;
+    const resourceType = match[1].toLowerCase() as "image" | "video" | "raw";
+    let publicPath = decodeURIComponent(match[2]);
+    if (resourceType !== "raw") {
+      publicPath = publicPath.replace(/\.[^/.]+$/, "");
+    }
+    return publicPath ? { publicId: publicPath, resourceType } : null;
+  } catch {
+    return null;
+  }
+};
+
+const deleteCloudinaryAssetsOnServer = async (urls: string[]): Promise<void> => {
+  const cloudName = String(
+    process.env.CLOUDINARY_CLOUD_NAME || process.env.VITE_CLOUDINARY_CLOUD_NAME || "",
+  ).trim();
+  const apiKey = String(process.env.CLOUDINARY_API_KEY || "").trim();
+  const apiSecret = String(process.env.CLOUDINARY_API_SECRET || "").trim();
+  if (!cloudName || !apiKey || !apiSecret) return;
+
+  const uniqueUrls = Array.from(
+    new Set(urls.map((u) => String(u || "").trim()).filter(Boolean)),
+  );
+
+  for (const url of uniqueUrls) {
+    const asset = parseCloudinaryAssetFromUrl(url);
+    if (!asset) continue;
+    try {
+      const timestamp = Math.floor(Date.now() / 1000);
+      const signatureBase = `public_id=${asset.publicId}&timestamp=${timestamp}${apiSecret}`;
+      const signature = crypto
+        .createHash("sha1")
+        .update(signatureBase)
+        .digest("hex");
+      const params = new URLSearchParams({
+        public_id: asset.publicId,
+        timestamp: String(timestamp),
+        api_key: apiKey,
+        signature,
+      });
+      await fetch(
+        `https://api.cloudinary.com/v1_1/${cloudName}/${asset.resourceType}/destroy`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: params.toString(),
+        },
+      );
+    } catch (err) {
+      console.warn("[Cloudinary] Failed to delete asset:", asset.publicId, err);
+    }
+  }
+};
+
+app.post("/api/cloudinary/delete", async (req, res) => {
+  const urls = Array.isArray(req.body?.urls)
+    ? req.body.urls.map((u: unknown) => String(u || ""))
+    : [];
+  await deleteCloudinaryAssetsOnServer(urls);
+  return res.json({ success: true });
+});
+
 app.delete("/api/blog/posts/:id", (req, res) => {
   const postId = String(req.params.id || "");
+  const existing = serverBlogPosts.find((p) => p.id === postId);
+  if (existing) {
+    const urls: string[] = [];
+    if (existing.coverImage) urls.push(existing.coverImage);
+    for (const item of existing.media || []) {
+      if (item && typeof item === "object" && "url" in item) {
+        urls.push(String((item as { url?: unknown }).url || ""));
+      }
+    }
+    for (const att of existing.attachments || []) {
+      if (att && typeof att === "object" && "url" in att) {
+        urls.push(String((att as { url?: unknown }).url || ""));
+      }
+    }
+    void deleteCloudinaryAssetsOnServer(urls);
+  }
   serverBlogPosts = serverBlogPosts.filter((p) => p.id !== postId);
   flushServerBlogPosts();
   return res.json({ success: true });

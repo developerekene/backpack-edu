@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import { useNavigate, Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../store/AuthContext";
 import { BlueBackpack3DIcon } from "../components/BlueBackpack3DIcon";
 import authBanner from "../../assets/images/auth_banner.jpg";
@@ -38,13 +38,19 @@ const Login = () => {
 
   const { login, resetPassword, currentUser } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const rawRedirect = searchParams.get("redirect");
+  const redirectTarget =
+    rawRedirect && rawRedirect.startsWith("/") && !rawRedirect.startsWith("//")
+      ? rawRedirect
+      : "/dashboard";
 
-  // If already authenticated, redirect to dashboard
+  // If already authenticated, redirect to target page
   useEffect(() => {
     if (currentUser) {
-      navigate("/dashboard", { replace: true });
+      navigate(redirectTarget, { replace: true });
     }
-  }, [currentUser, navigate]);
+  }, [currentUser, navigate, redirectTarget]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,7 +65,7 @@ const Login = () => {
     setLoading(true);
     try {
       await login(cleanEmail, password);
-      navigate("/dashboard", { replace: true });
+      navigate(redirectTarget, { replace: true });
     } catch (err: unknown) {
       const errorMessage = (err as Error)?.message || "Failed to login";
       if (
@@ -304,7 +310,11 @@ const Login = () => {
           <div className="pt-2 text-center text-xs sm:text-sm text-slate-600 dark:text-slate-400 font-body">
             <span>Don't have an account yet? </span>
             <Link
-              to="/signup"
+              to={
+                rawRedirect
+                  ? `/signup?redirect=${encodeURIComponent(rawRedirect)}`
+                  : "/signup"
+              }
               className="text-[#0078d4] dark:text-[#04a4ec] hover:underline font-bold font-heading ml-1"
             >
               Create Account

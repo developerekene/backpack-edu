@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import { useNavigate, Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../store/AuthContext";
 import { Role } from "../../types";
 import { BlueBackpack3DIcon } from "../components/BlueBackpack3DIcon";
@@ -152,16 +152,25 @@ const Signup = () => {
 
   const strength = getPasswordStrength(password);
 
+  const [searchParams] = useSearchParams();
+  const rawRedirect = searchParams.get("redirect");
+  const safeRedirect =
+    rawRedirect && rawRedirect.startsWith("/") && !rawRedirect.startsWith("//")
+      ? rawRedirect
+      : null;
+
   // If already authenticated, redirect to appropriate page
   useEffect(() => {
     if (currentUser) {
-      if (currentUser.role === "organization") {
+      if (safeRedirect) {
+        navigate(safeRedirect, { replace: true });
+      } else if (currentUser.role === "organization") {
         navigate("/onboard", { replace: true });
       } else {
         navigate("/dashboard", { replace: true });
       }
     }
-  }, [currentUser, navigate]);
+  }, [currentUser, navigate, safeRedirect]);
 
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -188,7 +197,9 @@ const Signup = () => {
     setLoading(true);
     try {
       const res = await signup(name.trim(), cleanEmail, password, role);
-      if (res.role === "organization") {
+      if (safeRedirect) {
+        navigate(safeRedirect, { replace: true });
+      } else if (res.role === "organization") {
         navigate("/onboard", { replace: true });
       } else {
         navigate("/dashboard", { replace: true });
@@ -603,7 +614,11 @@ const Signup = () => {
           <div className="pt-2 text-center text-xs sm:text-sm text-slate-600 dark:text-slate-400 font-body">
             <span>Already have an account? </span>
             <Link
-              to="/login"
+              to={
+                rawRedirect
+                  ? `/login?redirect=${encodeURIComponent(rawRedirect)}`
+                  : "/login"
+              }
               className="text-[#0078d4] dark:text-[#04a4ec] hover:underline font-bold font-heading ml-1"
             >
               Sign In
