@@ -25,6 +25,7 @@ import { BlogPost, User } from "../../../types";
 import {
   estimateReadingTime,
   formatRelativeTime,
+  getBlogVisitorId,
   sanitizeBlogHtml,
 } from "../../../lib/blogStore";
 import { getBlogApprovalStatus, isBlogApproved } from "../../../lib/approval";
@@ -75,7 +76,8 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
   const [submittingComment, setSubmittingComment] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
-  const isLiked = Boolean(currentUser?.id && post.likes.includes(currentUser.id));
+  const activeVisitorId = currentUser?.id || getBlogVisitorId();
+  const isLiked = Boolean(activeVisitorId && post.likes.includes(activeVisitorId));
   const visMeta = VISIBILITY_META[post.visibility] || VISIBILITY_META.public;
   const readingTime = estimateReadingTime(post.content);
   const safeHtml = sanitizeBlogHtml(post.content);
@@ -114,9 +116,7 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2400);
     }
-    if (currentUser) {
-      onShare?.(post.id);
-    }
+    onShare?.(post.id);
   };
 
   const handleCommentSubmit = async (e: React.FormEvent) => {
@@ -432,161 +432,227 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
         </div>
       )}
 
-      {/* Action Bar */}
-      {currentUser ? (
-        <div className="px-3 py-1.5 border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-1">
-          <button
-            type="button"
-            onClick={() => !isPreview && onToggleLike?.(post.id)}
-            disabled={isPreview}
-            title="Like post"
-            className={`py-2 rounded-xl text-xs font-semibold flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60 ${
-              isLiked
-                ? "text-rose-600 dark:text-rose-400 bg-rose-50/70 dark:bg-rose-950/20"
-                : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70"
-            }`}
-          >
-            <Heart className={`w-4 h-4 ${isLiked ? "fill-current" : ""}`} />
-            <span>{isLiked ? "Liked" : "Like"}</span>
-          </button>
+      {/* Action Bar — Like, Comment, Share available to everyone; commenting prompts login for guests */}
+      <div className="px-3 py-1.5 border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-1">
+        <button
+          type="button"
+          onClick={() => !isPreview && onToggleLike?.(post.id)}
+          disabled={isPreview}
+          title="Like post"
+          className={`py-2 rounded-xl text-xs font-semibold flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60 ${
+            isLiked
+              ? "text-rose-600 dark:text-rose-400 bg-rose-50/70 dark:bg-rose-950/20"
+              : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70"
+          }`}
+        >
+          <Heart className={`w-4 h-4 ${isLiked ? "fill-current" : ""}`} />
+          <span>{isLiked ? "Liked" : "Like"}</span>
+        </button>
 
-          <button
-            type="button"
-            onClick={() => !isPreview && setCommentsOpen((prev) => !prev)}
-            disabled={isPreview}
-            className="py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60"
-          >
-            <MessageSquare className="w-4 h-4" />
-            <span>Comment</span>
-          </button>
+        <button
+          type="button"
+          onClick={() => !isPreview && setCommentsOpen((prev) => !prev)}
+          disabled={isPreview}
+          className="py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60"
+        >
+          <MessageSquare className="w-4 h-4" />
+          <span>Comment</span>
+        </button>
 
-          <button
-            type="button"
-            onClick={handleCopyShareLink}
-            disabled={isPreview}
-            className="py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60"
-          >
-            {copiedLink ? (
-              <>
-                <Check className="w-4 h-4 text-emerald-500" />
-                <span className="text-emerald-600 dark:text-emerald-400">
-                  Link Copied
-                </span>
-              </>
-            ) : (
-              <>
-                <Share2 className="w-4 h-4" />
-                <span>Share</span>
-              </>
-            )}
-          </button>
-        </div>
-      ) : (
-        <div className="px-3 py-1.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-          {post.comments.length > 0 && (
-            <button
-              type="button"
-              onClick={() => !isPreview && setCommentsOpen((prev) => !prev)}
-              disabled={isPreview}
-              className="px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 flex items-center space-x-1.5 transition cursor-pointer"
-            >
-              <MessageSquare className="w-4 h-4" />
-              <span>
-                {commentsOpen ? "Hide Comments" : `View Comments (${post.comments.length})`}
+        <button
+          type="button"
+          onClick={handleCopyShareLink}
+          disabled={isPreview}
+          className="py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60"
+        >
+          {copiedLink ? (
+            <>
+              <Check className="w-4 h-4 text-emerald-500" />
+              <span className="text-emerald-600 dark:text-emerald-400">
+                Link Copied
               </span>
-            </button>
+            </>
+          ) : (
+            <>
+              <Share2 className="w-4 h-4" />
+              <span>Share</span>
+            </>
           )}
-          <button
-            type="button"
-            onClick={handleCopyShareLink}
-            disabled={isPreview}
-            className="ml-auto px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 flex items-center space-x-1.5 transition cursor-pointer"
-          >
-            {copiedLink ? (
-              <>
-                <Check className="w-4 h-4 text-emerald-500" />
-                <span className="text-emerald-600 dark:text-emerald-400">Link Copied</span>
-              </>
-            ) : (
-              <>
-                <Share2 className="w-4 h-4" />
-                <span>Share</span>
-              </>
-            )}
-          </button>
-        </div>
-      )}
+        </button>
+      </div>
 
       {/* Comments Section */}
-      {!isPreview && commentsOpen && (currentUser || post.comments.length > 0) && (
-        <div className="px-5 py-4 bg-[#f8fafd] dark:bg-[#0b1926] border-t border-slate-200 dark:border-slate-800 space-y-3">
-          {currentUser && (
-            <form onSubmit={handleCommentSubmit} className="flex items-center gap-2">
-              <input
-                type="text"
-                value={commentText}
-                onChange={(e) => setCommentText(e.target.value)}
-                placeholder="Write a comment..."
-                className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0f2231] px-3.5 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-[#0078d4]"
-              />
-              <button
-                type="submit"
-                disabled={!commentText.trim() || submittingComment}
-                className="px-3.5 py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-40 text-white text-xs font-bold flex items-center space-x-1 cursor-pointer transition"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Post</span>
-              </button>
-            </form>
-          )}
+      {!isPreview && commentsOpen && (() => {
+        const redirectTarget = encodeURIComponent(`/blog/${post.id}`);
+        const loginUrl = `/login?redirect=${redirectTarget}`;
+        const signupUrl = `/signup?redirect=${redirectTarget}`;
 
-          {post.comments.length === 0 ? (
-            <p className="text-xs text-slate-400">
-              No comments yet. Start the conversation.
-            </p>
-          ) : (
-            <div className="space-y-2.5">
-              {post.comments.map((cmt) => {
-                const canDeleteCmt =
-                  canManage || (currentUser?.id && cmt.authorId === currentUser.id);
-                return (
-                  <div
-                    key={cmt.id}
-                    className="flex items-start justify-between gap-2 p-3 rounded-xl bg-white dark:bg-[#0f2231] border border-slate-200/80 dark:border-slate-800"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center space-x-1.5">
-                        <span className="text-xs font-bold text-slate-900 dark:text-white">
-                          {cmt.authorName}
-                        </span>
-                        <span className="text-[10px] text-slate-400 capitalize">
-                          {cmt.authorRole.replace("_", " ")}
-                        </span>
-                        <span className="text-[10px] text-slate-400">
-                          · {formatRelativeTime(cmt.createdAt)}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-700 dark:text-slate-200 mt-1 leading-relaxed">
-                        {cmt.text}
-                      </p>
-                    </div>
-                    {canDeleteCmt && onDeleteComment && (
-                      <button
-                        type="button"
-                        onClick={() => onDeleteComment(post.id, cmt.id)}
-                        className="p-1 text-slate-400 hover:text-rose-500 shrink-0 cursor-pointer"
-                        title="Delete comment"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
+        const renderCommentItem = (cmt: BlogPost["comments"][number], blurred = false) => {
+          const canDeleteCmt =
+            !blurred &&
+            (canManage || (currentUser?.id && cmt.authorId === currentUser.id));
+          return (
+            <div
+              key={cmt.id}
+              className={`flex items-start justify-between gap-2 p-3 rounded-xl bg-white dark:bg-[#0f2231] border border-slate-200/80 dark:border-slate-800 ${
+                blurred ? "blur-[5px] select-none pointer-events-none opacity-70" : ""
+              }`}
+              aria-hidden={blurred || undefined}
+            >
+              <div className="min-w-0">
+                <div className="flex items-center space-x-1.5">
+                  <span className="text-xs font-bold text-slate-900 dark:text-white">
+                    {cmt.authorName}
+                  </span>
+                  <span className="text-[10px] text-slate-400 capitalize">
+                    {cmt.authorRole.replace("_", " ")}
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    · {formatRelativeTime(cmt.createdAt)}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-700 dark:text-slate-200 mt-1 leading-relaxed">
+                  {cmt.text}
+                </p>
+              </div>
+              {canDeleteCmt && onDeleteComment && (
+                <button
+                  type="button"
+                  onClick={() => onDeleteComment(post.id, cmt.id)}
+                  className="p-1 text-slate-400 hover:text-rose-500 shrink-0 cursor-pointer"
+                  title="Delete comment"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
-          )}
-        </div>
-      )}
+          );
+        };
+
+        return (
+          <div className="px-5 py-4 bg-[#f8fafd] dark:bg-[#0b1926] border-t border-slate-200 dark:border-slate-800 space-y-3">
+            {currentUser ? (
+              <>
+                <form onSubmit={handleCommentSubmit} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={commentText}
+                    onChange={(e) => setCommentText(e.target.value)}
+                    placeholder="Write a comment..."
+                    className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0f2231] px-3.5 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-[#0078d4]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!commentText.trim() || submittingComment}
+                    className="px-3.5 py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-40 text-white text-xs font-bold flex items-center space-x-1 cursor-pointer transition"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Post</span>
+                  </button>
+                </form>
+
+                {post.comments.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    No comments yet. Start the conversation.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {post.comments.map((cmt) => renderCommentItem(cmt))}
+                  </div>
+                )}
+              </>
+            ) : post.comments.length === 0 ? (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0f2231] p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="flex items-start space-x-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] flex items-center justify-center shrink-0">
+                    <Lock className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-slate-900 dark:text-white">
+                      Comments are locked
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Sign in or create an account to comment on this post.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Link
+                    to={loginUrl}
+                    className="px-3 py-1.5 rounded-lg bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold transition"
+                  >
+                    Sign In
+                  </Link>
+                  <Link
+                    to={signupUrl}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-[#0078d4] text-slate-700 dark:text-slate-200 text-xs font-semibold transition"
+                  >
+                    Create Account
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {renderCommentItem(post.comments[0], false)}
+
+                {post.comments.length > 1 ? (
+                  <div className="relative rounded-xl overflow-hidden">
+                    <div className="space-y-2.5">
+                      {post.comments.slice(1).map((cmt) => renderCommentItem(cmt, true))}
+                    </div>
+                    <div className="absolute inset-0 flex items-center justify-center p-3 bg-white/60 dark:bg-[#0b1926]/65 backdrop-blur-[1px]">
+                      <div className="rounded-xl bg-white dark:bg-[#0f2231] border border-slate-200 dark:border-slate-700 shadow-lg px-4 py-3 text-center max-w-sm space-y-2">
+                        <div className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec]">
+                          <Lock className="w-4 h-4" />
+                        </div>
+                        <p className="text-xs font-bold text-slate-900 dark:text-white">
+                          Sign in to read {post.comments.length - 1} more{" "}
+                          {post.comments.length - 1 === 1 ? "comment" : "comments"} &amp; reply
+                        </p>
+                        <div className="flex items-center justify-center gap-2">
+                          <Link
+                            to={loginUrl}
+                            className="px-3 py-1.5 rounded-lg bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold transition"
+                          >
+                            Sign In
+                          </Link>
+                          <Link
+                            to={signupUrl}
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-[#0078d4] text-slate-700 dark:text-slate-200 text-xs font-semibold transition"
+                          >
+                            Create Account
+                          </Link>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0f2231] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center space-x-1.5">
+                      <Lock className="w-3.5 h-3.5 text-[#0078d4]" />
+                      <span>Sign in or create an account to add a comment.</span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Link
+                        to={loginUrl}
+                        className="px-2.5 py-1 rounded-lg bg-[#0078d4] hover:bg-[#006cbd] text-white text-[11px] font-bold transition"
+                      >
+                        Sign In
+                      </Link>
+                      <Link
+                        to={signupUrl}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition"
+                      >
+                        Create Account
+                      </Link>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </article>
   );
 };
