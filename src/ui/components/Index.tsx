@@ -27,6 +27,7 @@ import { ReadingFocusRuler } from "./accessibility/ReadingFocusRuler";
 import { TTSFloatingController } from "./accessibility/TTSFloatingController";
 import { UniversalAccessibilityModal } from "./accessibility/UniversalAccessibilityModal";
 import AboutUs from "../pages/AboutUs";
+import FeatureDetailsPage from "../pages/FeatureDetailsPage";
 import Policy from "../pages/Policy";
 import Blog from "../pages/Blog";
 import BlogEditorPage from "../pages/BlogEditorPage";
@@ -91,6 +92,7 @@ const AppShell: React.FC = () => {
           <Route path="/login" element={<PageWrapper><Login /></PageWrapper>} />
           <Route path="/signup" element={<PageWrapper><Signup /></PageWrapper>} />
           <Route path="/about-us" element={<AboutUs />} />
+          <Route path="/about-us/features/:featureSlug" element={<FeatureDetailsPage />} />
           <Route path="/donate" element={<Navigate to="/explore" replace />} />
           <Route path="/donate/:courseId" element={<Navigate to="/explore" replace />} />
 
