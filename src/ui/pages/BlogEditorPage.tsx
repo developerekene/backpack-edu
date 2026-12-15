@@ -24,6 +24,7 @@ import {
   Columns2,
   Paperclip,
   Bookmark,
+  Loader2,
 } from "lucide-react";
 import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
@@ -35,7 +36,7 @@ import {
   plainTextFromHtml,
 } from "../../lib/blogStore";
 import { getBlogApprovalStatus, isSuperAdminUser } from "../../lib/approval";
-import { compressBannerImage } from "../../lib/upload";
+import { isCloudinaryUrl, uploadToCloudinary } from "../../lib/upload";
 import {
   BlogAttachmentItem,
   BlogMediaItem,
@@ -233,7 +234,16 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
   const [showAudiencePicker, setShowAudiencePicker] = useState(false);
   const [userSearch, setUserSearch] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isCoverUploading, setIsCoverUploading] = useState(false);
+  const [uploadingItemIds, setUploadingItemIds] = useState<Record<string, boolean>>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const hasActiveUpload =
+    isCoverUploading || Object.keys(uploadingItemIds).length > 0;
+  const isManagedCoverUrl =
+    coverImage.startsWith("blob:") ||
+    coverImage.startsWith("data:") ||
+    isCloudinaryUrl(coverImage);
 
   const otherUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
@@ -313,11 +323,18 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
       return;
     }
     setErrorMsg(null);
+    const localPreviewUrl = URL.createObjectURL(file);
+    setCoverImage(localPreviewUrl);
+    setIsCoverUploading(true);
     try {
-      const compressed = await compressBannerImage(file, 1200, 630, 0.8);
-      if (compressed) setCoverImage(compressed);
+      const uploaded = await uploadToCloudinary(file, "backpack-blog/covers");
+      setCoverImage(uploaded.secureUrl);
     } catch {
-      setErrorMsg("Could not process cover image. Please try another file.");
+      setCoverImage("");
+      setErrorMsg("Could not upload cover image to Cloudinary. Please try again.");
+    } finally {
+      URL.revokeObjectURL(localPreviewUrl);
+      setIsCoverUploading(false);
     }
   };
 
@@ -330,49 +347,57 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
     if (files.length === 0) return;
     setErrorMsg(null);
 
+    if (files.length > 1 || media.length >= 1) {
+      setMediaLayout("slideshow");
+    }
+
     for (const file of files) {
-      if (file.size > 12 * 1024 * 1024) {
+      if (file.size > 25 * 1024 * 1024) {
         setErrorMsg(
-          `"${file.name}" exceeds 12MB. For larger videos, paste a YouTube, Vimeo, or MP4 URL.`,
+          `"${file.name}" exceeds 25MB. For larger videos, paste a YouTube, Vimeo, or MP4 URL.`,
         );
         continue;
       }
-      if (targetType === "image") {
+      const detectedType: "image" | "video" = file.type.startsWith("video/")
+        ? "video"
+        : targetType;
+      const itemId = `med_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const localPreviewUrl = URL.createObjectURL(file);
+      const optimisticItem: BlogMediaItem = {
+        id: itemId,
+        type: detectedType,
+        url: localPreviewUrl,
+        name: file.name,
+        caption: "",
+      };
+
+      setMedia((prev) =>
+        mediaLayout === "slideshow" || files.length > 1 || prev.length > 0
+          ? [...prev, optimisticItem]
+          : [optimisticItem],
+      );
+      setUploadingItemIds((prev) => ({ ...prev, [itemId]: true }));
+
+      void (async () => {
         try {
-          const compressed = await compressBannerImage(file, 1200, 900, 0.78);
-          if (!compressed) continue;
-          const item: BlogMediaItem = {
-            id: `med_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            type: "image",
-            url: compressed,
-            name: file.name,
-            caption: "",
-          };
+          const uploaded = await uploadToCloudinary(file, "backpack-blog/media");
           setMedia((prev) =>
-            mediaLayout === "slideshow" ? [...prev, item] : [item],
+            prev.map((m) =>
+              m.id === itemId ? { ...m, url: uploaded.secureUrl } : m,
+            ),
           );
         } catch {
-          setErrorMsg(`Could not process "${file.name}".`);
+          setMedia((prev) => prev.filter((m) => m.id !== itemId));
+          setErrorMsg(`Failed to upload "${file.name}" to Cloudinary.`);
+        } finally {
+          URL.revokeObjectURL(localPreviewUrl);
+          setUploadingItemIds((prev) => {
+            const next = { ...prev };
+            delete next[itemId];
+            return next;
+          });
         }
-        continue;
-      }
-
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = String(reader.result || "");
-        if (!result) return;
-        const item: BlogMediaItem = {
-          id: `med_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          type: targetType,
-          url: result,
-          name: file.name,
-          caption: "",
-        };
-        setMedia((prev) =>
-          mediaLayout === "slideshow" ? [...prev, item] : [item],
-        );
-      };
-      reader.readAsDataURL(file);
+      })();
     }
   };
 
@@ -383,46 +408,44 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
     setErrorMsg(null);
 
     for (const file of files) {
-      if (file.size > 10 * 1024 * 1024) {
-        setErrorMsg(`"${file.name}" exceeds the 10MB attachment limit.`);
+      if (file.size > 15 * 1024 * 1024) {
+        setErrorMsg(`"${file.name}" exceeds the 15MB attachment limit.`);
         continue;
       }
-      if (file.type.startsWith("image/")) {
-        try {
-          const compressed = await compressBannerImage(file, 1200, 900, 0.78);
-          if (!compressed) continue;
-          setAttachments((prev) => [
-            ...prev,
-            {
-              id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              name: file.name,
-              url: compressed,
-              size: file.size,
-              mimeType: "image/jpeg",
-            },
-          ]);
-        } catch {
-          setErrorMsg(`Could not process "${file.name}".`);
-        }
-        continue;
-      }
+      const attId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const localPreviewUrl = URL.createObjectURL(file);
+      setAttachments((prev) => [
+        ...prev,
+        {
+          id: attId,
+          name: file.name,
+          url: localPreviewUrl,
+          size: file.size,
+          mimeType: file.type,
+        },
+      ]);
+      setUploadingItemIds((prev) => ({ ...prev, [attId]: true }));
 
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = String(reader.result || "");
-        if (!result) return;
-        setAttachments((prev) => [
-          ...prev,
-          {
-            id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            name: file.name,
-            url: result,
-            size: file.size,
-            mimeType: file.type,
-          },
-        ]);
-      };
-      reader.readAsDataURL(file);
+      void (async () => {
+        try {
+          const uploaded = await uploadToCloudinary(file, "backpack-blog/docs");
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.id === attId ? { ...a, url: uploaded.secureUrl } : a,
+            ),
+          );
+        } catch {
+          setAttachments((prev) => prev.filter((a) => a.id !== attId));
+          setErrorMsg(`Failed to upload "${file.name}" to Cloudinary.`);
+        } finally {
+          URL.revokeObjectURL(localPreviewUrl);
+          setUploadingItemIds((prev) => {
+            const next = { ...prev };
+            delete next[attId];
+            return next;
+          });
+        }
+      })();
     }
   };
 
@@ -471,6 +494,10 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
 
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (hasActiveUpload) {
+      setErrorMsg("Please wait for file uploads to finish before saving.");
+      return;
+    }
     const hasText = plainTextFromHtml(content).length > 0;
     if (!hasText && media.length === 0 && attachments.length === 0) {
       setErrorMsg("Please write your post content or attach media/documents.");
@@ -568,18 +595,25 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
 
           <button
             type="submit"
-            disabled={isSubmitting}
-            className="px-5 py-2.5 sm:py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-60 text-white text-xs sm:text-sm font-bold transition shadow-xs cursor-pointer font-heading"
+            disabled={isSubmitting || hasActiveUpload}
+            className="px-5 py-2.5 sm:py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-bold transition shadow-xs cursor-pointer font-heading inline-flex items-center justify-center gap-2"
           >
-            {isSubmitting
-              ? "Saving..."
-              : editingPost
-              ? isSuperAdmin
-                ? "Save Changes"
-                : "Resubmit for Approval"
-              : isSuperAdmin
-              ? "Publish Post"
-              : "Submit for Approval"}
+            {(isSubmitting || hasActiveUpload) && (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            )}
+            <span>
+              {hasActiveUpload
+                ? "Uploading media..."
+                : isSubmitting
+                ? "Saving..."
+                : editingPost
+                ? isSuperAdmin
+                  ? "Save Changes"
+                  : "Resubmit for Approval"
+                : isSuperAdmin
+                ? "Publish Post"
+                : "Submit for Approval"}
+            </span>
           </button>
         </div>
       </div>
@@ -723,29 +757,42 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
               </div>
 
               {/* Cover Banner Image */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              <div className="space-y-2.5">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                   Featured Cover Banner (Optional)
                 </label>
                 <div className="flex flex-wrap items-center gap-2">
-                  <label className="px-3 py-2 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 hover:border-[#0078d4] text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center space-x-1.5 cursor-pointer transition">
-                    <Upload className="w-3.5 h-3.5 text-[#0078d4]" />
-                    <span>Upload Cover Image</span>
+                  <label
+                    className={`px-3 py-2 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 hover:border-[#0078d4] text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center space-x-1.5 transition ${
+                      isCoverUploading ? "opacity-60 pointer-events-none" : "cursor-pointer"
+                    }`}
+                  >
+                    {isCoverUploading ? (
+                      <Loader2 className="w-3.5 h-3.5 text-[#0078d4] animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5 text-[#0078d4]" />
+                    )}
+                    <span>{isCoverUploading ? "Uploading..." : "Upload Cover Image"}</span>
                     <input
                       type="file"
                       className="hidden"
                       accept="image/*"
+                      disabled={isCoverUploading}
                       onChange={handleCoverUpload}
                     />
                   </label>
                   <input
                     type="url"
-                    value={coverImage}
+                    value={isManagedCoverUrl ? "" : coverImage}
                     onChange={(e) => setCoverImage(e.target.value)}
-                    placeholder="Or paste cover image URL..."
+                    placeholder={
+                      isManagedCoverUrl
+                        ? "Cover image uploaded (paste external URL to replace)"
+                        : "Or paste cover image URL..."
+                    }
                     className="flex-1 min-w-[200px] rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f8fafd] dark:bg-[#0a1824] px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-[#0078d4]"
                   />
-                  {coverImage && (
+                  {coverImage && !isCoverUploading && (
                     <button
                       type="button"
                       onClick={() => setCoverImage("")}
@@ -755,6 +802,24 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
                     </button>
                   )}
                 </div>
+
+                {coverImage && (
+                  <div className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 max-h-48">
+                    <img
+                      src={coverImage}
+                      alt="Cover preview"
+                      className="w-full h-40 object-cover"
+                    />
+                    {isCoverUploading && (
+                      <div className="absolute inset-0 bg-white/80 backdrop-blur-[1px] flex flex-col items-center justify-center gap-1.5">
+                        <Loader2 className="w-6 h-6 text-[#0078d4] animate-spin" />
+                        <span className="text-[11px] font-semibold text-slate-700">
+                          Uploading cover image...
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Rich Text Editor */}
@@ -823,17 +888,23 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
                     <label className="px-3 py-2 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 hover:border-[#0078d4] text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center space-x-1.5 cursor-pointer transition">
                       <Upload className="w-3.5 h-3.5 text-[#0078d4]" />
                       <span>
-                        {mediaLayout === "video"
-                          ? "Upload Video"
-                          : mediaLayout === "slideshow"
-                          ? "Upload Slides (Multiple)"
-                          : "Upload Image"}
+                        {mediaLayout === "slideshow"
+                          ? "Upload Images / Videos (Multiple)"
+                          : mediaLayout === "video"
+                          ? "Upload Video(s)"
+                          : "Upload Image(s)"}
                       </span>
                       <input
                         type="file"
                         className="hidden"
-                        accept={mediaLayout === "video" ? "video/*" : "image/*"}
-                        multiple={mediaLayout === "slideshow"}
+                        accept={
+                          mediaLayout === "slideshow"
+                            ? "image/*,video/*"
+                            : mediaLayout === "video"
+                            ? "video/*,image/*"
+                            : "image/*,video/*"
+                        }
+                        multiple
                         onChange={(e) =>
                           handleMediaFileUpload(
                             e,
@@ -877,22 +948,31 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
 
                   {media.length > 0 && (
                     <div className="space-y-2">
-                      {media.map((item, idx) => (
+                      {media.map((item, idx) => {
+                        const isItemUploading = Boolean(uploadingItemIds[item.id]);
+                        return (
                         <div
                           key={item.id}
                           className="flex items-center gap-3 p-2.5 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700"
                         >
-                          {item.type === "image" ? (
-                            <img
-                              src={item.url}
-                              alt={item.caption || "Preview"}
-                              className="w-12 h-12 rounded-lg object-cover shrink-0"
-                            />
-                          ) : (
-                            <div className="w-12 h-12 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
-                              <VideoIcon className="w-5 h-5" />
-                            </div>
-                          )}
+                          <div className="relative w-12 h-12 rounded-lg overflow-hidden shrink-0">
+                            {item.type === "image" ? (
+                              <img
+                                src={item.url}
+                                alt={item.caption || "Preview"}
+                                className="w-12 h-12 object-cover"
+                              />
+                            ) : (
+                              <div className="w-12 h-12 bg-slate-900 text-white flex items-center justify-center">
+                                <VideoIcon className="w-5 h-5" />
+                              </div>
+                            )}
+                            {isItemUploading && (
+                              <div className="absolute inset-0 bg-white/80 backdrop-blur-[1px] flex items-center justify-center">
+                                <Loader2 className="w-4 h-4 text-[#0078d4] animate-spin" />
+                              </div>
+                            )}
+                          </div>
                           <div className="flex-1 min-w-0">
                             <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
                               {mediaLayout === "slideshow" ? `Slide ${idx + 1}` : item.type.toUpperCase()}
@@ -936,16 +1016,18 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
                             )}
                             <button
                               type="button"
+                              disabled={isItemUploading}
                               onClick={() =>
                                 setMedia((prev) => prev.filter((m) => m.id !== item.id))
                               }
-                              className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                              className="p-1 text-slate-400 hover:text-rose-500 disabled:opacity-30 cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -972,25 +1054,37 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
 
                 {attachments.length > 0 && (
                   <div className="space-y-1.5">
-                    {attachments.map((att) => (
+                    {attachments.map((att) => {
+                      const isAttUploading = Boolean(uploadingItemIds[att.id]);
+                      return (
                       <div
                         key={att.id}
-                        className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 text-xs"
+                        className="relative overflow-hidden flex items-center justify-between px-3 py-2 rounded-lg bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 text-xs"
                       >
                         <span className="truncate font-medium text-slate-700 dark:text-slate-200">
                           {att.name}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setAttachments((prev) => prev.filter((a) => a.id !== att.id))
-                          }
-                          className="text-slate-400 hover:text-rose-500 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {isAttUploading ? (
+                          <div className="absolute inset-0 bg-white/80 backdrop-blur-[1px] flex items-center justify-center gap-1.5">
+                            <Loader2 className="w-3.5 h-3.5 text-[#0078d4] animate-spin" />
+                            <span className="text-[11px] font-semibold text-slate-700">
+                              Uploading...
+                            </span>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAttachments((prev) => prev.filter((a) => a.id !== att.id))
+                            }
+                            className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

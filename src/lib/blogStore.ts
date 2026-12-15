@@ -2,6 +2,20 @@ import { BlogPost, Course, EnrollmentRequest, OrgMember, Organization, User } fr
 import { isSuperAdminUser } from "./approval";
 
 export const BLOG_STORAGE_KEY = "bp_blog_posts_v1";
+export const BLOG_VISITOR_ID_KEY = "bp_blog_visitor_id_v1";
+
+export function getBlogVisitorId(): string {
+  if (typeof window === "undefined") return "guest_server";
+  try {
+    const existing = window.localStorage.getItem(BLOG_VISITOR_ID_KEY);
+    if (existing) return existing;
+    const created = `guest_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    window.localStorage.setItem(BLOG_VISITOR_ID_KEY, created);
+    return created;
+  } catch {
+    return "guest_local";
+  }
+}
 
 export const BLOG_CATEGORIES = [
   "General",

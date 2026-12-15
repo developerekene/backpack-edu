@@ -9,10 +9,17 @@ import {
   increment,
   onSnapshot,
   setDoc,
+  updateDoc,
 } from "firebase/firestore";
+import emailjs from "@emailjs/browser";
 import { BlogComment, BlogPost } from "../types";
-import { BLOG_STORAGE_KEY, INITIAL_SAMPLE_POSTS } from "../lib/blogStore";
+import { BLOG_STORAGE_KEY, INITIAL_SAMPLE_POSTS, getBlogVisitorId } from "../lib/blogStore";
 import { isSuperAdminUser } from "../lib/approval";
+import { SERVICE_ID, TEMPLATE_ID, PUBLIC_KEY } from "../lib/paystack";
+import {
+  deleteCloudinaryAssets,
+  extractCloudinaryUrlsFromPost,
+} from "../lib/upload";
 import {
   db,
   isFirestoreQuotaCooldownActive,
@@ -32,7 +39,7 @@ interface BlogContextValue {
   deletePost: (postId: string) => Promise<void>;
   approvePost: (postId: string) => Promise<void>;
   rejectPost: (postId: string, reason?: string) => Promise<void>;
-  toggleLike: (postId: string, userId: string) => Promise<void>;
+  toggleLike: (postId: string, userId?: string) => Promise<void>;
   addComment: (postId: string, text: string) => Promise<void>;
   deleteComment: (postId: string, commentId: string) => Promise<void>;
   recordShare: (postId: string) => Promise<void>;
@@ -40,6 +47,36 @@ interface BlogContextValue {
 }
 
 const BlogContext = createContext<BlogContextValue | undefined>(undefined);
+
+const SUPER_ADMIN_EMAIL = "ekenehq@gmail.com";
+
+async function notifySuperAdminPendingBlog(
+  post: BlogPost,
+  authorEmail?: string,
+): Promise<void> {
+  if (post.approvalStatus !== "pending") return;
+  try {
+    const postTitle = post.title?.trim() || "Untitled Blog Post";
+    const reviewUrl =
+      typeof window !== "undefined"
+        ? `${window.location.origin}/super-admin`
+        : "/super-admin";
+
+    await emailjs.send(
+      SERVICE_ID,
+      TEMPLATE_ID,
+      {
+        name: "Super Admin",
+        email: SUPER_ADMIN_EMAIL,
+        course_title: postTitle,
+        title: `A new blog post is pending your approval on Backpack.\n\n• Title: ${postTitle}\n• Category: ${post.category || "General"}\n• Author: ${post.authorName}${authorEmail ? ` (${authorEmail})` : ""}\n• Post Type: ${post.postKind === "organization" ? `Organization (${post.orgName || "Org"})` : "Personal"}\n• Submitted: ${new Date(post.submittedAt || post.createdAt).toLocaleString()}\n\nReview and approve this post in the Super Admin dashboard:\n${reviewUrl}`,
+      },
+      PUBLIC_KEY,
+    );
+  } catch (err) {
+    console.warn("EmailJS pending blog notification error:", err);
+  }
+}
 
 const BLOG_COLLECTION_PARENT = "backpack";
 const BLOG_COLLECTION_DOC = "platform_blog";
@@ -272,6 +309,10 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     await syncPostToFirestore(newPost);
 
+    if (newPost.approvalStatus === "pending") {
+      void notifySuperAdminPendingBlog(newPost, currentUser?.email);
+    }
+
     try {
       const res = await fetch("/api/blog/posts", {
         method: "POST",
@@ -328,6 +369,9 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     if (updatedPost) {
       await syncPostToFirestore(updatedPost);
+      if (updatedPost.approvalStatus === "pending") {
+        void notifySuperAdminPendingBlog(updatedPost, currentUser?.email);
+      }
     }
 
     try {
@@ -383,6 +427,9 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     if (updatedPost) {
       await syncPostToFirestore(updatedPost);
+      if (updatedPost.approvalStatus === "pending") {
+        void notifySuperAdminPendingBlog(updatedPost, currentUser?.email);
+      }
     }
 
     try {
@@ -438,6 +485,9 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     if (updatedPost) {
       await syncPostToFirestore(updatedPost);
+      if (updatedPost.approvalStatus === "pending") {
+        void notifySuperAdminPendingBlog(updatedPost, currentUser?.email);
+      }
     }
 
     try {
@@ -457,11 +507,18 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const deletePost = async (postId: string) => {
     if (!currentUser) return;
+    const existing = posts.find((p) => p.id === postId);
+    const cloudinaryUrls = extractCloudinaryUrlsFromPost(existing);
+
     setPosts((prev) => {
       const next = prev.filter((p) => p.id !== postId);
       writeLocalBlogPosts(next);
       return next;
     });
+
+    if (cloudinaryUrls.length > 0) {
+      void deleteCloudinaryAssets(cloudinaryUrls);
+    }
 
     if (!isFirestoreQuotaCooldownActive()) {
       try {
@@ -480,47 +537,74 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   };
 
-  const toggleLike = async (postId: string, userId: string) => {
-    if (!currentUser || !userId) return;
+  const pushEngagementToFirestore = useCallback(
+    async (
+      postId: string,
+      fieldUpdate: Record<string, unknown>,
+      fallbackPost: BlogPost | null,
+      context: string,
+    ) => {
+      if (isFirestoreQuotaCooldownActive()) return;
+      try {
+        await updateDoc(getBlogPostDoc(postId), fieldUpdate);
+      } catch (err) {
+        const code =
+          err && typeof err === "object" && "code" in err
+            ? String((err as { code?: unknown }).code || "").toLowerCase()
+            : "";
+        if (code.includes("not-found") && fallbackPost) {
+          await syncPostToFirestore(fallbackPost);
+          return;
+        }
+        handleFirestoreError(err, context);
+      }
+    },
+    [handleFirestoreError, syncPostToFirestore],
+  );
+
+  const toggleLike = async (postId: string, userId?: string) => {
+    const actorId = userId || currentUser?.id || getBlogVisitorId();
+    if (!postId || !actorId) return;
     const existing = posts.find((p) => p.id === postId);
-    const hasLiked = existing ? existing.likes.includes(userId) : false;
+    const hasLiked = existing ? existing.likes.includes(actorId) : false;
+    const fallbackPost: BlogPost | null = existing
+      ? {
+          ...existing,
+          likes: hasLiked
+            ? existing.likes.filter((id) => id !== actorId)
+            : [...existing.likes, actorId],
+        }
+      : null;
 
     setPosts((prev) => {
       const next = prev.map((p) => {
         if (p.id !== postId) return p;
-        const currentlyLiked = p.likes.includes(userId);
+        const currentlyLiked = p.likes.includes(actorId);
         return {
           ...p,
           likes: currentlyLiked
-            ? p.likes.filter((id) => id !== userId)
-            : [...p.likes, userId],
+            ? p.likes.filter((id) => id !== actorId)
+            : [...p.likes, actorId],
         };
       });
       writeLocalBlogPosts(next);
       return next;
     });
 
-    if (!isFirestoreQuotaCooldownActive()) {
-      try {
-        await setDoc(
-          getBlogPostDoc(postId),
-          { likes: hasLiked ? arrayRemove(userId) : arrayUnion(userId) },
-          { merge: true },
-        );
-      } catch (err) {
-        handleFirestoreError(err, `toggleLike(${postId})`);
-      }
-    }
+    void pushEngagementToFirestore(
+      postId,
+      { likes: hasLiked ? arrayRemove(actorId) : arrayUnion(actorId) },
+      fallbackPost,
+      `toggleLike(${postId})`,
+    );
 
-    try {
-      await fetch(`/api/blog/posts/${encodeURIComponent(postId)}/like`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId }),
-      });
-    } catch {
+    void fetch(`/api/blog/posts/${encodeURIComponent(postId)}/like`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId: actorId }),
+    }).catch(() => {
       /* localStorage and Firestore already persisted */
-    }
+    });
   };
 
   const addComment = async (postId: string, text: string) => {
@@ -537,6 +621,11 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       createdAt: new Date().toISOString(),
     };
 
+    const existing = posts.find((p) => p.id === postId);
+    const fallbackPost: BlogPost | null = existing
+      ? { ...existing, comments: [...existing.comments, newComment] }
+      : null;
+
     setPosts((prev) => {
       const next = prev.map((p) =>
         p.id === postId ? { ...p, comments: [...p.comments, newComment] } : p,
@@ -545,27 +634,20 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return next;
     });
 
-    if (!isFirestoreQuotaCooldownActive()) {
-      try {
-        await setDoc(
-          getBlogPostDoc(postId),
-          { comments: arrayUnion(sanitizeForFirestore(newComment)) },
-          { merge: true },
-        );
-      } catch (err) {
-        handleFirestoreError(err, `addComment(${postId})`);
-      }
-    }
+    void pushEngagementToFirestore(
+      postId,
+      { comments: arrayUnion(sanitizeForFirestore(newComment)) },
+      fallbackPost,
+      `addComment(${postId})`,
+    );
 
-    try {
-      await fetch(`/api/blog/posts/${encodeURIComponent(postId)}/comments`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(newComment),
-      });
-    } catch {
+    void fetch(`/api/blog/posts/${encodeURIComponent(postId)}/comments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(newComment),
+    }).catch(() => {
       /* localStorage and Firestore already persisted */
-    }
+    });
   };
 
   const deleteComment = async (postId: string, commentId: string) => {
@@ -574,6 +656,9 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const nextComments = existing
       ? existing.comments.filter((c) => c.id !== commentId)
       : [];
+    const fallbackPost: BlogPost | null = existing
+      ? { ...existing, comments: nextComments }
+      : null;
 
     setPosts((prev) => {
       const next = prev.map((p) =>
@@ -585,30 +670,30 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return next;
     });
 
-    if (!isFirestoreQuotaCooldownActive() && existing) {
-      try {
-        await setDoc(
-          getBlogPostDoc(postId),
-          { comments: sanitizeForFirestore(nextComments) },
-          { merge: true },
-        );
-      } catch (err) {
-        handleFirestoreError(err, `deleteComment(${postId})`);
-      }
+    if (existing) {
+      void pushEngagementToFirestore(
+        postId,
+        { comments: sanitizeForFirestore(nextComments) },
+        fallbackPost,
+        `deleteComment(${postId})`,
+      );
     }
 
-    try {
-      await fetch(
-        `/api/blog/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
-        { method: "DELETE" },
-      );
-    } catch {
+    void fetch(
+      `/api/blog/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: "DELETE" },
+    ).catch(() => {
       /* localStorage and Firestore already persisted */
-    }
+    });
   };
 
   const recordShare = async (postId: string) => {
-    if (!currentUser) return;
+    if (!postId) return;
+    const existing = posts.find((p) => p.id === postId);
+    const fallbackPost: BlogPost | null = existing
+      ? { ...existing, sharesCount: (existing.sharesCount || 0) + 1 }
+      : null;
+
     setPosts((prev) => {
       const next = prev.map((p) =>
         p.id === postId ? { ...p, sharesCount: (p.sharesCount || 0) + 1 } : p,
@@ -617,25 +702,18 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return next;
     });
 
-    if (!isFirestoreQuotaCooldownActive()) {
-      try {
-        await setDoc(
-          getBlogPostDoc(postId),
-          { sharesCount: increment(1) },
-          { merge: true },
-        );
-      } catch (err) {
-        handleFirestoreError(err, `recordShare(${postId})`);
-      }
-    }
+    void pushEngagementToFirestore(
+      postId,
+      { sharesCount: increment(1) },
+      fallbackPost,
+      `recordShare(${postId})`,
+    );
 
-    try {
-      await fetch(`/api/blog/posts/${encodeURIComponent(postId)}/share`, {
-        method: "POST",
-      });
-    } catch {
+    void fetch(`/api/blog/posts/${encodeURIComponent(postId)}/share`, {
+      method: "POST",
+    }).catch(() => {
       /* localStorage and Firestore already persisted */
-    }
+    });
   };
 
   return (

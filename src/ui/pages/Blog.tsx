@@ -216,7 +216,7 @@ export const Blog: React.FC = () => {
             isDetailView={true}
             onEdit={handleEditPost}
             onDelete={handleDeletePost}
-            onToggleLike={(id) => currentUser && toggleLike(id, currentUser.id)}
+            onToggleLike={(id) => toggleLike(id, currentUser?.id)}
             onAddComment={addComment}
             onDeleteComment={deleteComment}
             onShare={recordShare}
@@ -397,9 +397,7 @@ export const Blog: React.FC = () => {
                   )}
                   onEdit={handleEditPost}
                   onDelete={handleDeletePost}
-                  onToggleLike={(id) =>
-                    currentUser && toggleLike(id, currentUser.id)
-                  }
+                  onToggleLike={(id) => toggleLike(id, currentUser?.id)}
                   onAddComment={addComment}
                   onDeleteComment={deleteComment}
                   onShare={recordShare}
