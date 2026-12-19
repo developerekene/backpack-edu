@@ -9,6 +9,7 @@ import { CheckoutDisclosure } from './CheckoutDisclosure';
 import { RoleSwitchModal } from './RoleSwitchModal';
 import { generateId } from '../../lib/id';
 import { getEffectivePrice, formatPriceWithDecimals } from '../../lib/price';
+import { assignStudentToBasicClassArmInConfig } from '../../lib/basicEnrollment';
 
 interface CourseJoinModalProps {
     course: Course;
@@ -24,7 +25,7 @@ export const CourseJoinModal: React.FC<CourseJoinModalProps> = ({
     onJoinSuccess,
 }) => {
     const { currentUser } = useAuth();
-    const { updateOrgMember, addEnrollmentRequest, updateEnrollmentRequest, enrollmentRequests, organizations, allUsers, courses, orgMembers } = useAppContext();
+    const { updateOrgMember, addEnrollmentRequest, updateEnrollmentRequest, enrollmentRequests, organizations, updateOrganization, allUsers, courses, orgMembers } = useAppContext();
     const [showRoleSwitchModal, setShowRoleSwitchModal] = useState(false);
 
     const providerOrg = organizations.find(o => o.id === course.orgId || o.ownerId === course.orgId);
@@ -84,7 +85,7 @@ export const CourseJoinModal: React.FC<CourseJoinModalProps> = ({
                     <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                         {isInstructorInviteOnStudent
                             ? `This is an instructor invitation for "${course.title}". Student accounts cannot teach courses.`
-                            : `This is a student enrollment invitation for "${course.title}". Instructor accounts cannot enroll in courses to learn.`}
+                            : `This is a student enrolment invitation for "${course.title}". Instructor accounts cannot enrol in courses to learn.`}
                     </p>
                     {!canSwitchNow && (
                         <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-200">
@@ -140,6 +141,11 @@ export const CourseJoinModal: React.FC<CourseJoinModalProps> = ({
             const actualPaidAmount = didPayViaBackpack ? baseTuitionAmount : 0;
             const paidAtIso = didPayViaBackpack ? new Date().toISOString() : undefined;
 
+            const resolvedBasicClassId = invite.basicClassId || course.basicClassId;
+            const resolvedBasicClassName = invite.basicClassName || course.basicClassName;
+            const resolvedBasicArmId = invite.basicArmId || course.basicArmId;
+            const resolvedBasicArmName = invite.basicArmName || course.basicArmName;
+
             const existingReq = enrollmentRequests.find(r => r.userId === currentUser.id && r.courseId === course.id);
             if (existingReq) {
                 await updateEnrollmentRequest(
@@ -153,6 +159,10 @@ export const CourseJoinModal: React.FC<CourseJoinModalProps> = ({
                         paidAmount: actualPaidAmount,
                         ...(didPayViaBackpack && paymentReference ? { paymentReference } : {}),
                         ...(paidAtIso ? { paidAt: paidAtIso } : {}),
+                        ...(resolvedBasicClassId ? { basicClassId: resolvedBasicClassId } : {}),
+                        ...(resolvedBasicClassName ? { basicClassName: resolvedBasicClassName } : {}),
+                        ...(resolvedBasicArmId ? { basicArmId: resolvedBasicArmId } : {}),
+                        ...(resolvedBasicArmName ? { basicArmName: resolvedBasicArmName } : {}),
                     },
                 );
             } else {
@@ -164,6 +174,10 @@ export const CourseJoinModal: React.FC<CourseJoinModalProps> = ({
                     orgId: course.orgId,
                     courseId: course.id,
                     courseTitle: course.title,
+                    ...(resolvedBasicClassId ? { basicClassId: resolvedBasicClassId } : {}),
+                    ...(resolvedBasicClassName ? { basicClassName: resolvedBasicClassName } : {}),
+                    ...(resolvedBasicArmId ? { basicArmId: resolvedBasicArmId } : {}),
+                    ...(resolvedBasicArmName ? { basicArmName: resolvedBasicArmName } : {}),
                     status: 'approved',
                     paymentStatus: 'paid',
                     paymentMethod,
@@ -174,6 +188,31 @@ export const CourseJoinModal: React.FC<CourseJoinModalProps> = ({
                     paidAt: paidAtIso,
                     documents,
                     appliedAt: new Date().toISOString()
+                });
+            }
+
+            if (
+                providerOrg?.orgType === 'basic' &&
+                providerOrg.basicEducationConfig &&
+                resolvedBasicClassId &&
+                resolvedBasicArmId &&
+                updateOrganization
+            ) {
+                const updatedCfg = assignStudentToBasicClassArmInConfig(
+                    providerOrg.basicEducationConfig,
+                    {
+                        classId: resolvedBasicClassId,
+                        armId: resolvedBasicArmId,
+                        student: {
+                            id: currentUser.id,
+                            name: currentUser.name || invite.name || 'Student',
+                            email: currentUser.email || invite.email,
+                            feeCleared: !feeRequired || paymentSuccess || isFeeWaivedByOrg,
+                        },
+                    },
+                );
+                await updateOrganization(providerOrg.id, {
+                    basicEducationConfig: updatedCfg,
                 });
             }
 
@@ -200,7 +239,7 @@ export const CourseJoinModal: React.FC<CourseJoinModalProps> = ({
                             Join {course.title}
                         </h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                            {providerOrg?.name || 'Your organization'} has invited you to join this course.
+                            {providerOrg?.name || 'Your organisation'} has invited you to join this course.
                         </p>
                     </div>
                     <button
@@ -333,11 +372,11 @@ export const CourseJoinModal: React.FC<CourseJoinModalProps> = ({
                                                 : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700'
                                         }`}
                                     >
-                                        <div className="font-bold text-slate-900 dark:text-white text-xs mb-0.5">3-Split Installment</div>
+                                        <div className="font-bold text-slate-900 dark:text-white text-xs mb-0.5">3-Split Instalment</div>
                                         <div className="text-base font-black text-indigo-600 dark:text-indigo-400">
                                             {course.currency} {formatPriceWithDecimals(installmentPrice)}
                                         </div>
-                                        <div className="text-[10px] text-slate-500 mt-1">Initial installment</div>
+                                        <div className="text-[10px] text-slate-500 mt-1">Initial instalment</div>
                                     </button>
                                 )}
                             </div>

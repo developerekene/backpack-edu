@@ -190,7 +190,7 @@ function buildStructuredMeetingNotes(
       ? 'No spoken proceedings have been recorded yet.'
       : `Structured summary of "${sessionTitle || 'Live Session'}" covering ${entries.length} recorded ${
           entries.length === 1 ? 'remark' : 'remarks'
-        } organized into ${mergedBlocks.length} coherent discussion ${
+        } organised into ${mergedBlocks.length} coherent discussion ${
           mergedBlocks.length === 1 ? 'point' : 'points'
         } across ${speakerHighlights.length} ${speakerHighlights.length === 1 ? 'speaker' : 'speakers'}.`;
 
@@ -920,7 +920,7 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
             <div className="p-3.5 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold text-slate-300">
-                  Organized Summary &amp; Action Plan
+                  Organised Summary &amp; Action Plan
                 </span>
                 <button
                   type="button"
@@ -945,7 +945,7 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
 
               {allEntries.length === 0 ? (
                 <p className="text-xs text-slate-400 text-center py-6">
-                  Structured notes will automatically organize as speakers talk.
+                  Structured notes will automatically organise as speakers talk.
                 </p>
               ) : aiStructuredNotes ? (
                 <div className="space-y-2">

@@ -24,6 +24,8 @@ export const useOrganizations = (currentUser: User | null) => {
         location: org.location,
         orgType: org.orgType,
         kycVerified: org.kycVerified ?? false,
+        registrationVerified: org.registrationVerified ?? false,
+        accreditationVerified: org.accreditationVerified ?? false,
         kycDocumentUrl: org.kycDocumentUrl,
         address: org.address,
         registrationId: org.registrationId,
@@ -31,7 +33,7 @@ export const useOrganizations = (currentUser: User | null) => {
         accreditingBody: org.accreditingBody,
         accreditationStatus:
           org.accreditationStatus ||
-          (org.isAccredited ? "accredited" : "unaccredited"),
+          (org.isAccredited ? "pending" : "unaccredited"),
         accreditationDocUrl: org.accreditationDocUrl,
         motto: org.motto,
         phone: org.phone,

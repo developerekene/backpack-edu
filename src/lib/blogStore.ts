@@ -1,5 +1,6 @@
 import { BlogPost, Course, EnrollmentRequest, OrgMember, Organization, User } from "../types";
 import { isSuperAdminUser } from "./approval";
+import { INITIAL_EDITORIAL_BLOG_POSTS } from "../data/editorialArticles";
 
 export const BLOG_STORAGE_KEY = "bp_blog_posts_v1";
 export const BLOG_VISITOR_ID_KEY = "bp_blog_visitor_id_v1";
@@ -251,15 +252,16 @@ export function sanitizeBlogHtml(raw: string): string {
 }
 
 export const INITIAL_SAMPLE_POSTS: BlogPost[] = [
+  ...INITIAL_EDITORIAL_BLOG_POSTS,
   {
     id: "post_welcome_journal",
     postKind: "organization",
-    isFeatured: true,
+    isFeatured: false,
     title: "Welcome to Backpack Journal: Stories, Research & Campus Updates",
     subtitle: "Publish articles, study notes, slideshows, and announcements with custom audience controls.",
     coverImage: "/images/backpack-home-hero.jpg",
     content:
-      "<p><strong>Backpack Journal</strong> brings together campus announcements, instructor insights, and student reflections in one clean editorial space.</p><ul><li>Write formatted articles with headings, bold/italic emphasis, lists, and indentation, or import an existing text document.</li><li>Attach images, videos, downloadable documents, or multi-slide decks.</li><li>Choose exactly who sees each post—from public articles to organization-only updates or selected peers.</li></ul>",
+      "<p><strong>Backpack Journal</strong> brings together campus announcements, instructor insights, and student reflections in one clean editorial space.</p><ul><li>Write formatted articles with headings, bold/italic emphasis, lists, and indentation, or import an existing text document.</li><li>Attach images, videos, downloadable documents, or multi-slide decks.</li><li>Choose exactly who sees each post, from public articles to organization-only updates or selected peers.</li></ul>",
     category: "Announcement",
     tags: ["Backpack", "Community", "Guidelines"],
     authorId: "backpack_editorial",

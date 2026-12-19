@@ -2,8 +2,11 @@ import React, { useState, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { useAppContext } from "../../store/AppContext";
 import { useAuth } from "../../store/AuthContext";
+import { isUserOrgAdmin } from "../../lib/orgPermissions";
 import { Course, AttendanceRecord, AttendanceEntry, AttendanceStatus, AttendanceMode } from "../../types";
 import { generateId } from "../../lib/id";
+import { isEventLiveActive } from "../../lib/liveClass";
+import { resolveAttendanceSessionState } from "../../lib/attendanceSessionStatus";
 import { TeacherDutyModal } from "./TeacherDutyModal";
 import { ClassRollCallModal } from "./ClassRollCallModal";
 import { CustomAlert } from "./CustomAlert";
@@ -49,7 +52,16 @@ export const CourseAttendance: React.FC<CourseAttendanceProps> = ({
     enrollmentRequests,
     organizations,
     offlineRosterStudents,
+    scheduleEvents,
   } = useAppContext();
+
+  const isCourseRoomCurrentlyLive = useMemo(
+    () =>
+      scheduleEvents.some(
+        (evt) => evt.courseId === course.id && isEventLiveActive(evt),
+      ),
+    [scheduleEvents, course.id],
+  );
 
   // Enrolled student requests
   const enrolledStudentRequests = useMemo(() => {
@@ -62,13 +74,14 @@ export const CourseAttendance: React.FC<CourseAttendanceProps> = ({
   const isUserAssociatedWithCourse = useMemo(() => {
     if (!currentUser) return false;
     if (currentUser.role === "super_admin" || currentUser.role === "organization") return true;
+    if (isUserOrgAdmin(currentUser, organizations, orgMembers, course.orgId)) return true;
     const userOrg = organizations.find(
       (o) =>
         o.ownerId === currentUser.id ||
         o.id === currentUser.id ||
         (o.adminUserIds && o.adminUserIds.includes(currentUser.id))
     );
-    if (userOrg && course.orgId === userOrg.id) return true;
+    if (userOrg && (course.orgId === userOrg.id || course.orgId === userOrg.ownerId)) return true;
     if (
       course.instructorId === currentUser.id ||
       course.createdBy === currentUser.id ||
@@ -77,7 +90,7 @@ export const CourseAttendance: React.FC<CourseAttendanceProps> = ({
     if (enrolledStudentRequests.some((r) => r.userId === currentUser.id)) return true;
     if (course.enrolledStudentIds?.includes(currentUser.id)) return true;
     return false;
-  }, [currentUser, course, enrolledStudentRequests, organizations]);
+  }, [currentUser, course, enrolledStudentRequests, organizations, orgMembers]);
 
   // Active sub-tab: "physical", "online", "hybrid", or "all"
   const [activeMode, setActiveMode] = useState<AttendanceMode | "all">("all");
@@ -319,8 +332,17 @@ export const CourseAttendance: React.FC<CourseAttendanceProps> = ({
     }
   };
 
-  // Export current attendance records to CSV
-  const handleExportCSV = () => {
+  // Export attendance records (all or single session) to CSV
+  const exportRecordsToCsv = (
+    recordsToExport: AttendanceRecord[],
+    filename: string,
+  ) => {
+    const escapeCsvCell = (val: unknown) => {
+      const raw = String(val ?? "");
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+
     const headers = [
       "Date",
       "Mode",
@@ -339,8 +361,13 @@ export const CourseAttendance: React.FC<CourseAttendanceProps> = ({
 
     const rows: string[][] = [];
 
-    modeRecords.forEach((rec) => {
+    recordsToExport.forEach((rec) => {
       const currentMode = rec.mode || (activeMode === "all" ? "physical" : activeMode);
+      const recIdxInAll = modeRecords.findIndex((r) => r.id === rec.id);
+      const resolved = resolveAttendanceSessionState(rec, {
+        isRoomCurrentlyLive: isCourseRoomCurrentlyLive,
+        hasNewerSession: recIdxInAll > 0,
+      });
       if (rec.entries && rec.entries.length > 0) {
         rec.entries.forEach((e) => {
           rows.push([
@@ -348,15 +375,18 @@ export const CourseAttendance: React.FC<CourseAttendanceProps> = ({
             currentMode,
             rec.sessionTitle || "Class Session",
             rec.location || "Campus/Online",
-            `"${e.userName.replace(/"/g, '""')}"`,
+            e.userName,
             e.userEmail || "",
-            e.role,
+            e.participantRoleLabel || e.role,
             e.status,
             e.checkInTime || "",
-            e.checkOutTime || "",
+            e.checkOutTime ||
+              (resolved.isLive && e.activeInClass
+                ? "In Call"
+                : resolved.resolvedEndTime || ""),
             String(e.durationMinutes || 0),
             formatMins(e.durationMinutes || 0),
-            `"${(e.notes || "").replace(/"/g, '""')}"`,
+            e.notes || "",
           ]);
         });
       } else if (rec.records) {
@@ -380,19 +410,40 @@ export const CourseAttendance: React.FC<CourseAttendanceProps> = ({
       }
     });
 
-    const csvContent =
-      "data:text/csv;charset=utf-8," +
-      [headers.join(","), ...rows.map((e) => e.join(","))].join("\n");
-    const encodedUri = encodeURI(csvContent);
+    const csvLines = [
+      headers.map(escapeCsvCell).join(","),
+      ...rows.map((row) => row.map(escapeCsvCell).join(",")),
+    ];
+    const blob = new Blob([csvLines.join("\n")], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute(
-      "download",
-      `Backpack_${course.title.replace(/\s+/g, "_")}_${activeMode}_attendance.csv`
-    );
+    link.href = url;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportCSV = () => {
+    const courseSlug = course.title.replace(/[^a-zA-Z0-9_-]+/g, "_");
+    exportRecordsToCsv(
+      modeRecords,
+      `Backpack_${courseSlug}_${activeMode}_attendance.csv`,
+    );
+  };
+
+  const handleExportSessionCSV = (rec: AttendanceRecord) => {
+    const courseSlug = course.title.replace(/[^a-zA-Z0-9_-]+/g, "_");
+    const sessionSlug = (rec.sessionTitle || "session")
+      .replace(/[^a-zA-Z0-9_-]+/g, "_")
+      .slice(0, 40);
+    exportRecordsToCsv(
+      [rec],
+      `Backpack_${courseSlug}_${rec.date}_${sessionSlug}_attendance.csv`,
+    );
   };
 
   // Form State for Taking / Editing Attendance
@@ -843,9 +894,15 @@ export const CourseAttendance: React.FC<CourseAttendanceProps> = ({
             )}
           </div>
         ) : (
-          modeRecords.map((rec) => {
+          modeRecords.map((rec, recIdx) => {
             const isExpanded = expandedSessionId === rec.id;
             const entries = rec.entries || [];
+            const resolvedState = resolveAttendanceSessionState(rec, {
+              isRoomCurrentlyLive: isCourseRoomCurrentlyLive,
+              hasNewerSession: recIdx > 0,
+            });
+            const isSessionLive = resolvedState.isLive;
+            const displayEndTime = resolvedState.resolvedEndTime;
 
             // Filter entries by search and role
             const filteredEntries = entries.filter((e) => {
@@ -880,6 +937,11 @@ export const CourseAttendance: React.FC<CourseAttendanceProps> = ({
                       <span className="text-xs font-bold font-mono tabular-nums text-slate-700 dark:text-slate-300 flex items-center">
                         <Calendar className="w-3.5 h-3.5 mr-1 text-[#0078d4]" />
                         {rec.date}
+                        {rec.startTime
+                          ? ` · ${rec.startTime}${!isSessionLive && displayEndTime ? ` – ${displayEndTime}` : ""}`
+                          : !isSessionLive && displayEndTime
+                          ? ` · Ended ${displayEndTime}`
+                          : ""}
                       </span>
 
                       <span className="text-slate-300 dark:text-slate-600">·</span>
@@ -907,15 +969,19 @@ export const CourseAttendance: React.FC<CourseAttendanceProps> = ({
                           : "Physical In-Person"}
                       </span>
 
-                      {rec.sessionStatus && (
+                      {(rec.sessionStatus || displayEndTime) && (
                         <span
                           className={`text-[10px] font-bold px-2 py-0.5 rounded-md uppercase tracking-wider ${
-                            rec.sessionStatus === "live"
+                            isSessionLive
                               ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20"
                               : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400"
                           }`}
                         >
-                          {rec.sessionStatus === "live" ? "Live Session" : "Ended"}
+                          {isSessionLive
+                            ? "Live Session"
+                            : displayEndTime
+                            ? `Ended · ${displayEndTime}`
+                            : "Ended"}
                         </span>
                       )}
 
@@ -970,7 +1036,7 @@ export const CourseAttendance: React.FC<CourseAttendanceProps> = ({
                   <div className="flex items-center space-x-2 shrink-0">
                     {!isStudent && isUserAssociatedWithCourse && (
                       <>
-                        {rec.sessionStatus === "live" && (
+                        {isSessionLive && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -983,6 +1049,18 @@ export const CourseAttendance: React.FC<CourseAttendanceProps> = ({
                             Roll Call / End Class
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleExportSessionCSV(rec);
+                          }}
+                          className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          title="Export this session's attendance as CSV"
+                        >
+                          <Download className="w-3.5 h-3.5 text-[#0078d4] dark:text-[#04a4ec]" />
+                          <span>Export CSV</span>
+                        </button>
                         <button
                           type="button"
                           onClick={(e) => {
@@ -1047,9 +1125,13 @@ export const CourseAttendance: React.FC<CourseAttendanceProps> = ({
                           <span>
                             Out:{" "}
                             <strong>
-                              {rec.instructorEngagement.activeInClass && !rec.instructorEngagement.checkOutTime
+                              {isSessionLive &&
+                              rec.instructorEngagement.activeInClass &&
+                              !rec.instructorEngagement.checkOutTime
                                 ? "Teaching Now"
-                                : rec.instructorEngagement.checkOutTime || "N/A"}
+                                : rec.instructorEngagement.checkOutTime ||
+                                  displayEndTime ||
+                                  "N/A"}
                             </strong>
                           </span>
                           <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-800 dark:text-amber-300 font-extrabold">
@@ -1140,9 +1222,9 @@ export const CourseAttendance: React.FC<CourseAttendanceProps> = ({
                                     {e.checkInTime || "--:--"}
                                   </td>
                                   <td className="py-2.5 pr-2 text-slate-700 dark:text-slate-300 font-mono tabular-nums">
-                                    {e.activeInClass && !e.checkOutTime
+                                    {isSessionLive && e.activeInClass && !e.checkOutTime
                                       ? "In Class"
-                                      : e.checkOutTime || "--:--"}
+                                      : e.checkOutTime || displayEndTime || "--:--"}
                                   </td>
                                   <td className="py-2.5 pr-2 font-mono tabular-nums">
                                     <span className="font-extrabold text-[#0078d4] dark:text-[#04a4ec]">

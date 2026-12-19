@@ -158,7 +158,7 @@ export function analyzePaystackError(
       code: "PAYSTACK_AUTH_INVALID_KEY",
       category: "AUTHENTICATION_ERROR",
       severity: "CRITICAL",
-      detailedReason: `Paystack rejected the Authorization secret key on ${endpoint}. HTTP ${httpStatus} returned with message: "${responseBody.message || "Invalid Key"}".`,
+      detailedReason: `Paystack rejected the Authorisation secret key on ${endpoint}. HTTP ${httpStatus} returned with message: "${responseBody.message || "Invalid Key"}".`,
       actionableSteps: [
         `Ensure PAYSTACK_TEST_SECRET_KEY is defined in your environment (.env).`,
         `Verify you are passing the Secret Key ('sk_test_...'), NOT the Public Key ('pk_...').`,
@@ -222,7 +222,7 @@ export function analyzePaystackError(
         code: "PAYSTACK_SUBACCOUNT_INVALID_BANK",
         category: "BANK_SETTLEMENT_ERROR",
         severity: "ERROR",
-        detailedReason: `The settlement bank code '${requestPayload.settlement_bank || requestPayload.bank_code}' is not recognized by Paystack.`,
+        detailedReason: `The settlement bank code '${requestPayload.settlement_bank || requestPayload.bank_code}' is not recognised by Paystack.`,
         actionableSteps: [
           "Refresh the bank list using the Bank dropdown to retrieve current Paystack bank codes.",
           "Ensure the CBN/NIBSS 3-digit bank code (e.g. '058' for GTBank, '057' for Zenith) is used.",

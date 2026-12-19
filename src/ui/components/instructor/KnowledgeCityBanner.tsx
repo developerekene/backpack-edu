@@ -68,12 +68,12 @@ export const KnowledgeCityBanner: React.FC<KnowledgeCityBannerProps> = ({
             </div>
             <h3 className="text-sm sm:text-base font-bold text-white mt-1.5 leading-snug">
               {variant === "instructor"
-                ? "Looking to upload individual freelance courses without an organization?"
+                ? "Looking to upload individual freelance courses without an organisation?"
                 : "Looking to buy individual self-paced courses or masterclasses?"}
             </h3>
             <p className="text-xs text-slate-300 max-w-xl mt-1 leading-relaxed">
               {variant === "instructor"
-                ? "Backpack is reserved for accredited organizations and institutions. Independent instructors can publish, monetize, and sell courses freely on Knowledge City."
+                ? "Backpack is reserved for accredited organisations and institutions. Independent instructors can publish, monetise, and sell courses freely on Knowledge City."
                 : "Backpack handles institutional and organization-backed cohorts. For individual a-la-carte learning with immediate access, visit Knowledge City."}
             </p>
           </div>

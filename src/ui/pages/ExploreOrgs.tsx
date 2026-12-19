@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect } from "react";
+import { buildLoginRedirectUrl } from "../../lib/authRedirect";
 import { useAppContext } from "../../store/AppContext";
 import { useAuth } from "../../store/AuthContext";
 import {
@@ -26,10 +27,20 @@ import { CourseDonationModal } from "../components/CourseDonationModal";
 import { CustomAlert } from "../components/CustomAlert";
 import { Pagination } from "../components/Pagination";
 import { KnowledgeCityBanner } from "../components/instructor/KnowledgeCityBanner";
+import Footer from "../components/Footer";
 import { Course, Organization, OrgMember } from "../../types";
+import {
+  COMPREHENSIVE_QUALIFICATION_TYPES,
+  getQualificationTypeLabel,
+  isCustomQualificationType,
+} from "../../lib/qualifications";
 import { generateId } from "../../lib/id";
 import { getEffectivePrice, formatPriceWithDecimals } from "../../lib/price";
 import { isCourseApproved } from "../../lib/approval";
+import {
+  isOrgAccreditationVerified,
+  isOrgRegistrationVerified,
+} from "../../lib/orgVerification";
 
 const COURSES_PER_PAGE = 10;
 
@@ -378,12 +389,16 @@ const ExploreOrgs = () => {
 
       // Qualification Type check
       if (selectedQualType !== "all") {
-        if (course.qualificationType !== selectedQualType) return false;
+        if (selectedQualType === "other") {
+          if (!isCustomQualificationType(course.qualificationType)) return false;
+        } else if (course.qualificationType !== selectedQualType) {
+          return false;
+        }
       }
 
       // Accreditation filter check
       if (onlyAccredited) {
-        if (!org?.isAccredited) return false;
+        if (!isOrgAccreditationVerified(org)) return false;
       }
 
       // Instructor filter check
@@ -450,7 +465,7 @@ const ExploreOrgs = () => {
         if (!matchesName && !matchesDesc && !matchesLoc && !matchesAccr)
           return false;
       }
-      if (onlyAccredited && !org.isAccredited) return false;
+      if (onlyAccredited && !isOrgAccreditationVerified(org)) return false;
       return true;
     });
   }, [activeOrganizations, searchQuery, onlyAccredited]);
@@ -472,7 +487,7 @@ const ExploreOrgs = () => {
     notes?: string,
   ) => {
     if (!currentUser) {
-      navigate("/login");
+      navigate(buildLoginRedirectUrl(`/course/${course.id}`));
       return;
     }
     if (currentUser.role !== "student") {
@@ -482,9 +497,14 @@ const ExploreOrgs = () => {
       id: generateId("req"),
       userId: currentUser.id,
       userName: currentUser.name,
+      userEmail: currentUser.email,
       orgId: course.orgId,
       courseId: course.id,
       courseTitle: course.title,
+      ...(course.basicClassId ? { basicClassId: course.basicClassId } : {}),
+      ...(course.basicClassName ? { basicClassName: course.basicClassName } : {}),
+      ...(course.basicArmId ? { basicArmId: course.basicArmId } : {}),
+      ...(course.basicArmName ? { basicArmName: course.basicArmName } : {}),
       status: "pending",
       paymentMethod,
       documents,
@@ -503,8 +523,8 @@ const ExploreOrgs = () => {
     e.stopPropagation();
     setAlertConfig({
       isOpen: true,
-      title: "Delete Organization Permanently?",
-      message: `Are you sure you want to delete "${orgName}"? Deleted organizations will no longer appear in the catalog.`,
+      title: "Delete Organisation Permanently?",
+      message: `Are you sure you want to delete "${orgName}"? Deleted organisations will no longer appear in the catalogue.`,
       type: "danger",
       onConfirm: async () => {
         await deleteOrganization(orgId);
@@ -517,7 +537,7 @@ const ExploreOrgs = () => {
     activeTab === "courses"
       ? "Search courses by title, qualification, or instructor..."
       : activeTab === "organizations"
-        ? "Search organizations by name, location, or accreditation..."
+        ? "Search organisations by name, location, or accreditation..."
         : "Search instructors by name, specialty, department, or location...";
 
   return (
@@ -568,7 +588,7 @@ const ExploreOrgs = () => {
             }`}
           >
             <Building className="w-3.5 h-3.5 sm:w-4 sm:h-4 mr-1.5 sm:mr-2 shrink-0" />
-            <span>Organizations ({activeOrganizations.length})</span>
+            <span>Organisations ({activeOrganizations.length})</span>
           </button>
           <button
             type="button"
@@ -661,12 +681,11 @@ const ExploreOrgs = () => {
                 className="w-full bg-[#f8fafd] dark:bg-[#132838] border border-[#d6e9f8] dark:border-[#1e3a52] rounded-xl px-3.5 sm:px-4 py-2.5 sm:py-3 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30 focus:border-[#0078d4] text-sm"
               >
                 <option value="all">All Qualifications</option>
-                <option value="bachelors">Bachelor's Degree</option>
-                <option value="masters">Master's Degree</option>
-                <option value="doctorate">Doctorate Degree</option>
-                <option value="diploma">Diploma</option>
-                <option value="certificate">Certificate</option>
-                <option value="professional">Professional</option>
+                {COMPREHENSIVE_QUALIFICATION_TYPES.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.shortLabel}
+                  </option>
+                ))}
               </select>
             </div>
           )}
@@ -780,11 +799,17 @@ const ExploreOrgs = () => {
                           </span>
                         ) : course.qualificationType ? (
                           <span className="inline-flex items-center px-2.5 py-0.5 bg-[#d6e9f8]/60 dark:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec] rounded-full text-xs font-bold border border-[#b8daf4] dark:border-[#254b68] uppercase">
-                            {course.qualificationType}
+                            {getQualificationTypeLabel(course.qualificationType)}
                           </span>
                         ) : null}
 
-                        {org?.isAccredited && (
+                        {isOrgRegistrationVerified(org) && (
+                          <span className="inline-flex items-center px-2.5 py-0.5 bg-sky-500/10 text-sky-600 dark:text-sky-400 rounded-full text-xs font-bold border border-sky-500/20">
+                            <ShieldCheck className="w-3 h-3 mr-1 text-sky-500 shrink-0" />{" "}
+                            Registered
+                          </span>
+                        )}
+                        {isOrgAccreditationVerified(org) && (
                           <span className="inline-flex items-center px-2.5 py-0.5 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 rounded-full text-xs font-bold border border-emerald-500/20">
                             <Award className="w-3 h-3 mr-1 text-emerald-500 shrink-0" />{" "}
                             Accredited
@@ -839,7 +864,7 @@ const ExploreOrgs = () => {
                           {course.paymentTermsAllowed === "installment" ||
                           course.paymentTermsAllowed === "both" ? (
                             <div className="text-[10px] uppercase font-semibold text-[#0078d4] dark:text-[#04a4ec]">
-                              Installments Available
+                              Instalments Available
                             </div>
                           ) : null}
                         </div>
@@ -878,7 +903,7 @@ const ExploreOrgs = () => {
                               type="button"
                               onClick={() => {
                                 if (!currentUser) {
-                                  navigate("/login");
+                                  navigate(buildLoginRedirectUrl(`/course/${course.id}`));
                                   return;
                                 }
                                 if (currentUser.role === "instructor") {
@@ -886,7 +911,7 @@ const ExploreOrgs = () => {
                                     isOpen: true,
                                     title: "Instructor Account Restriction",
                                     message:
-                                      "Instructor accounts cannot apply or enroll in courses to learn. Switch to a Student account if eligible.",
+                                      "Instructor accounts cannot apply or enrol in courses to learn. Switch to a Student account if eligible.",
                                     type: "info",
                                   });
                                   return;
@@ -894,9 +919,9 @@ const ExploreOrgs = () => {
                                 if (currentUser.role === "organization") {
                                   setAlertConfig({
                                     isOpen: true,
-                                    title: "Organization Account Restriction",
+                                    title: "Organisation Account Restriction",
                                     message:
-                                      "Organization accounts cannot apply for courses as students.",
+                                      "Organisation accounts cannot apply for courses as students.",
                                     type: "info",
                                   });
                                   return;
@@ -950,10 +975,10 @@ const ExploreOrgs = () => {
             <div className="bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 sm:p-12 text-center">
               <Building className="w-10 h-10 sm:w-12 sm:h-12 mx-auto mb-3 text-slate-400" />
               <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white mb-1">
-                No organizations found
+                No organisations found
               </h3>
               <p className="text-slate-500 dark:text-slate-400 text-sm">
-                No active organizations match your search filters.
+                No active organisations match your search filters.
               </p>
             </div>
           ) : (
@@ -976,7 +1001,13 @@ const ExploreOrgs = () => {
                           <Building className="w-5 h-5 sm:w-6 sm:h-6 text-[#0078d4] dark:text-[#04a4ec] group-hover:text-white transition-colors" />
                         </div>
                         <div className="flex items-center gap-2">
-                          {org.isAccredited && (
+                          {isOrgRegistrationVerified(org) && (
+                            <span className="px-2.5 py-1 bg-sky-500/10 text-sky-600 dark:text-sky-400 rounded-full text-xs font-bold border border-sky-500/20 flex items-center">
+                              <ShieldCheck className="w-3.5 h-3.5 mr-1 shrink-0" />{" "}
+                              Registered
+                            </span>
+                          )}
+                          {isOrgAccreditationVerified(org) && (
                             <span className="px-2.5 py-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 rounded-full text-xs font-bold border border-emerald-500/20 flex items-center">
                               <Award className="w-3.5 h-3.5 mr-1 shrink-0" />{" "}
                               Accredited
@@ -988,7 +1019,7 @@ const ExploreOrgs = () => {
                               onClick={(e) =>
                                 handleDeleteOrg(e, org.id, org.name)
                               }
-                              title="Delete Organization"
+                              title="Delete Organisation"
                               className="p-1.5 text-slate-400 hover:text-red-500 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 transition cursor-pointer"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -1247,6 +1278,10 @@ const ExploreOrgs = () => {
         onConfirm={alertConfig.onConfirm}
         onCancel={() => setAlertConfig((prev) => ({ ...prev, isOpen: false }))}
       />
+
+      <div className="pt-10">
+        <Footer />
+      </div>
     </div>
   );
 };

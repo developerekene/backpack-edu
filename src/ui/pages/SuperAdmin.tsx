@@ -3,6 +3,7 @@ import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
+import { APP_VERSION } from "../../lib/appVersion";
 import { useEventContext, type AppEvent } from "../../store/EventContext";
 import { useBlogContext } from "../../store/BlogContext";
 import type {
@@ -21,7 +22,14 @@ import {
   isSuperAdminUser,
 } from "../../lib/approval";
 import { sanitizeBlogHtml } from "../../lib/blogStore";
-import { EventDetailsModel } from "../components/EventDetailsModel";
+import { getEventDetailsPath } from "../../lib/eventMeta";
+import {
+  hasAnyOrgKycVerified,
+  hasOrgAccreditationSubmission,
+  hasOrgRegistrationSubmission,
+  isOrgAccreditationVerified,
+  isOrgRegistrationVerified,
+} from "../../lib/orgVerification";
 import {
   ShieldCheck,
   ShieldAlert,
@@ -100,13 +108,17 @@ export const SuperAdmin: React.FC = () => {
   const isSuperAdmin = isSuperAdminUser(currentUser);
 
   // Active tab derived directly from URL query ?tab=users|courses|events|blogs|reports|appeals
-  const tabParam = searchParams.get("tab") as AdminTab | null;
+  const rawTabParam = searchParams.get("tab");
+  const normalizedTabParam =
+    rawTabParam === "journal" || rawTabParam === "journals"
+      ? "blogs"
+      : (rawTabParam as AdminTab | null);
   const activeTab: AdminTab =
-    tabParam &&
+    normalizedTabParam &&
     ["users", "courses", "events", "blogs", "reports", "appeals"].includes(
-      tabParam,
+      normalizedTabParam,
     )
-      ? tabParam
+      ? normalizedTabParam
       : "users";
 
   const switchTab = (tab: AdminTab) => {
@@ -189,7 +201,6 @@ export const SuperAdmin: React.FC = () => {
   // Selected user drawer & preview modals
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [previewCourse, setPreviewCourse] = useState<Course | null>(null);
-  const [previewEvent, setPreviewEvent] = useState<AppEvent | null>(null);
 
   // User moderation modals
   const [suspendModalUser, setSuspendModalUser] = useState<User | null>(null);
@@ -267,7 +278,7 @@ export const SuperAdmin: React.FC = () => {
         const creator = allPlatformUsers.find((u) => u.id === createdById);
         if (creator?.name) return creator.name;
       }
-      return "Independent / Organization";
+      return "Independent / Organisation";
     },
     [organizations, allPlatformUsers],
   );
@@ -353,8 +364,12 @@ export const SuperAdmin: React.FC = () => {
       if (statusFilter === "suspended" && !u.isSuspended) return false;
       if (statusFilter === "active" && u.isSuspended) return false;
 
-      if (kycFilter === "verified" && !u.kycVerified) return false;
-      if (kycFilter === "unverified" && u.kycVerified) return false;
+      const userHasVerifiedKyc =
+        u.role === "organization"
+          ? hasAnyOrgKycVerified(u)
+          : Boolean(u.kycVerified);
+      if (kycFilter === "verified" && !userHasVerifiedKyc) return false;
+      if (kycFilter === "unverified" && userHasVerifiedKyc) return false;
 
       return true;
     });
@@ -664,7 +679,7 @@ export const SuperAdmin: React.FC = () => {
     try {
       await deleteCourse(deleteCourseTarget.id);
       showFeedback(
-        `Course "${deleteCourseTarget.title}" and all linked enrollments & materials deleted.`,
+        `Course "${deleteCourseTarget.title}" and all linked enrolments & materials deleted.`,
       );
       if (previewCourse?.id === deleteCourseTarget.id) {
         setPreviewCourse(null);
@@ -714,9 +729,6 @@ export const SuperAdmin: React.FC = () => {
     try {
       await deleteEvent(deleteEventTarget.id);
       showFeedback(`Event "${deleteEventTarget.title}" permanently deleted.`);
-      if (previewEvent?.id === deleteEventTarget.id) {
-        setPreviewEvent(null);
-      }
       setDeleteEventTarget(null);
     } catch (err: any) {
       showError("Failed to delete event: " + (err?.message || "Unknown error"));
@@ -725,19 +737,19 @@ export const SuperAdmin: React.FC = () => {
     }
   };
 
-  // Blog Governance handlers
+  // Journal Governance handlers
   const handleApproveBlog = async (post: BlogPost) => {
     setBusyActionId(post.id);
     try {
       await approvePost(post.id);
-      showFeedback(`Approved blog post "${post.title || "Untitled"}" for public journal.`);
+      showFeedback(`Approved journal post "${post.title || "Untitled"}" for public journal.`);
       if (previewBlog?.id === post.id) {
         setPreviewBlog((prev) =>
           prev ? { ...prev, approvalStatus: "approved" } : null,
         );
       }
     } catch (err: any) {
-      showError("Failed to approve blog post: " + (err?.message || "Unknown error"));
+      showError("Failed to approve journal post: " + (err?.message || "Unknown error"));
     } finally {
       setBusyActionId(null);
     }
@@ -751,7 +763,7 @@ export const SuperAdmin: React.FC = () => {
         rejectBlogTarget.id,
         rejectBlogReason.trim() || undefined,
       );
-      showFeedback(`Declined blog post "${rejectBlogTarget.title || "Untitled"}".`);
+      showFeedback(`Declined journal post "${rejectBlogTarget.title || "Untitled"}".`);
       if (previewBlog?.id === rejectBlogTarget.id) {
         setPreviewBlog((prev) =>
           prev
@@ -766,7 +778,7 @@ export const SuperAdmin: React.FC = () => {
       setRejectBlogTarget(null);
       setRejectBlogReason("");
     } catch (err: any) {
-      showError("Failed to decline blog post: " + (err?.message || "Unknown error"));
+      showError("Failed to decline journal post: " + (err?.message || "Unknown error"));
     } finally {
       setBusyActionId(null);
     }
@@ -777,13 +789,13 @@ export const SuperAdmin: React.FC = () => {
     setBusyActionId(deleteBlogTarget.id);
     try {
       await deletePost(deleteBlogTarget.id);
-      showFeedback(`Blog post "${deleteBlogTarget.title || "Untitled"}" deleted.`);
+      showFeedback(`Journal post "${deleteBlogTarget.title || "Untitled"}" deleted.`);
       if (previewBlog?.id === deleteBlogTarget.id) {
         setPreviewBlog(null);
       }
       setDeleteBlogTarget(null);
     } catch (err: any) {
-      showError("Failed to delete blog post: " + (err?.message || "Unknown error"));
+      showError("Failed to delete journal post: " + (err?.message || "Unknown error"));
     } finally {
       setBusyActionId(null);
     }
@@ -842,7 +854,7 @@ export const SuperAdmin: React.FC = () => {
           Restricted Access
         </h2>
         <p className="text-slate-600 dark:text-slate-400 max-w-md mb-6">
-          You must be logged in with an authorized platform administrator account
+          You must be logged in with an authorised platform administrator account
           to access user management and platform control tools.
         </p>
       </div>
@@ -879,11 +891,16 @@ export const SuperAdmin: React.FC = () => {
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-gradient-to-r from-slate-900 via-sky-950 to-slate-900 text-white p-6 rounded-2xl shadow-xl border border-sky-900/40">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
-            Backpack Platform Governance
-          </h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+              Backpack Platform Governance
+            </h1>
+            <span className="text-[11px] font-semibold text-sky-200/90 bg-white/10 border border-white/15 px-2.5 py-0.5 rounded-lg">
+              Version {APP_VERSION}
+            </span>
+          </div>
           <p className="text-slate-300 text-sm mt-1">
-            Complete backend account directory, cascade deletions, suspension
+            Complete platform account directory, cascade deletions, suspension
             appeals, and course &amp; event approval gate.
           </p>
         </div>
@@ -1075,7 +1092,7 @@ export const SuperAdmin: React.FC = () => {
           }`}
         >
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-2">
-            <span className="text-xs font-semibold">Pending Blogs</span>
+            <span className="text-xs font-semibold">Pending Journal</span>
             <Newspaper className="w-4 h-4 text-cyan-500" />
           </div>
           <p className="text-2xl font-bold text-cyan-600 dark:text-cyan-400">
@@ -1172,7 +1189,7 @@ export const SuperAdmin: React.FC = () => {
           }`}
         >
           <Newspaper className="w-4 h-4" />
-          <span>Blogs ({metrics.totalBlogs})</span>
+          <span>Journal ({metrics.totalBlogs})</span>
           {metrics.pendingBlogs > 0 && (
             <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500 text-slate-950">
               {metrics.pendingBlogs} pending
@@ -1260,7 +1277,7 @@ export const SuperAdmin: React.FC = () => {
                 <option value="all">All Roles</option>
                 <option value="student">Student</option>
                 <option value="instructor">Instructor</option>
-                <option value="organization">Organization</option>
+                <option value="organization">Organisation</option>
                 <option value="super_admin">Super Admin</option>
               </select>
 
@@ -1409,7 +1426,60 @@ export const SuperAdmin: React.FC = () => {
                         </td>
 
                         <td className="px-4 py-3.5 text-xs">
-                          {u.kycVerified ? (
+                          {u.role === "organization" ? (
+                            (() => {
+                              const regSub = hasOrgRegistrationSubmission(u);
+                              const accSub = hasOrgAccreditationSubmission(u);
+                              const regVer = isOrgRegistrationVerified(u);
+                              const accVer = isOrgAccreditationVerified(u);
+                              if (!regSub && !accSub) {
+                                return (
+                                  <span className="text-slate-400 dark:text-slate-500 font-medium">
+                                    No KYC Submitted
+                                  </span>
+                                );
+                              }
+                              return (
+                                <div className="space-y-1">
+                                  {regSub && (
+                                    <div className="flex items-center space-x-1">
+                                      {regVer ? (
+                                        <span className="inline-flex items-center space-x-1 text-emerald-600 dark:text-emerald-400 font-medium">
+                                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                          <span>Reg: Verified</span>
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center space-x-1 text-amber-600 dark:text-amber-400 font-medium">
+                                          <Clock className="w-3.5 h-3.5 shrink-0" />
+                                          <span>Reg: Pending</span>
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                  {accSub && (
+                                    <div className="flex items-center space-x-1">
+                                      {accVer ? (
+                                        <span className="inline-flex items-center space-x-1 text-emerald-600 dark:text-emerald-400 font-medium">
+                                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                          <span>Accred: Verified</span>
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center space-x-1 text-amber-600 dark:text-amber-400 font-medium">
+                                          <Clock className="w-3.5 h-3.5 shrink-0" />
+                                          <span>Accred: Pending</span>
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                  {u.registrationId && (
+                                    <div className="text-[10px] text-slate-400">
+                                      ID: {u.registrationId}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()
+                          ) : u.kycVerified ? (
                             <span className="inline-flex items-center space-x-1 text-emerald-600 dark:text-emerald-400 font-medium">
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               <span>Verified</span>
@@ -1419,11 +1489,6 @@ export const SuperAdmin: React.FC = () => {
                               <Clock className="w-3.5 h-3.5" />
                               <span>Unverified</span>
                             </span>
-                          )}
-                          {u.registrationId && (
-                            <div className="text-[10px] text-slate-400 mt-0.5">
-                              Reg: {u.registrationId}
-                            </div>
                           )}
                         </td>
 
@@ -1479,24 +1544,22 @@ export const SuperAdmin: React.FC = () => {
 
                             {!isSuper && !isSelf && (
                               <>
-                                {(u.role === "organization" ||
-                                  Boolean(u.registrationId) ||
-                                  Boolean(u.kycDocumentUrl)) && (
+                                {hasOrgRegistrationSubmission(u) && (
                                   <button
                                     onClick={async () => {
-                                      const nextVerified = !u.kycVerified;
+                                      const nextVerified = !isOrgRegistrationVerified(u);
                                       setBusyActionId(u.id);
                                       try {
-                                        await verifyOrganizationKyc(u.id, nextVerified);
+                                        await verifyOrganizationKyc(u.id, nextVerified, "registration");
                                         showFeedback(
                                           nextVerified
-                                            ? `${u.name} has been verified by Super Admin.`
-                                            : `${u.name} verification has been revoked.`,
+                                            ? `${u.name} legal registration verified by Super Admin.`
+                                            : `${u.name} legal registration verification revoked.`,
                                         );
                                       } catch (err: any) {
                                         showError(
                                           err?.message ||
-                                            "Failed to update verification status.",
+                                            "Failed to update registration verification status.",
                                         );
                                       } finally {
                                         setBusyActionId(null);
@@ -1504,17 +1567,53 @@ export const SuperAdmin: React.FC = () => {
                                     }}
                                     disabled={busyActionId === u.id}
                                     title={
-                                      u.kycVerified
-                                        ? "Revoke Organization Verification"
-                                        : "Verify Organization KYC"
+                                      isOrgRegistrationVerified(u)
+                                        ? "Revoke Legal Registration Verification"
+                                        : "Verify Legal Registration KYC"
                                     }
                                     className={`p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-50 ${
-                                      u.kycVerified
+                                      isOrgRegistrationVerified(u)
                                         ? "text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
                                         : "text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-950/40"
                                     }`}
                                   >
                                     <ShieldCheck className="w-4 h-4" />
+                                  </button>
+                                )}
+                                {hasOrgAccreditationSubmission(u) && (
+                                  <button
+                                    onClick={async () => {
+                                      const nextVerified = !isOrgAccreditationVerified(u);
+                                      setBusyActionId(u.id);
+                                      try {
+                                        await verifyOrganizationKyc(u.id, nextVerified, "accreditation");
+                                        showFeedback(
+                                          nextVerified
+                                            ? `${u.name} accreditation verified by Super Admin.`
+                                            : `${u.name} accreditation verification revoked.`,
+                                        );
+                                      } catch (err: any) {
+                                        showError(
+                                          err?.message ||
+                                            "Failed to update accreditation verification status.",
+                                        );
+                                      } finally {
+                                        setBusyActionId(null);
+                                      }
+                                    }}
+                                    disabled={busyActionId === u.id}
+                                    title={
+                                      isOrgAccreditationVerified(u)
+                                        ? "Revoke Accreditation Verification"
+                                        : "Verify Accreditation KYC"
+                                    }
+                                    className={`p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-50 ${
+                                      isOrgAccreditationVerified(u)
+                                        ? "text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                                        : "text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40"
+                                    }`}
+                                  >
+                                    <GraduationCap className="w-4 h-4" />
                                   </button>
                                 )}
 
@@ -1568,7 +1667,7 @@ export const SuperAdmin: React.FC = () => {
               <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
-                placeholder="Search all platform courses by title, organization, instructor, or category..."
+                placeholder="Search all platform courses by title, organisation, instructor, or category..."
                 value={courseSearch}
                 onChange={(e) => setCourseSearch(e.target.value)}
                 className="w-full pl-10 pr-4 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/40 dark:text-white"
@@ -1604,7 +1703,7 @@ export const SuperAdmin: React.FC = () => {
                 No courses match your current filter
               </p>
               <p className="text-xs text-slate-400 mt-1">
-                Courses created by organizations and instructors across the
+                Courses created by organisations and instructors across the
                 platform appear here for review.
               </p>
             </div>
@@ -1614,7 +1713,7 @@ export const SuperAdmin: React.FC = () => {
                 <thead className="bg-slate-100/70 dark:bg-slate-900/60 text-slate-600 dark:text-slate-400 text-xs font-semibold uppercase tracking-wider border-b border-slate-200/80 dark:border-slate-700/80">
                   <tr>
                     <th className="px-4 py-3.5">Course</th>
-                    <th className="px-4 py-3.5">Organization &amp; Creator</th>
+                    <th className="px-4 py-3.5">Organisation &amp; Creator</th>
                     <th className="px-4 py-3.5">Curriculum &amp; Fee</th>
                     <th className="px-4 py-3.5">Approval Status</th>
                     <th className="px-4 py-3.5 text-right">Actions</th>
@@ -1773,7 +1872,7 @@ export const SuperAdmin: React.FC = () => {
               <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
-                placeholder="Search all platform events by title, organization, subject, facilitator, or location..."
+                placeholder="Search all platform events by title, organisation, subject, facilitator, or location..."
                 value={eventSearch}
                 onChange={(e) => setEventSearch(e.target.value)}
                 className="w-full pl-10 pr-4 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/40 dark:text-white"
@@ -1819,7 +1918,7 @@ export const SuperAdmin: React.FC = () => {
                 No events match your current filter
               </p>
               <p className="text-xs text-slate-400 mt-1">
-                Go Live and Private events created by organizations across the
+                Go Live and Private events created by organisations across the
                 platform appear here for review.
               </p>
             </div>
@@ -1829,7 +1928,7 @@ export const SuperAdmin: React.FC = () => {
                 <thead className="bg-slate-100/70 dark:bg-slate-900/60 text-slate-600 dark:text-slate-400 text-xs font-semibold uppercase tracking-wider border-b border-slate-200/80 dark:border-slate-700/80">
                   <tr>
                     <th className="px-4 py-3.5">Event</th>
-                    <th className="px-4 py-3.5">Organization &amp; Host</th>
+                    <th className="px-4 py-3.5">Organisation &amp; Host</th>
                     <th className="px-4 py-3.5">Schedule &amp; Mode</th>
                     <th className="px-4 py-3.5">Approval Status</th>
                     <th className="px-4 py-3.5 text-right">Actions</th>
@@ -1889,7 +1988,7 @@ export const SuperAdmin: React.FC = () => {
                             </span>
                           </div>
                           <div className="text-slate-500 dark:text-slate-400 mt-0.5 truncate max-w-[200px]">
-                            Creator: {evt.createdBy?.name || "Organization"}
+                            Creator: {evt.createdBy?.name || "Organisation"}
                           </div>
                         </td>
 
@@ -1934,7 +2033,7 @@ export const SuperAdmin: React.FC = () => {
                           <div className="flex items-center justify-end space-x-1.5">
                             <button
                               type="button"
-                              onClick={() => setPreviewEvent(evt)}
+                              onClick={() => navigate(getEventDetailsPath(evt.id))}
                               className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-sky-50 hover:text-sky-600 dark:hover:bg-sky-950/40 dark:hover:text-sky-300 transition inline-flex items-center space-x-1 cursor-pointer"
                             >
                               <Eye className="w-3.5 h-3.5" />
@@ -1990,7 +2089,7 @@ export const SuperAdmin: React.FC = () => {
       )}
 
       {/* ============================================================ */}
-      {/* TAB: BLOGS APPROVAL GATE                                     */}
+      {/* TAB: JOURNAL APPROVAL GATE                                   */}
       {/* ============================================================ */}
       {activeTab === "blogs" && (
         <div className="bg-white dark:bg-slate-800/80 rounded-2xl border border-slate-200/80 dark:border-slate-700/80 shadow-sm overflow-hidden">
@@ -1999,7 +2098,7 @@ export const SuperAdmin: React.FC = () => {
               <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
-                placeholder="Search blog posts by title, author, organization, or topic..."
+                placeholder="Search journal posts by title, author, organisation, or topic..."
                 value={blogSearch}
                 onChange={(e) => setBlogSearch(e.target.value)}
                 className="w-full pl-10 pr-4 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/40 dark:text-white"
@@ -2029,7 +2128,7 @@ export const SuperAdmin: React.FC = () => {
           {filteredBlogs.length === 0 ? (
             <div className="p-12 text-center text-slate-500 dark:text-slate-400">
               <Newspaper className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600 mb-2" />
-              <p className="font-semibold text-base">No matching blog posts found</p>
+              <p className="font-semibold text-base">No matching journal posts found</p>
             </div>
           ) : (
             <div className="divide-y divide-slate-200/70 dark:divide-slate-700/70">
@@ -2057,7 +2156,7 @@ export const SuperAdmin: React.FC = () => {
                           {post.category || "General"}
                         </span>
                         <span className="text-[11px] text-slate-400">
-                          {post.postKind === "organization" ? "Organization" : "Personal"} · {post.visibility}
+                          {post.postKind === "organization" ? "Organisation" : "Personal"} · {post.visibility}
                         </span>
                       </div>
 
@@ -2172,7 +2271,7 @@ export const SuperAdmin: React.FC = () => {
                 <option value="all">All Targets</option>
                 <option value="course">Courses</option>
                 <option value="event">Events</option>
-                <option value="blog">Blogs</option>
+                <option value="blog">Journal</option>
                 <option value="user">Accounts</option>
               </select>
             </div>
@@ -2213,7 +2312,7 @@ export const SuperAdmin: React.FC = () => {
                           {getAbuseReportStatusLabel(rep.status)}
                         </span>
                         <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-semibold uppercase">
-                          {rep.targetType}
+                          {(rep.targetType as string) === "blog" ? "journal" : rep.targetType}
                         </span>
                         <span className="px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-semibold">
                           {rep.category.replace("_", " ")}
@@ -2624,60 +2723,165 @@ export const SuperAdmin: React.FC = () => {
                         : "N/A"}
                     </span>
                   </div>
-                  <div className="bg-slate-50 dark:bg-slate-900/40 p-3 rounded-xl border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2">
-                    <div>
-                      <span className="text-slate-400 block mb-0.5">
-                        KYC Status
-                      </span>
-                      <span
-                        className={`font-semibold ${
-                          selectedUser.kycVerified
-                            ? "text-emerald-600"
-                            : "text-amber-600"
-                        }`}
-                      >
-                        {selectedUser.kycVerified
-                          ? "Verified"
-                          : "Unverified / Pending"}
-                      </span>
+                  {selectedUser.role === "organization" ? (
+                    <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="bg-slate-50 dark:bg-slate-900/40 p-3 rounded-xl border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2">
+                        <div>
+                          <span className="text-slate-400 block mb-0.5">
+                            Legal Registration KYC
+                          </span>
+                          <span
+                            className={`font-semibold ${
+                              isOrgRegistrationVerified(selectedUser)
+                                ? "text-emerald-600"
+                                : hasOrgRegistrationSubmission(selectedUser)
+                                  ? "text-amber-600"
+                                  : "text-slate-400"
+                            }`}
+                          >
+                            {isOrgRegistrationVerified(selectedUser)
+                              ? "Verified by Super Admin"
+                              : hasOrgRegistrationSubmission(selectedUser)
+                                ? "Pending Review"
+                                : "Not Submitted"}
+                          </span>
+                        </div>
+                        {hasOrgRegistrationSubmission(selectedUser) && (
+                          <button
+                            type="button"
+                            disabled={busyActionId === selectedUser.id}
+                            onClick={async () => {
+                              const nextVerified = !isOrgRegistrationVerified(selectedUser);
+                              setBusyActionId(selectedUser.id);
+                              try {
+                                await verifyOrganizationKyc(
+                                  selectedUser.id,
+                                  nextVerified,
+                                  "registration",
+                                );
+                                setSelectedUser((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        registrationVerified: nextVerified,
+                                        kycVerified:
+                                          nextVerified || isOrgAccreditationVerified(prev),
+                                      }
+                                    : null,
+                                );
+                                showFeedback(
+                                  nextVerified
+                                    ? `${selectedUser.name} legal registration verified.`
+                                    : `${selectedUser.name} legal registration verification revoked.`,
+                                );
+                              } catch (err: any) {
+                                showError(
+                                  err?.message || "Failed to update registration verification.",
+                                );
+                              } finally {
+                                setBusyActionId(null);
+                              }
+                            }}
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50 shrink-0 ${
+                              isOrgRegistrationVerified(selectedUser)
+                                ? "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100"
+                                : "bg-emerald-600 hover:bg-emerald-500 text-white"
+                            }`}
+                          >
+                            {isOrgRegistrationVerified(selectedUser) ? "Revoke" : "Verify Reg"}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="bg-slate-50 dark:bg-slate-900/40 p-3 rounded-xl border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2">
+                        <div>
+                          <span className="text-slate-400 block mb-0.5">
+                            Accreditation KYC
+                          </span>
+                          <span
+                            className={`font-semibold ${
+                              isOrgAccreditationVerified(selectedUser)
+                                ? "text-emerald-600"
+                                : hasOrgAccreditationSubmission(selectedUser)
+                                  ? "text-amber-600"
+                                  : "text-slate-400"
+                            }`}
+                          >
+                            {isOrgAccreditationVerified(selectedUser)
+                              ? "Verified by Super Admin"
+                              : hasOrgAccreditationSubmission(selectedUser)
+                                ? "Pending Review"
+                                : "Not Submitted"}
+                          </span>
+                        </div>
+                        {hasOrgAccreditationSubmission(selectedUser) && (
+                          <button
+                            type="button"
+                            disabled={busyActionId === selectedUser.id}
+                            onClick={async () => {
+                              const nextVerified = !isOrgAccreditationVerified(selectedUser);
+                              setBusyActionId(selectedUser.id);
+                              try {
+                                await verifyOrganizationKyc(
+                                  selectedUser.id,
+                                  nextVerified,
+                                  "accreditation",
+                                );
+                                setSelectedUser((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        accreditationVerified: nextVerified,
+                                        accreditationStatus: nextVerified ? "accredited" : "pending",
+                                        kycVerified:
+                                          isOrgRegistrationVerified(prev) || nextVerified,
+                                      }
+                                    : null,
+                                );
+                                showFeedback(
+                                  nextVerified
+                                    ? `${selectedUser.name} accreditation verified.`
+                                    : `${selectedUser.name} accreditation verification revoked.`,
+                                );
+                              } catch (err: any) {
+                                showError(
+                                  err?.message || "Failed to update accreditation verification.",
+                                );
+                              } finally {
+                                setBusyActionId(null);
+                              }
+                            }}
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50 shrink-0 ${
+                              isOrgAccreditationVerified(selectedUser)
+                                ? "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100"
+                                : "bg-emerald-600 hover:bg-emerald-500 text-white"
+                            }`}
+                          >
+                            {isOrgAccreditationVerified(selectedUser) ? "Revoke" : "Verify Accred"}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    {(selectedUser.role === "organization" ||
-                      Boolean(selectedUser.registrationId) ||
-                      Boolean(selectedUser.kycDocumentUrl)) && (
-                      <button
-                        type="button"
-                        disabled={busyActionId === selectedUser.id}
-                        onClick={async () => {
-                          const nextVerified = !selectedUser.kycVerified;
-                          setBusyActionId(selectedUser.id);
-                          try {
-                            await verifyOrganizationKyc(selectedUser.id, nextVerified);
-                            setSelectedUser((prev) =>
-                              prev ? { ...prev, kycVerified: nextVerified } : null,
-                            );
-                            showFeedback(
-                              nextVerified
-                                ? `${selectedUser.name} verified by Super Admin.`
-                                : `${selectedUser.name} verification revoked.`,
-                            );
-                          } catch (err: any) {
-                            showError(
-                              err?.message || "Failed to update KYC verification.",
-                            );
-                          } finally {
-                            setBusyActionId(null);
-                          }
-                        }}
-                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50 shrink-0 ${
-                          selectedUser.kycVerified
-                            ? "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100"
-                            : "bg-emerald-600 hover:bg-emerald-500 text-white"
-                        }`}
-                      >
-                        {selectedUser.kycVerified ? "Revoke" : "Verify Org"}
-                      </button>
-                    )}
-                  </div>
+                  ) : (
+                    <div className="bg-slate-50 dark:bg-slate-900/40 p-3 rounded-xl border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-slate-400 block mb-0.5">
+                          KYC Status
+                        </span>
+                        <span
+                          className={`font-semibold ${
+                            selectedUser.kycVerified
+                              ? "text-emerald-600"
+                              : "text-amber-600"
+                          }`}
+                        >
+                          {selectedUser.kycVerified
+                            ? "Verified"
+                            : "Unverified / Pending"}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -2705,7 +2909,7 @@ export const SuperAdmin: React.FC = () => {
                 <div className="space-y-3">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-400 flex items-center space-x-1.5">
                     <Building2 className="w-3.5 h-3.5" />
-                    <span>Organization &amp; Accreditation Details</span>
+                    <span>Organisation &amp; Accreditation Details</span>
                   </h4>
                   <div className="grid grid-cols-2 gap-3 text-xs">
                     {selectedUser.orgType && (
@@ -2819,7 +3023,7 @@ export const SuperAdmin: React.FC = () => {
                         <span>
                           {deletingUserSubaccount
                             ? "Removing & Deactivating..."
-                            : "Deactivate & Delete Subaccount"}
+                            : "Deactivate & Delete Payout Account"}
                         </span>
                       </button>
                     </div>
@@ -2923,7 +3127,7 @@ export const SuperAdmin: React.FC = () => {
                   {previewCourse.title}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  Organization:{" "}
+                  Organisation:{" "}
                   <strong className="text-slate-700 dark:text-slate-200">
                     {resolveOrgName(
                       previewCourse.orgId,
@@ -3055,14 +3259,6 @@ export const SuperAdmin: React.FC = () => {
         </div>
       )}
 
-      {/* EVENT DETAILS MODAL */}
-      {previewEvent && (
-        <EventDetailsModel
-          event={previewEvent}
-          onClose={() => setPreviewEvent(null)}
-        />
-      )}
-
       {/* SUSPEND USER MODAL */}
       {suspendModalUser && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
@@ -3141,9 +3337,9 @@ export const SuperAdmin: React.FC = () => {
 
             <p className="text-xs text-rose-600 dark:text-rose-400 font-medium bg-rose-50 dark:bg-rose-950/40 p-3 rounded-xl border border-rose-200 dark:border-rose-900/50 leading-relaxed">
               Warning: This action permanently deletes this account from the
-              backend and cascades across the platform to remove all courses,
-              events, enrollments, memberships, assessments, payroll records,
-              and subaccounts associated with it.
+              platform and removes all courses,
+              events, enrolments, memberships, assessments, payroll records,
+              and payout accounts associated with it.
             </p>
 
             <div className="flex justify-end space-x-2 pt-2">
@@ -3225,7 +3421,7 @@ export const SuperAdmin: React.FC = () => {
             </div>
             <p className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 p-3 rounded-xl border border-rose-200 dark:border-rose-900/50">
               This will permanently delete the course and cascade-clean its
-              enrollments, materials, assessments, submissions, attendance, and
+              enrolments, materials, assessments, submissions, attendance, and
               schedule sessions across the platform.
             </p>
             <div className="flex justify-end space-x-2">
@@ -3400,12 +3596,12 @@ export const SuperAdmin: React.FC = () => {
         </div>
       )}
 
-      {/* REJECT BLOG MODAL */}
+      {/* REJECT JOURNAL MODAL */}
       {rejectBlogTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
           <div className="bg-white dark:bg-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-4">
             <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-              Decline Blog Post
+              Decline Journal Post
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {rejectBlogTarget.title || "Untitled Post"}
@@ -3438,12 +3634,12 @@ export const SuperAdmin: React.FC = () => {
         </div>
       )}
 
-      {/* DELETE BLOG MODAL */}
+      {/* DELETE JOURNAL MODAL */}
       {deleteBlogTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
           <div className="bg-white dark:bg-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-4">
             <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-              Delete Blog Post
+              Delete Journal Post
             </h3>
             <p className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 p-3 rounded-xl border border-rose-200 dark:border-rose-900/50">
               Are you sure you want to permanently delete &ldquo;{deleteBlogTarget.title || "Untitled Post"}&rdquo;?
@@ -3681,7 +3877,7 @@ export const SuperAdmin: React.FC = () => {
                 {notifModalUser !== "all" ? (
                   <div>
                     <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                      Select User (Student, Instructor, Organization)
+                      Select User (Student, Instructor, Organisation)
                     </label>
                     <select
                       value={
@@ -3738,7 +3934,7 @@ export const SuperAdmin: React.FC = () => {
                 >
                   <option value="info">General Information</option>
                   <option value="live_class">Live Class Alert</option>
-                  <option value="enrollment">Enrollment Notice</option>
+                  <option value="enrollment">Enrolment Notice</option>
                   <option value="grade">Grade Update</option>
                   <option value="material">Study Material</option>
                 </select>

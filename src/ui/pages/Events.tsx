@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { buildLoginRedirectUrl } from "../../lib/authRedirect";
 import {
   CalendarDays,
   Clock,
@@ -30,6 +31,7 @@ import { CustomAlert } from "../components/CustomAlert";
 import { Pagination } from "../components/Pagination";
 import {
   EVENT_FORMAT_LABELS,
+  getEventBannerClasses,
   getEventDetailsPath,
   getEventDetailsUrl,
   normaliseEventFormat,
@@ -56,7 +58,10 @@ import {
   isSuperAdminUser,
 } from "../../lib/approval";
 import { normalizeLiveRoomName } from "../../lib/liveClass";
-import { markWebRtcRoomActive } from "../../lib/webrtcSignaling";
+import {
+  markWebRtcRoomActive,
+  requestServerWaitingRoom,
+} from "../../lib/webrtcSignaling";
 import Footer from "../components/Footer";
 
 /* ============================================================= */
@@ -249,6 +254,17 @@ const Events: React.FC = () => {
     navigate(getEventDetailsPath(event.id, { register }));
   };
 
+  const openLiveRoom = (event: AppEvent) => {
+    const roomSlug = normalizeLiveRoomName(event.roomName || `evt-${event.id}`);
+    const params = new URLSearchParams();
+    params.set("eventId", event.id);
+    params.set("name", currentUser?.name || "Participant");
+    if (event.courseId) {
+      params.set("courseId", event.courseId);
+    }
+    navigate(`/live/${roomSlug}?${params.toString()}`);
+  };
+
   const handlePrimaryAction = async (event: AppEvent) => {
     const availability = evaluateEventAvailability(event, new Date(nowMs));
     if (!availability.canJoinOrStart) {
@@ -279,24 +295,47 @@ const Events: React.FC = () => {
     const eventType = normaliseEventType(event);
     if (eventType === "go_live") {
       if (!currentUser) {
-        navigate("/login");
+        navigate(buildLoginRedirectUrl(getEventDetailsPath(event.id)));
         return;
       }
       const status = getWaitingRoomStatus(event.id, activeParticipantId);
       const attending = activeParticipantId
         ? isAttending(event.id, activeParticipantId)
         : false;
-      if (status || attending) {
-        openEventPage(event);
-        return;
+      const roomSlug = normalizeLiveRoomName(event.roomName || `evt-${event.id}`);
+      if (!attending && status !== "admitted") {
+        const shouldForce = status === "rejected";
+        const waitingRole =
+          currentUser.role === "instructor" ||
+          currentUser.role === "org_admin" ||
+          currentUser.role === "organization"
+            ? "instructor"
+            : "student";
+        void requestServerWaitingRoom(
+          roomSlug,
+          {
+            userId: currentUser.id,
+            name: currentUser.name,
+            email: currentUser.email,
+            role: waitingRole,
+            forceRequest: shouldForce,
+          },
+          { eventId: event.id, courseId: event.courseId },
+        );
+        if (status !== "waiting") {
+          await requestJoinEvent(
+            event.id,
+            {
+              id: currentUser.id,
+              name: currentUser.name,
+              email: currentUser.email,
+              role: currentUser.role,
+            },
+            { forceRequest: shouldForce },
+          );
+        }
       }
-      await requestJoinEvent(event.id, {
-        id: currentUser.id,
-        name: currentUser.name,
-        email: currentUser.email,
-        role: currentUser.role,
-      });
-      openEventPage(event);
+      openLiveRoom(event);
       return;
     }
 
@@ -331,7 +370,7 @@ const Events: React.FC = () => {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search events by title, organization, or venue..."
+            placeholder="Search events by title, organisation, or venue..."
             className="w-full rounded-xl bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700/80 pl-10 pr-9 py-2.5 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30 focus:border-[#0078d4] transition shadow-2xs"
           />
           {searchQuery && (
@@ -516,22 +555,32 @@ const Events: React.FC = () => {
                     className={`h-1.5 w-full bg-gradient-to-r ${accentGradient} opacity-90`}
                   />
 
-                  {hasBanner && (
-                    <div
-                      onClick={() => openEventPage(evt)}
-                      className="relative h-40 w-full overflow-hidden bg-slate-900 border-b border-slate-200 dark:border-slate-700/70 cursor-pointer"
-                    >
-                      <img
-                        src={evt.bannerUrl}
-                        alt={evt.title}
-                        referrerPolicy="no-referrer"
-                        onError={() =>
-                          setFailedBanners((prev) => ({ ...prev, [evt.id]: true }))
-                        }
-                        className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
-                      />
-                    </div>
-                  )}
+                  {hasBanner &&
+                    (() => {
+                      const bannerStyle = getEventBannerClasses(
+                        evt.bannerSize,
+                        "card",
+                      );
+                      return (
+                        <div
+                          onClick={() => openEventPage(evt)}
+                          className={`relative w-full overflow-hidden bg-slate-900 border-b border-slate-200 dark:border-slate-700/70 cursor-pointer ${bannerStyle.container}`}
+                        >
+                          <img
+                            src={evt.bannerUrl}
+                            alt={evt.title}
+                            referrerPolicy="no-referrer"
+                            onError={() =>
+                              setFailedBanners((prev) => ({
+                                ...prev,
+                                [evt.id]: true,
+                              }))
+                            }
+                            className={bannerStyle.image}
+                          />
+                        </div>
+                      );
+                    })()}
 
                   <div className="p-5 sm:p-6 flex flex-col flex-1 justify-between gap-5">
                     <div>
@@ -834,7 +883,7 @@ const Events: React.FC = () => {
                             </button>
                           ) : waitingStatus === "admitted" || attending ? (
                             <button
-                              onClick={() => openEventPage(evt)}
+                              onClick={() => openLiveRoom(evt)}
                               className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold font-heading transition shadow-xs cursor-pointer"
                             >
                               <CheckCircle2 className="w-4 h-4" />
@@ -842,7 +891,7 @@ const Events: React.FC = () => {
                             </button>
                           ) : waitingStatus === "waiting" ? (
                             <button
-                              onClick={() => openEventPage(evt)}
+                              onClick={() => openLiveRoom(evt)}
                               className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs sm:text-sm font-semibold font-heading transition cursor-pointer"
                             >
                               <Hourglass className="w-4 h-4" />

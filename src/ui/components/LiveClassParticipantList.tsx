@@ -45,7 +45,7 @@ export const LiveKitParticipantItem: React.FC<{
     // fallback
   }
 
-  const roleLabel = role === 'instructor' ? 'Instructor' : role === 'organization' ? 'Organization' : 'Student';
+  const roleLabel = role === 'instructor' ? 'Instructor' : role === 'organization' ? 'Organisation' : 'Student';
   const roleBadgeColor = role === 'instructor' 
     ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
     : role === 'organization'

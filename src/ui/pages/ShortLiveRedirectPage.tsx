@@ -157,7 +157,7 @@ export const ShortLiveRedirectPage: React.FC<ShortLiveRedirectPageProps> = ({
               {prefix}
               {shortCode}
             </span>
-            . Check your connection and retry, or ask the organizer for a fresh link.
+            . Check your connection and retry, or ask the organiser for a fresh link.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
             <button

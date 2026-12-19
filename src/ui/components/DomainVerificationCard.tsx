@@ -98,7 +98,7 @@ export const DomainVerificationCard: React.FC<DomainVerificationCardProps> = ({
           </div>
         </div>
         <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
-          Your organization is now verified. You can now use custom branding, professional email delivery, and white-labeled portals for your students.
+          Your organisation is now verified. You can now use custom branding, professional email delivery, and white-labeled portals for your students.
         </p>
         <div className="pt-2">
           <button 
@@ -149,7 +149,7 @@ export const DomainVerificationCard: React.FC<DomainVerificationCardProps> = ({
             <div className="ml-10 space-y-4">
               <div className="p-4 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-slate-100 dark:border-slate-800 space-y-3">
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed font-body">
-                  Press start verification below to verify with a few easy steps by authorizing Google to access your DNS account on <strong className="text-slate-900 dark:text-white">GoDaddy.com</strong>
+                  Press start verification below to verify with a few easy steps by authorising Google to access your DNS account on <strong className="text-slate-900 dark:text-white">GoDaddy.com</strong>
                 </p>
                 <div className="flex flex-wrap items-center gap-3">
                   <button

@@ -5,12 +5,16 @@ import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import { isEventLiveActive, getLiveClassRoomName, normalizeLiveRoomName } from "../../lib/liveClass";
 import { endWebRtcClassroom } from "../../lib/webrtcSignaling";
+import { evaluateStudentBasicCourseAccess } from "../../lib/basicEnrollment";
+import { evaluateStudentHigherProgramAccess } from "../../lib/higherEnrollment";
+import { doesOrgMatchId } from "../../lib/orgPermissions";
+import { CustomAlert } from "./CustomAlert";
 
 /**
- * Microsoft Teams-style Incoming Live Class Ringing Call Modal for Online Enrolled Students.
+ * Incoming Live Class Ringing Call Modal for Online Enrolled Students.
  * Whenever an organization or instructor starts a live class for a course that the logged-in
- * student is enrolled in (or added to), this popup rings out audibly and lets the student
- * answer and join the live class with a single click—no invite link required.
+ * student is genuinely enrolled in (or assigned to by class/arm or program/level), this popup
+ * rings out audibly and lets the student answer and join with a single click.
  */
 export const IncomingLiveClassCallModal: React.FC = () => {
   const { currentUser } = useAuth();
@@ -38,52 +42,112 @@ export const IncomingLiveClassCallModal: React.FC = () => {
   });
 
   const [isRingMuted, setIsRingMuted] = useState<boolean>(false);
+  const [confirmEndOngoingCall, setConfirmEndOngoingCall] = useState<boolean>(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
 
-  // Determine which courses the current user is enrolled in or added to as a student
+  // Determine ONLY the exact courses the current user is genuinely enrolled in as a student
   const myStudentCourseIds = useMemo(() => {
     const ids = new Set<string>();
     if (!currentUser) return ids;
 
-    // 1. Approved course enrollments
+    const myEmail = currentUser.email?.toLowerCase().trim() || "";
+
+    const findOrgForCourse = (courseOrgId?: string) =>
+      courseOrgId
+        ? organizations.find((o) => !o.isDeleted && doesOrgMatchId(o, courseOrgId))
+        : undefined;
+
+    // 1. Explicit course-level approved enrollments (for vocational / standalone / direct course enrollments)
     for (const req of enrollmentRequests) {
-      if (
-        (req.userId === currentUser.id || req.studentId === currentUser.id) &&
-        req.status === "approved" &&
-        req.courseId
-      ) {
-        ids.add(req.courseId);
-      }
+      const isMyReq =
+        (currentUser.id && (req.userId === currentUser.id || req.studentId === currentUser.id)) ||
+        (myEmail && req.userEmail?.toLowerCase().trim() === myEmail);
+
+      if (!isMyReq || req.status !== "approved" || !req.courseId) continue;
+
+      const course = courses.find((c) => c.id === req.courseId);
+      if (!course) continue;
+      const org = findOrgForCourse(course.orgId);
+
+      // For Basic Education, enforce strict class + arm matching below so arm isolation is never bypassed
+      if (org?.orgType === "basic") continue;
+
+      ids.add(course.id);
     }
 
-    // 2. Added to organization/course via orgMembers
-    const myEmail = currentUser.email?.toLowerCase().trim();
+    // 2. Explicit courseIds assigned directly to the student on their orgMember record
     for (const member of orgMembers) {
       const isMe =
         (currentUser.id && (member.userId === currentUser.id || member.id === currentUser.id)) ||
         (myEmail && member.email?.toLowerCase().trim() === myEmail);
 
-      if (isMe && member.status !== "invited") {
-        if (Array.isArray(member.courseIds)) {
-          member.courseIds.forEach((cid) => ids.add(cid));
-        }
-        // If added to an organization as a student, include courses belonging to that org
-        if (member.role === "student" && member.orgId) {
-          for (const c of courses) {
-            if (
-              c.orgId === member.orgId ||
-              `org_${c.orgId}` === member.orgId ||
-              c.orgId === `org_${member.orgId}`
-            ) {
-              ids.add(c.id);
-            }
-          }
+      if (isMe && member.status !== "invited" && Array.isArray(member.courseIds)) {
+        for (const cid of member.courseIds) {
+          const course = courses.find((c) => c.id === cid);
+          if (!course) continue;
+          const org = findOrgForCourse(course.orgId);
+          if (org?.orgType === "basic") continue;
+          ids.add(cid);
         }
       }
     }
 
+    // 3. Basic & Higher Education: evaluate ONLY against the student's assigned class/arm or program/level
+    for (const course of courses) {
+      if (ids.has(course.id)) continue;
+      const org = findOrgForCourse(course.orgId);
+      if (!org) continue;
+
+      if (org.orgType === "basic") {
+        const access = evaluateStudentBasicCourseAccess(
+          currentUser,
+          course,
+          org,
+          orgMembers,
+          enrollmentRequests,
+          courses,
+        );
+        if (access.allowed) {
+          ids.add(course.id);
+        }
+      } else if (org.orgType === "higher") {
+        const access = evaluateStudentHigherProgramAccess(
+          currentUser,
+          course,
+          org,
+          enrollmentRequests,
+        );
+        if (!access.allowed) continue;
+
+        // If the course targets a specific academic level (e.g., 100L) and the student has a recorded level,
+        // only ring when the level matches (unless explicitly approved for that specific course above)
+        const courseLevel = (course.higherLevel || "").trim().toLowerCase();
+        if (courseLevel && access.reason === "program_enrolled") {
+          const rosterStudent = (org.higherEducationConfig?.students || []).find(
+            (s) =>
+              s.status !== "withdrawn" &&
+              (s.id === currentUser.id ||
+                s.userId === currentUser.id ||
+                (myEmail && (s.email || "").trim().toLowerCase() === myEmail)),
+          );
+          const studentLevel = (
+            rosterStudent?.currentLevel ||
+            access.approvedProgramRequest?.higherEntryLevel ||
+            ""
+          )
+            .trim()
+            .toLowerCase();
+          if (studentLevel && studentLevel !== courseLevel) {
+            continue;
+          }
+        }
+
+        ids.add(course.id);
+      }
+    }
+
     return ids;
-  }, [currentUser, enrollmentRequests, orgMembers, courses]);
+  }, [currentUser, enrollmentRequests, orgMembers, courses, organizations]);
 
   // Check if the user is already inside a live call viewport
   const isAlreadyInLiveViewport = useMemo(() => {
@@ -293,44 +357,60 @@ export const IncomingLiveClassCallModal: React.FC = () => {
     };
 
     return (
-      <div className="fixed top-4 right-4 z-[10000] max-w-sm w-[calc(100vw-2rem)] animate-in slide-in-from-top-5 fade-in duration-300">
-        <div className="bg-slate-900/98 backdrop-blur-xl border border-rose-500/70 rounded-3xl p-4 shadow-2xl text-white">
-          <div className="flex items-center space-x-2 mb-2.5">
-            <span className="relative flex h-2.5 w-2.5">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500" />
-            </span>
-            <span className="text-[11px] font-extrabold uppercase tracking-wider text-rose-300">
-              Live Call Still Going On
-            </span>
-          </div>
+      <>
+        <div className="fixed top-4 right-4 z-[10000] max-w-sm w-[calc(100vw-2rem)] animate-in slide-in-from-top-5 fade-in duration-300">
+          <div className="bg-slate-900/98 backdrop-blur-xl border border-rose-500/70 rounded-3xl p-4 shadow-2xl text-white">
+            <div className="flex items-center space-x-2 mb-2.5">
+              <span className="relative flex h-2.5 w-2.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500" />
+              </span>
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-rose-300">
+                Live Call Still Going On
+              </span>
+            </div>
 
-          <h4 className="font-bold text-sm text-white truncate">{course.title}</h4>
-          <p className="text-[11px] text-slate-400 mt-0.5 mb-3.5">
-            Participants are still in this live call. You can go back to rejoin or end the call for everyone.
-          </p>
+            <h4 className="font-bold text-sm text-white truncate">{course.title}</h4>
+            <p className="text-[11px] text-slate-400 mt-0.5 mb-3.5">
+              Participants are still in this live call. You can go back to rejoin or end the call for everyone.
+            </p>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleEndOngoingCallForAll}
-              className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs transition flex items-center justify-center space-x-1.5 cursor-pointer"
-            >
-              <PhoneOff className="w-3.5 h-3.5" />
-              <span>End Call</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmEndOngoingCall(true)}
+                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs transition flex items-center justify-center space-x-1.5 cursor-pointer"
+              >
+                <PhoneOff className="w-3.5 h-3.5" />
+                <span>End Call</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handleRejoinOngoingCall}
-              className="flex-1 py-2 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs transition flex items-center justify-center space-x-1.5 cursor-pointer"
-            >
-              <Video className="w-3.5 h-3.5" />
-              <span>Go Back to Call</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleRejoinOngoingCall}
+                className="flex-1 py-2 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs transition flex items-center justify-center space-x-1.5 cursor-pointer"
+              >
+                <Video className="w-3.5 h-3.5" />
+                <span>Go Back to Call</span>
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+
+        <CustomAlert
+          isOpen={confirmEndOngoingCall}
+          title="End Live Call for Everyone?"
+          message={`Participants are still in "${course.title}". Ending this call will immediately disconnect everyone and close the session.`}
+          confirmText="End Call for All"
+          cancelText="Cancel"
+          type="warning"
+          onConfirm={async () => {
+            setConfirmEndOngoingCall(false);
+            await handleEndOngoingCallForAll();
+          }}
+          onCancel={() => setConfirmEndOngoingCall(false)}
+        />
+      </>
     );
   }
 

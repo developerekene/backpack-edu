@@ -14,6 +14,7 @@ import {
 import emailjs from "@emailjs/browser";
 import { BlogComment, BlogPost } from "../types";
 import { BLOG_STORAGE_KEY, INITIAL_SAMPLE_POSTS, getBlogVisitorId } from "../lib/blogStore";
+import { INITIAL_EDITORIAL_BLOG_POSTS } from "../data/editorialArticles";
 import { isSuperAdminUser } from "../lib/approval";
 import { SERVICE_ID, TEMPLATE_ID, PUBLIC_KEY } from "../lib/paystack";
 import {
@@ -56,7 +57,7 @@ async function notifySuperAdminPendingBlog(
 ): Promise<void> {
   if (post.approvalStatus !== "pending") return;
   try {
-    const postTitle = post.title?.trim() || "Untitled Blog Post";
+    const postTitle = post.title?.trim() || "Untitled Journal Post";
     const reviewUrl =
       typeof window !== "undefined"
         ? `${window.location.origin}/super-admin`
@@ -69,7 +70,7 @@ async function notifySuperAdminPendingBlog(
         name: "Super Admin",
         email: SUPER_ADMIN_EMAIL,
         course_title: postTitle,
-        title: `A new blog post is pending your approval on Backpack.\n\n• Title: ${postTitle}\n• Category: ${post.category || "General"}\n• Author: ${post.authorName}${authorEmail ? ` (${authorEmail})` : ""}\n• Post Type: ${post.postKind === "organization" ? `Organization (${post.orgName || "Org"})` : "Personal"}\n• Submitted: ${new Date(post.submittedAt || post.createdAt).toLocaleString()}\n\nReview and approve this post in the Super Admin dashboard:\n${reviewUrl}`,
+        title: `A new journal post is pending your approval on Backpack.\n\n• Title: ${postTitle}\n• Category: ${post.category || "General"}\n• Author: ${post.authorName}${authorEmail ? ` (${authorEmail})` : ""}\n• Post Type: ${post.postKind === "organization" ? `Organisation (${post.orgName || "Org"})` : "Personal"}\n• Submitted: ${new Date(post.submittedAt || post.createdAt).toLocaleString()}\n\nReview and approve this post in the Super Admin dashboard:\n${reviewUrl}`,
       },
       PUBLIC_KEY,
     );
@@ -108,6 +109,8 @@ function sanitizeForFirestore<T>(value: T): T {
   return value;
 }
 
+const EDITORIAL_POST_IDS = new Set(INITIAL_EDITORIAL_BLOG_POSTS.map((p) => p.id));
+
 function normalizeBlogPost(raw: Record<string, unknown>, fallbackId: string): BlogPost {
   const id = String(raw.id || fallbackId);
   const approvalStatus =
@@ -115,7 +118,7 @@ function normalizeBlogPost(raw: Record<string, unknown>, fallbackId: string): Bl
     raw.approvalStatus === "rejected" ||
     raw.approvalStatus === "pending"
       ? raw.approvalStatus
-      : id === "post_welcome_journal"
+      : id === "post_welcome_journal" || EDITORIAL_POST_IDS.has(id)
         ? "approved"
         : "pending";
   return {
@@ -132,6 +135,75 @@ function sortBlogPostsDesc(list: BlogPost[]): BlogPost[] {
   return [...list].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
   );
+}
+
+const EDITORIAL_POST_BY_ID = new Map(
+  INITIAL_EDITORIAL_BLOG_POSTS.map((p) => [p.id, p]),
+);
+const WELCOME_POST_CANONICAL = INITIAL_SAMPLE_POSTS.find(
+  (p) => p.id === "post_welcome_journal",
+);
+
+const LEGACY_REMOVED_EDITORIAL_AUTHORS = new Set([
+  "Stella Eneh",
+  "Ilonuba Chukwudi",
+]);
+
+function mergeWithEditorialPosts(incoming: BlogPost[]): BlogPost[] {
+  const byId = new Map<string, BlogPost>();
+  for (const ed of INITIAL_EDITORIAL_BLOG_POSTS) {
+    byId.set(ed.id, ed);
+  }
+  for (const post of incoming) {
+    const canonicalEditorial = EDITORIAL_POST_BY_ID.get(post.id);
+    const hasAdminCustomization = Boolean(
+      post.coverImageCustomized || post.adminEditedAt,
+    );
+    if (canonicalEditorial) {
+      if (hasAdminCustomization) {
+        byId.set(post.id, {
+          ...canonicalEditorial,
+          ...post,
+          coverImage: post.coverImage ? post.coverImage : undefined,
+          likes: Array.isArray(post.likes) ? post.likes : canonicalEditorial.likes,
+          comments: Array.isArray(post.comments) ? post.comments : canonicalEditorial.comments,
+          sharesCount: Number(post.sharesCount ?? canonicalEditorial.sharesCount ?? 0),
+        });
+      } else {
+        byId.set(post.id, {
+          ...post,
+          ...canonicalEditorial,
+          coverImage: canonicalEditorial.coverImage || undefined,
+          likes: Array.isArray(post.likes) ? post.likes : canonicalEditorial.likes,
+          comments: Array.isArray(post.comments) ? post.comments : canonicalEditorial.comments,
+          sharesCount: Number(post.sharesCount ?? canonicalEditorial.sharesCount ?? 0),
+        });
+      }
+    } else if (post.id === "post_welcome_journal" && WELCOME_POST_CANONICAL) {
+      if (hasAdminCustomization) {
+        byId.set(post.id, {
+          ...WELCOME_POST_CANONICAL,
+          ...post,
+          coverImage: post.coverImage ? post.coverImage : undefined,
+        });
+      } else {
+        byId.set(post.id, {
+          ...post,
+          content: WELCOME_POST_CANONICAL.content,
+          coverImage: WELCOME_POST_CANONICAL.coverImage || undefined,
+          isFeatured: false,
+        });
+      }
+    } else if (
+      post.orgId === "backpack_editorial" &&
+      LEGACY_REMOVED_EDITORIAL_AUTHORS.has(post.authorName)
+    ) {
+      continue;
+    } else {
+      byId.set(post.id, post);
+    }
+  }
+  return sortBlogPostsDesc(Array.from(byId.values()));
 }
 
 function readLocalBlogPosts(): BlogPost[] | null {
@@ -158,18 +230,16 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [posts, setPosts] = useState<BlogPost[]>(() => {
     const cached = readLocalBlogPosts();
     if (cached && cached.length > 0) {
-      const upgraded = cached.map((p) => {
-        const base =
-          p.id === "post_welcome_journal" && !p.coverImage
-            ? { ...p, coverImage: "/images/backpack-home-hero.jpg", isFeatured: true }
-            : p;
-        return {
-          ...base,
+      const upgraded = mergeWithEditorialPosts(
+        cached.map((p) => ({
+          ...p,
           approvalStatus:
-            base.approvalStatus ||
-            (base.id === "post_welcome_journal" ? "approved" : "pending"),
-        };
-      });
+            p.approvalStatus ||
+            (p.id === "post_welcome_journal" || EDITORIAL_POST_IDS.has(p.id)
+              ? "approved"
+              : "pending"),
+        })),
+      );
       writeLocalBlogPosts(upgraded);
       return upgraded;
     }
@@ -178,6 +248,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   });
   const [isLoadingBlog, setIsLoadingBlog] = useState<boolean>(false);
   const hasSeededFirestoreRef = useRef<boolean>(false);
+  const hasSyncedCanonicalEditorialRef = useRef<boolean>(false);
 
   const handleFirestoreError = useCallback((err: unknown, context: string) => {
     if (isFirestoreQuotaError(err)) {
@@ -207,7 +278,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         try {
           const snap = await getDocs(getBlogPostsCollection());
           if (!snap.empty) {
-            const firestorePosts = sortBlogPostsDesc(
+            const firestorePosts = mergeWithEditorialPosts(
               snap.docs.map((d) => normalizeBlogPost(d.data(), d.id)),
             );
             setPosts(firestorePosts);
@@ -224,10 +295,10 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const data = await res.json();
         if (Array.isArray(data.posts) && data.posts.length > 0) {
           const localPosts = readLocalBlogPosts() || [];
-          const mergedMap = new Map<string, BlogPost>();
-          for (const lp of localPosts) mergedMap.set(lp.id, lp);
-          for (const sp of data.posts as BlogPost[]) mergedMap.set(sp.id, sp);
-          const merged = sortBlogPostsDesc(Array.from(mergedMap.values()));
+          const merged = mergeWithEditorialPosts([
+            ...localPosts,
+            ...(data.posts as BlogPost[]),
+          ]);
           setPosts(merged);
           writeLocalBlogPosts(merged);
         }
@@ -250,11 +321,54 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           (snap) => {
             if (!active) return;
             if (!snap.empty) {
-              const firestorePosts = sortBlogPostsDesc(
-                snap.docs.map((d) => normalizeBlogPost(d.data(), d.id)),
-              );
+              const rawDocs = snap.docs.map((d) => normalizeBlogPost(d.data(), d.id));
+              const firestorePosts = mergeWithEditorialPosts(rawDocs);
               setPosts(firestorePosts);
               writeLocalBlogPosts(firestorePosts);
+
+              if (!hasSyncedCanonicalEditorialRef.current) {
+                hasSyncedCanonicalEditorialRef.current = true;
+                const rawById = new Map(rawDocs.map((p) => [p.id, p]));
+                for (const canonical of INITIAL_EDITORIAL_BLOG_POSTS) {
+                  const existing = rawById.get(canonical.id);
+                  if (existing?.coverImageCustomized || existing?.adminEditedAt) {
+                    continue;
+                  }
+                  if (
+                    !existing ||
+                    existing.authorName !== canonical.authorName ||
+                    (existing.coverImage || "") !== (canonical.coverImage || "") ||
+                    existing.title !== canonical.title ||
+                    existing.updatedAt !== canonical.updatedAt
+                  ) {
+                    const mergedDoc = firestorePosts.find((p) => p.id === canonical.id) || canonical;
+                    void syncPostToFirestore(mergedDoc);
+                  }
+                }
+                const existingWelcome = rawById.get("post_welcome_journal");
+                if (
+                  existingWelcome &&
+                  !existingWelcome.coverImageCustomized &&
+                  !existingWelcome.adminEditedAt &&
+                  WELCOME_POST_CANONICAL &&
+                  (existingWelcome.coverImage || "") !==
+                    (WELCOME_POST_CANONICAL.coverImage || "")
+                ) {
+                  const mergedWelcome = firestorePosts.find((p) => p.id === "post_welcome_journal");
+                  if (mergedWelcome) {
+                    void syncPostToFirestore(mergedWelcome);
+                  }
+                }
+                for (const rawPost of rawDocs) {
+                  if (
+                    rawPost.orgId === "backpack_editorial" &&
+                    !EDITORIAL_POST_BY_ID.has(rawPost.id) &&
+                    LEGACY_REMOVED_EDITORIAL_AUTHORS.has(rawPost.authorName)
+                  ) {
+                    void deleteDoc(getBlogPostDoc(rawPost.id)).catch(() => {});
+                  }
+                }
+              }
             } else if (!hasSeededFirestoreRef.current) {
               hasSeededFirestoreRef.current = true;
               const seedPosts = readLocalBlogPosts() || INITIAL_SAMPLE_POSTS;
@@ -282,7 +396,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     draft: Omit<BlogPost, "id" | "likes" | "comments" | "sharesCount" | "createdAt" | "updatedAt">,
   ): Promise<BlogPost> => {
     if (!currentUser) {
-      throw new Error("Sign in required to create a blog post.");
+      throw new Error("Sign in required to create a journal post.");
     }
     const now = new Date().toISOString();
     const isAdminAuthor = isSuperAdminUser(currentUser);
@@ -344,10 +458,29 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (!currentUser) return;
     const updatedAt = new Date().toISOString();
     const isAdminActor = isSuperAdminUser(currentUser);
+    const hasCoverImageUpdate = Object.prototype.hasOwnProperty.call(
+      updates,
+      "coverImage",
+    );
+    const normalizedCoverImage = hasCoverImageUpdate
+      ? updates.coverImage?.trim() || undefined
+      : undefined;
+
+    const normalizedUpdates: Partial<BlogPost> = {
+      ...updates,
+      ...(hasCoverImageUpdate
+        ? {
+            coverImage: normalizedCoverImage,
+            coverImageCustomized: true,
+          }
+        : {}),
+      ...(isAdminActor ? { adminEditedAt: updatedAt } : {}),
+    };
+
     const forcedUpdates: Partial<BlogPost> = isAdminActor
-      ? updates
+      ? normalizedUpdates
       : {
-          ...updates,
+          ...normalizedUpdates,
           approvalStatus: "pending",
           submittedAt: updatedAt,
           rejectedAt: undefined,
@@ -379,7 +512,10 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ...forcedUpdates,
+          ...(updatedPost || forcedUpdates),
+          ...(hasCoverImageUpdate
+            ? { coverImage: normalizedCoverImage ?? "" }
+            : {}),
           updatedAt,
           actorRole: currentUser?.role,
           actorEmail: currentUser?.email,

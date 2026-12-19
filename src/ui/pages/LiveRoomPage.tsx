@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import { useParams, useSearchParams, useNavigate, useLocation, Link } from "react-router-dom";
+import { buildLoginRedirectUrl } from "../../lib/authRedirect";
 import { LiveKitCall } from "../components/LiveKitCall";
 import {
   ArrowLeft,
@@ -52,6 +53,7 @@ import {
 } from "../../lib/webrtcSignaling";
 import { centralApiClient } from "../../lib/centralApiClient";
 import {
+  clearGuestIdentity,
   getStoredGuestIdentity,
   isEventOrganizer,
   saveGuestIdentity,
@@ -65,6 +67,7 @@ export const LiveRoomPage: React.FC = () => {
   const location = useLocation();
   const { currentUser, signup, login } = useAuth();
   const {
+    allUsers,
     organizations,
     courses,
     scheduleEvents,
@@ -75,6 +78,7 @@ export const LiveRoomPage: React.FC = () => {
     events,
     startEventLiveSession,
     requestJoinEvent,
+    leaveWaitingRoom,
     acceptWaitingRoomUser,
     acceptAllWaitingRoom,
     rejectWaitingRoomUser,
@@ -210,14 +214,12 @@ export const LiveRoomPage: React.FC = () => {
         (currentUser.orgId && matchedCourse.orgId === currentUser.orgId) ||
         (Array.isArray(matchedCourse.instructors) && matchedCourse.instructors.includes(currentUser.id))),
   );
-  // Students and attendees cannot join as guest speaker even with a link;
-  // only explicit guest speaker links elevate non-student, non-host guests.
+  // Any non-host user (including registered accounts) joining via a Guest Speaker link keeps the Speaker banner.
   const isGuestSpeaker = Boolean(
     queryIsSpeaker &&
       !isSuperAdmin &&
       !isOrganizer &&
-      !isCourseHost &&
-      currentUser?.role !== "student",
+      !isCourseHost,
   );
   const isHostUser = Boolean(
     !isGuestSpeaker &&
@@ -228,11 +230,11 @@ export const LiveRoomPage: React.FC = () => {
   );
 
   const [guestIdentity, setGuestIdentity] = useState(() =>
-    getStoredGuestIdentity(),
+    currentUser ? null : getStoredGuestIdentity(),
   );
 
   // Google Meet-style Pre-join gate:
-  // Guest Speakers enter temporary name/email; Attendee links require Student or Instructor account in-place.
+  // Guest Speakers enter name/email (recognizing existing accounts automatically); Attendee links require account in-place.
   const [hasEnteredName, setHasEnteredName] = useState<boolean>(() =>
     Boolean(
       currentUser ||
@@ -253,13 +255,16 @@ export const LiveRoomPage: React.FC = () => {
   const [showAttendeePassword, setShowAttendeePassword] = useState<boolean>(false);
   const [attendeeAuthError, setAttendeeAuthError] = useState<string>("");
   const [attendeeAuthLoading, setAttendeeAuthLoading] = useState<boolean>(false);
+  const [duplicateJoinError, setDuplicateJoinError] = useState<string | null>(null);
 
   const [guestNameInput, setGuestNameInput] = useState<string>(() =>
-    queryName.trim() ||
-    (guestIdentity?.name !== "Guest Participant" ? guestIdentity?.name || "" : "")
+    currentUser
+      ? ""
+      : queryName.trim() ||
+        (guestIdentity?.name !== "Guest Participant" ? guestIdentity?.name || "" : "")
   );
   const [guestEmailInput, setGuestEmailInput] = useState<string>(
-    guestIdentity?.email || ""
+    currentUser ? "" : guestIdentity?.email || ""
   );
   const [signedInNameOverride, setSignedInNameOverride] = useState<string | null>(null);
   const [signedInEmailOverride, setSignedInEmailOverride] = useState<string | null>(null);
@@ -269,11 +274,48 @@ export const LiveRoomPage: React.FC = () => {
   const pendingForcedRequestRef = useRef(false);
   const visitRetryKeyRef = useRef<string | null>(null);
 
+  // Void any prior guest details in storage as soon as a user is authenticated so they directly join with their account
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    clearGuestIdentity();
+  }, [currentUser?.id]);
+
+  // Recognize existing platform accounts when an email joins via Guest Speaker lobby
+  const matchedSpeakerAccountInLobby = useMemo(() => {
+    if (currentUser || !isGuestSpeaker) return null;
+    const cleanEmail = guestEmailInput.trim().toLowerCase();
+    if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) return null;
+    return (
+      allUsers.find(
+        (u) => !u.isDeleted && (u.email || "").trim().toLowerCase() === cleanEmail,
+      ) || null
+    );
+  }, [currentUser, isGuestSpeaker, guestEmailInput, allUsers]);
+
+  const activeRecognizedSpeakerAccount = useMemo(() => {
+    if (currentUser || !isGuestSpeaker) return null;
+    if (matchedSpeakerAccountInLobby) return matchedSpeakerAccountInLobby;
+    const storedEmail = (guestIdentity?.email || "").trim().toLowerCase();
+    if (storedEmail && EMAIL_REGEX.test(storedEmail)) {
+      const byEmail = allUsers.find(
+        (u) => !u.isDeleted && (u.email || "").trim().toLowerCase() === storedEmail,
+      );
+      if (byEmail) return byEmail;
+    }
+    if (guestIdentity?.recognizedAccountId) {
+      const byId = allUsers.find(
+        (u) => !u.isDeleted && u.id === guestIdentity.recognizedAccountId,
+      );
+      if (byId) return byId;
+    }
+    return null;
+  }, [currentUser, isGuestSpeaker, matchedSpeakerAccountInLobby, guestIdentity, allUsers]);
+
   const showPreJoinLobby = !currentUser && (!isGuestSpeaker || !hasEnteredName);
 
-  // Pre-join camera and mic preview state
-  const [previewMicMuted, setPreviewMicMuted] = useState(false);
-  const [previewCamOff, setPreviewCamOff] = useState(false);
+  // Pre-join camera and mic preview state (all participants start with media off)
+  const [previewMicMuted, setPreviewMicMuted] = useState(true);
+  const [previewCamOff, setPreviewCamOff] = useState(true);
   const [cameraPermissionError, setCameraPermissionError] = useState(false);
   const [permissionNotice, setPermissionNotice] = useState<string | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement>(null);
@@ -321,51 +363,21 @@ export const LiveRoomPage: React.FC = () => {
     return false;
   }, []);
 
-  // Spin up camera/mic preview for the pre-join lobby (requesting video+audio, gracefully falling back to audio-only)
+  // Clean up any user-toggled pre-join preview media tracks when leaving the lobby
   useEffect(() => {
-    if (showPreJoinLobby) {
-      let isSubscribed = true;
-      void requestUserMediaPermission({ video: true, audio: true }).then(async (res) => {
-        if (!isSubscribed) {
-          if (res.ok) {
-            res.stream.getTracks().forEach((t) => t.stop());
-          }
-          return;
-        }
-        if (res.ok) {
-          previewStreamRef.current = res.stream;
-          if (previewVideoRef.current) {
-            previewVideoRef.current.srcObject = res.stream;
-          }
-          setCameraPermissionError(false);
-          setPermissionNotice(null);
-          return;
-        }
-        // Fallback: try audio-only so microphone still prompts & connects even when camera is absent/blocked
-        setCameraPermissionError(true);
-        const audioRes = await requestUserMediaPermission({ video: false, audio: true });
-        if (!isSubscribed) {
-          if (audioRes.ok) {
-            audioRes.stream.getTracks().forEach((t) => t.stop());
-          }
-          return;
-        }
-        if (audioRes.ok) {
-          previewStreamRef.current = audioRes.stream;
-          setPermissionNotice(res.message || "Camera unavailable. Microphone is active.");
-        } else {
-          setPermissionNotice(audioRes.message || res.message || "Tap Allow Microphone & Camera to grant browser permission.");
-        }
-      });
-
-      return () => {
-        isSubscribed = false;
-        if (previewStreamRef.current) {
-          previewStreamRef.current.getTracks().forEach((t) => t.stop());
-          previewStreamRef.current = null;
-        }
-      };
+    if (!showPreJoinLobby) {
+      if (previewStreamRef.current) {
+        previewStreamRef.current.getTracks().forEach((t) => t.stop());
+        previewStreamRef.current = null;
+      }
+      return;
     }
+    return () => {
+      if (previewStreamRef.current) {
+        previewStreamRef.current.getTracks().forEach((t) => t.stop());
+        previewStreamRef.current = null;
+      }
+    };
   }, [showPreJoinLobby]);
 
   const togglePreviewMic = async () => {
@@ -414,8 +426,17 @@ export const LiveRoomPage: React.FC = () => {
 
   const handlePreJoinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = guestNameInput.trim();
+    const cleanEmail = guestEmailInput.trim().toLowerCase();
+    const recognizedAccount =
+      isGuestSpeaker && cleanEmail && EMAIL_REGEX.test(cleanEmail)
+        ? allUsers.find(
+            (u) => !u.isDeleted && (u.email || "").trim().toLowerCase() === cleanEmail,
+          ) || null
+        : null;
+    const clean = (recognizedAccount?.name || guestNameInput).trim();
     if (!clean) return;
+
+    setDuplicateJoinError(null);
 
     // Stop preview stream so LiveKit WebRTC engine can acquire clean hardware handles
     const hadPreviewStream = Boolean(previewStreamRef.current);
@@ -426,11 +447,17 @@ export const LiveRoomPage: React.FC = () => {
 
     const saved = saveGuestIdentity(
       clean,
-      guestEmailInput.trim() || undefined,
+      recognizedAccount?.email || guestEmailInput.trim() || undefined,
       isGuestSpeaker ? "guest_speaker" : "guest",
-      isGuestSpeaker
+      isGuestSpeaker,
+      recognizedAccount
+        ? { id: recognizedAccount.id, role: recognizedAccount.role }
+        : null,
     );
     setGuestIdentity(saved);
+    if (recognizedAccount?.name) {
+      setGuestNameInput(recognizedAccount.name);
+    }
     if (hadPreviewStream) {
       setTimeout(() => {
         setHasEnteredName(true);
@@ -444,19 +471,44 @@ export const LiveRoomPage: React.FC = () => {
       pendingForcedRequestRef.current = false;
       const reqKey = `${matchedEvent.id}_${matchedEvent.liveSessionId || "s"}_${saved.id}`;
       autoRequestedWaitingIdsRef.current.add(reqKey);
-      requestJoinEvent(
-        matchedEvent.id,
-        {
-          id: saved.id,
-          name: saved.name,
-          email: saved.email,
-          role: isGuestSpeaker ? "guest_speaker" : "guest",
-          isGuestSpeaker,
-        },
-        { forceRequest: true }
-      ).catch(() => {
-        autoRequestedWaitingIdsRef.current.delete(reqKey);
-      });
+      void (async () => {
+        const serverRes = await requestServerWaitingRoom(
+          canonicalRoomName,
+          {
+            userId: saved.id,
+            name: saved.name,
+            email: saved.email,
+            role: isGuestSpeaker ? "guest_speaker" : "guest",
+            isGuestSpeaker,
+            forceRequest: true,
+          },
+          {
+            eventId: matchedEvent.id,
+            courseId: matchedEvent.courseId || queryCourseId,
+          },
+        );
+        if (serverRes?.status === "DUPLICATE_EMAIL_IN_CALL") {
+          autoRequestedWaitingIdsRef.current.delete(reqKey);
+          setDuplicateJoinError(
+            serverRes.error ||
+              "This email address is already active in this live call. You cannot join the same live call twice.",
+          );
+          return;
+        }
+        requestJoinEvent(
+          matchedEvent.id,
+          {
+            id: saved.id,
+            name: saved.name,
+            email: saved.email,
+            role: isGuestSpeaker ? "guest_speaker" : "guest",
+            isGuestSpeaker,
+          },
+          { forceRequest: true },
+        ).catch(() => {
+          autoRequestedWaitingIdsRef.current.delete(reqKey);
+        });
+      })();
     } else if (!isSessionLive) {
       pendingForcedRequestRef.current = true;
     }
@@ -465,6 +517,7 @@ export const LiveRoomPage: React.FC = () => {
   const handleAttendeeAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAttendeeAuthError("");
+    setDuplicateJoinError(null);
 
     const cleanEmail = attendeeEmail.trim().toLowerCase();
     if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
@@ -493,6 +546,11 @@ export const LiveRoomPage: React.FC = () => {
       } else {
         await login(cleanEmail, attendeePassword);
       }
+      // Void any prior guest details so the newly signed-in/signed-up user joins strictly with their account
+      clearGuestIdentity();
+      setGuestIdentity(null);
+      setGuestNameInput("");
+      setGuestEmailInput("");
       // Stop preview stream once authenticated so LiveKit / WebRTC acquires hardware cleanly
       if (previewStreamRef.current) {
         previewStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -525,20 +583,41 @@ export const LiveRoomPage: React.FC = () => {
   const [latchedInCallKey, setLatchedInCallKey] = useState<string | null>(null);
   const [hostEndedCallNoticeKey, setHostEndedCallNoticeKey] = useState<string | null>(null);
 
-  // Display name for LiveKit call
+  // Display name & email for LiveKit call: authenticated accounts always override/void any prior guest details,
+  // and registered accounts joining via Guest Speaker link use their actual account details with the Speaker banner.
   const participantName = useMemo(() => {
-    if (signedInNameOverride && signedInNameOverride.trim()) return signedInNameOverride.trim();
-    if (currentUser?.name) return currentUser.name;
+    if (currentUser) {
+      if (signedInNameOverride && signedInNameOverride.trim()) return signedInNameOverride.trim();
+      return currentUser.name || currentUser.email || "Participant";
+    }
+    if (activeRecognizedSpeakerAccount?.name) return activeRecognizedSpeakerAccount.name;
     if (guestNameInput.trim()) return guestNameInput.trim();
     if (guestIdentity?.name) return guestIdentity.name;
     if (queryName.trim()) return queryName.trim();
     return "Guest Participant";
-  }, [signedInNameOverride, currentUser?.name, guestNameInput, guestIdentity?.name, queryName]);
+  }, [
+    currentUser,
+    signedInNameOverride,
+    activeRecognizedSpeakerAccount?.name,
+    guestNameInput,
+    guestIdentity?.name,
+    queryName,
+  ]);
 
   const participantEmail = useMemo(() => {
-    if (signedInEmailOverride !== null) return signedInEmailOverride || undefined;
-    return currentUser?.email || guestIdentity?.email;
-  }, [signedInEmailOverride, currentUser?.email, guestIdentity?.email]);
+    if (currentUser) {
+      if (signedInEmailOverride !== null) return signedInEmailOverride || undefined;
+      return currentUser.email || undefined;
+    }
+    if (activeRecognizedSpeakerAccount?.email) return activeRecognizedSpeakerAccount.email;
+    return guestIdentity?.email || guestEmailInput.trim() || undefined;
+  }, [
+    currentUser,
+    signedInEmailOverride,
+    activeRecognizedSpeakerAccount?.email,
+    guestIdentity?.email,
+    guestEmailInput,
+  ]);
 
   const [serverRoomStatus, setServerRoomStatus] = useState<"unknown" | "active" | "empty" | "ended">("unknown");
   const [serverWaitingList, setServerWaitingList] = useState<EventWaitingParticipant[]>([]);
@@ -570,15 +649,9 @@ export const LiveRoomPage: React.FC = () => {
       })
       .then((data) => {
         if (disposed || !data) return;
-        const resolvedStatus =
-          isEventSession && !isHostUser && data?.hostPresent === false
-            ? "empty"
-            : data?.status;
+        const resolvedStatus = data?.status;
         if (resolvedStatus === "active" || resolvedStatus === "ended" || resolvedStatus === "empty") {
           setServerRoomStatus((prev) => {
-            if (isEventSession && !isHostUser) {
-              return resolvedStatus;
-            }
             if (resolvedStatus === "empty" && (prev === "active" || latchedInCallKey !== null || matchedEvent?.liveSessionActive)) {
               return prev === "active" ? "active" : resolvedStatus;
             }
@@ -598,16 +671,10 @@ export const LiveRoomPage: React.FC = () => {
     if (entityEventId) esParams.set("eventId", entityEventId);
 
     const es = new EventSource(`/api/webrtc/events?${esParams.toString()}`);
-    const applyStatus = (nextStatus?: string, hostPresent?: boolean) => {
-      const resolvedStatus =
-        isEventSession && !isHostUser && hostPresent === false
-          ? "empty"
-          : nextStatus;
+    const applyStatus = (nextStatus?: string) => {
+      const resolvedStatus = nextStatus;
       if (resolvedStatus !== "active" && resolvedStatus !== "ended" && resolvedStatus !== "empty") return;
       setServerRoomStatus((prev) => {
-        if (isEventSession && !isHostUser) {
-          return resolvedStatus;
-        }
         if (resolvedStatus === "empty" && (prev === "active" || latchedInCallKey !== null || matchedEvent?.liveSessionActive)) {
           return prev === "active" ? "active" : resolvedStatus;
         }
@@ -636,7 +703,7 @@ export const LiveRoomPage: React.FC = () => {
           all?: boolean;
         };
         if (parsed.type === "init") {
-          applyStatus(parsed.roomStatus, parsed.hostPresent);
+          applyStatus(parsed.roomStatus);
           if (Array.isArray(parsed.waiting)) {
             setServerWaitingList(
               parsed.waiting.map((w) => ({
@@ -652,7 +719,7 @@ export const LiveRoomPage: React.FC = () => {
             );
           }
         } else if (parsed.type === "room-status") {
-          applyStatus(parsed.status, parsed.hostPresent);
+          applyStatus(parsed.status);
         } else if (parsed.type === "room-ended") {
           setServerRoomStatus("ended");
         } else if (parsed.type === "waiting-room-updated" && Array.isArray(parsed.waiting)) {
@@ -699,7 +766,7 @@ export const LiveRoomPage: React.FC = () => {
     es.addEventListener("room-status", (ev) => {
       try {
         const parsed = JSON.parse((ev as MessageEvent).data) as { status?: string; hostPresent?: boolean };
-        applyStatus(parsed.status, parsed.hostPresent);
+        applyStatus(parsed.status);
       } catch {
         /* ignore */
       }
@@ -760,7 +827,7 @@ export const LiveRoomPage: React.FC = () => {
     let active = true;
     const entityCourseId = matchedEvent?.courseId || matchedCourse?.id || queryCourseId;
     const entityEventId = matchedEvent?.id || queryEventId || undefined;
-    const myId = currentUser?.id || guestIdentity?.id;
+    const myId = currentUser?.id || activeRecognizedSpeakerAccount?.id || guestIdentity?.id;
 
     const syncFromServer = () => {
       fetchServerWaitingRoom(canonicalRoomName, {
@@ -799,13 +866,16 @@ export const LiveRoomPage: React.FC = () => {
     };
 
     syncFromServer();
-    const pollIv = window.setInterval(syncFromServer, 6_000);
+    const pollIntervalMs = !isHostUser && !serverAdmittedLocally ? 2_500 : 6_000;
+    const pollIv = window.setInterval(syncFromServer, pollIntervalMs);
     return () => {
       active = false;
       window.clearInterval(pollIv);
     };
   }, [
     canonicalRoomName,
+    isHostUser,
+    serverAdmittedLocally,
     matchedEvent?.id,
     matchedEvent?.courseId,
     matchedEvent?.liveSessionId,
@@ -813,12 +883,15 @@ export const LiveRoomPage: React.FC = () => {
     queryCourseId,
     queryEventId,
     currentUser?.id,
+    activeRecognizedSpeakerAccount?.id,
     guestIdentity?.id,
   ]);
 
   // Event security, host activation & waiting-room state
   const eventType = matchedEvent ? normaliseEventType(matchedEvent) : "go_live";
-  const activeParticipantId = currentUser?.id || (isGuestSpeaker ? guestIdentity?.id : undefined);
+  const activeParticipantId =
+    currentUser?.id ||
+    (isGuestSpeaker ? activeRecognizedSpeakerAccount?.id || guestIdentity?.id : undefined);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -1040,6 +1113,7 @@ export const LiveRoomPage: React.FC = () => {
     async (opts?: { forceRequest?: boolean; name?: string; email?: string }) => {
       if (!activeParticipantId) return;
       setIsBusy(true);
+      setDuplicateJoinError(null);
       try {
         if (opts?.forceRequest) {
           setServerAdmittedLocally(false);
@@ -1050,7 +1124,7 @@ export const LiveRoomPage: React.FC = () => {
         const entityCourseId = matchedEvent?.courseId || matchedCourse?.id || queryCourseId;
         const entityEventId = matchedEvent?.id || queryEventId || undefined;
 
-        void requestServerWaitingRoom(
+        const serverRes = await requestServerWaitingRoom(
           canonicalRoomName,
           {
             userId: activeParticipantId,
@@ -1062,6 +1136,14 @@ export const LiveRoomPage: React.FC = () => {
           },
           { eventId: entityEventId, courseId: entityCourseId },
         );
+
+        if (serverRes?.status === "DUPLICATE_EMAIL_IN_CALL") {
+          setDuplicateJoinError(
+            serverRes.error ||
+              "This email address is already active in this live call. You cannot join the same live call twice.",
+          );
+          return;
+        }
 
         if (matchedEvent) {
           await requestJoinEvent(
@@ -1101,7 +1183,7 @@ export const LiveRoomPage: React.FC = () => {
   const autoRequestedWaitingIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!matchedEvent || !needsWaitingRoom || !isSessionLive) return;
-    if (isHostUser || isAdmittedGoLive) return;
+    if (isHostUser || isAdmittedGoLive || duplicateJoinError) return;
     if (!activeParticipantId) return;
     if (!currentUser && !(isGuestSpeaker && hasEnteredName)) return;
 
@@ -1110,7 +1192,9 @@ export const LiveRoomPage: React.FC = () => {
       (waitingStatus === "rejected" && visitRetryKeyRef.current !== visitKey) ||
       pendingForcedRequestRef.current;
 
-    if (waitingStatus !== null && !shouldForceRetryOnVisit) return;
+    if (waitingStatus !== null && waitingStatus !== "waiting" && !shouldForceRetryOnVisit) {
+      return;
+    }
 
     const reqKey = `${matchedEvent.id}_${matchedEvent.liveSessionId || "s"}_${activeParticipantId}`;
     if (!shouldForceRetryOnVisit && autoRequestedWaitingIdsRef.current.has(reqKey)) return;
@@ -1121,35 +1205,48 @@ export const LiveRoomPage: React.FC = () => {
     }
     pendingForcedRequestRef.current = false;
 
-    void requestServerWaitingRoom(
-      canonicalRoomName,
-      {
-        userId: activeParticipantId,
-        name: participantName,
-        email: participantEmail,
-        role: roleForWaiting,
-        isGuestSpeaker,
-        forceRequest: shouldForceRetryOnVisit,
-      },
-      {
-        eventId: matchedEvent.id,
-        courseId: matchedEvent.courseId || queryCourseId,
-      },
-    );
+    void (async () => {
+      const serverRes = await requestServerWaitingRoom(
+        canonicalRoomName,
+        {
+          userId: activeParticipantId,
+          name: participantName,
+          email: participantEmail,
+          role: roleForWaiting,
+          isGuestSpeaker,
+          forceRequest: shouldForceRetryOnVisit,
+        },
+        {
+          eventId: matchedEvent.id,
+          courseId: matchedEvent.courseId || queryCourseId,
+        },
+      );
 
-    requestJoinEvent(
-      matchedEvent.id,
-      {
-        id: activeParticipantId,
-        name: participantName,
-        email: participantEmail,
-        role: roleForWaiting,
-        isGuestSpeaker,
-      },
-      { forceRequest: shouldForceRetryOnVisit },
-    ).catch(() => {
-      autoRequestedWaitingIdsRef.current.delete(reqKey);
-    });
+      if (serverRes?.status === "DUPLICATE_EMAIL_IN_CALL") {
+        autoRequestedWaitingIdsRef.current.delete(reqKey);
+        setDuplicateJoinError(
+          serverRes.error ||
+            "This email address is already active in this live call. You cannot join the same live call twice.",
+        );
+        return;
+      }
+
+      if (waitingStatus !== "waiting" || shouldForceRetryOnVisit) {
+        requestJoinEvent(
+          matchedEvent.id,
+          {
+            id: activeParticipantId,
+            name: participantName,
+            email: participantEmail,
+            role: roleForWaiting,
+            isGuestSpeaker,
+          },
+          { forceRequest: shouldForceRetryOnVisit },
+        ).catch(() => {
+          autoRequestedWaitingIdsRef.current.delete(reqKey);
+        });
+      }
+    })();
   }, [
     location.key,
     canonicalRoomName,
@@ -1159,6 +1256,7 @@ export const LiveRoomPage: React.FC = () => {
     isSessionLive,
     isHostUser,
     isAdmittedGoLive,
+    duplicateJoinError,
     waitingStatus,
     activeParticipantId,
     currentUser,
@@ -1180,8 +1278,9 @@ export const LiveRoomPage: React.FC = () => {
     !isWaitingForEventHydration &&
     (!isEventSession || isHostUser || isEventLive);
 
-  // Latch the user inside the live call stage once admitted/entered so transient
-  // Firestore waiting-room sync flickers never kick them back to the waiting room.
+  // Latch the user inside the live call stage once admitted/entered and NEVER kick them out
+  // automatically for any reason (only manual Leave Room / End for All clears the latch).
+  const isLatchedInCall = latchedInCallKey === currentSessionLatchKey;
   useEffect(() => {
     if (baseInsideCallStage) {
       const timer = window.setTimeout(() => {
@@ -1197,37 +1296,24 @@ export const LiveRoomPage: React.FC = () => {
 
     const participantWasInCallAndHostEnded =
       !isHostUser &&
-      latchedInCallKey === currentSessionLatchKey &&
+      isLatchedInCall &&
       (isEventScheduleBlocked ||
         isServerEndedWithoutFirestoreRestart ||
-        hostExplicitlyEndedEvent ||
-        (isEventSession && !matchedEvent?.liveSessionActive && serverRoomStatus === "empty"));
+        hostExplicitlyEndedEvent);
 
-    if (
-      isEventScheduleBlocked ||
-      isServerEndedWithoutFirestoreRestart ||
-      (isEventSession && !isHostUser && !matchedEvent?.liveSessionActive && serverRoomStatus === "empty") ||
-      hostExplicitlyEndedEvent ||
-      !hasJoinedIdentity
-    ) {
+    if (participantWasInCallAndHostEnded) {
       const timer = window.setTimeout(() => {
-        if (participantWasInCallAndHostEnded) {
-          setHostEndedCallNoticeKey(currentSessionLatchKey);
-        }
-        setLatchedInCallKey(null);
+        setHostEndedCallNoticeKey(currentSessionLatchKey);
       }, 0);
       return () => window.clearTimeout(timer);
     }
   }, [
     baseInsideCallStage,
     currentSessionLatchKey,
-    latchedInCallKey,
+    isLatchedInCall,
     isEventScheduleBlocked,
     isServerEndedWithoutFirestoreRestart,
-    serverRoomStatus,
     matchedEvent,
-    hasJoinedIdentity,
-    isEventSession,
     isHostUser,
   ]);
 
@@ -1302,12 +1388,8 @@ export const LiveRoomPage: React.FC = () => {
 
   const isInsideCallStage =
     baseInsideCallStage ||
-    isShowingHostEndedCallNotice ||
-    (latchedInCallKey === currentSessionLatchKey &&
-      !isEventScheduleBlocked &&
-      !isServerEndedWithoutFirestoreRestart &&
-      (!isEventSession || isHostUser || isEventLive) &&
-      hasJoinedIdentity);
+    isLatchedInCall ||
+    isShowingHostEndedCallNotice;
 
   return (
     <div className="space-y-3 sm:space-y-5 animate-in fade-in duration-300">
@@ -1517,7 +1599,7 @@ export const LiveRoomPage: React.FC = () => {
           Case B: Waiting Room Gate (If host moderation is active)
           Case C: Video Call Viewport (<LiveKitCall>)
       */}
-      {showPreJoinLobby ? (
+      {!isLatchedInCall && showPreJoinLobby ? (
         <div className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-xl overflow-hidden max-w-4xl mx-auto p-6 sm:p-10">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-center">
             {/* Left: Video / Audio Preview (Google Meet Style) */}
@@ -1617,29 +1699,55 @@ export const LiveRoomPage: React.FC = () => {
                 <form onSubmit={handlePreJoinSubmit} className="space-y-4">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Your Name *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      autoFocus
-                      value={guestNameInput}
-                      onChange={(e) => setGuestNameInput(e.target.value)}
-                      placeholder="Enter your full name (e.g. Dr. Sarah Jenkins)"
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-4 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Email Address (Optional)
+                      Email Address (Optional — recognises existing Backpack accounts)
                     </label>
                     <input
                       type="email"
                       value={guestEmailInput}
-                      onChange={(e) => setGuestEmailInput(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setGuestEmailInput(val);
+                        setDuplicateJoinError(null);
+                      }}
                       placeholder="you@example.com (optional)"
                       className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
+                    />
+                  </div>
+
+                  {matchedSpeakerAccountInLobby && (
+                    <div className="p-3 rounded-xl border border-emerald-200 dark:border-emerald-700/60 bg-emerald-50/80 dark:bg-emerald-950/30 flex items-start gap-2.5">
+                      <UserCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-bold text-emerald-900 dark:text-emerald-200 truncate">
+                            Account Recognised: {matchedSpeakerAccountInLobby.name}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-purple-600 text-white text-[10px] font-extrabold uppercase tracking-wider">
+                            Speaker
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-emerald-800 dark:text-emerald-300 mt-0.5">
+                          Your existing Backpack account will be used to join this live session with the Speaker banner.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Your Name *
+                    </label>
+                    <input
+                      type="text"
+                      required={!matchedSpeakerAccountInLobby}
+                      autoFocus
+                      readOnly={Boolean(matchedSpeakerAccountInLobby)}
+                      value={matchedSpeakerAccountInLobby ? matchedSpeakerAccountInLobby.name : guestNameInput}
+                      onChange={(e) => setGuestNameInput(e.target.value)}
+                      placeholder="Enter your full name (e.g. Dr. Sarah Jenkins)"
+                      className={`w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-4 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4] ${
+                        matchedSpeakerAccountInLobby ? "opacity-85 cursor-not-allowed" : ""
+                      }`}
                     />
                   </div>
 
@@ -1654,18 +1762,24 @@ export const LiveRoomPage: React.FC = () => {
 
                   <button
                     type="submit"
-                    disabled={!guestNameInput.trim()}
+                    disabled={!(matchedSpeakerAccountInLobby?.name || guestNameInput.trim())}
                     className="w-full py-3.5 px-6 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white font-bold text-sm transition shadow-md hover:shadow-lg flex items-center justify-center space-x-2 cursor-pointer"
                   >
                     <Video className="w-4 h-4" />
-                    <span>{isEventSession ? "Join Event" : "Join Class"}</span>
+                    <span>
+                      {matchedSpeakerAccountInLobby
+                        ? `Join as ${matchedSpeakerAccountInLobby.name} (Speaker)`
+                        : isEventSession
+                        ? "Join Event"
+                        : "Join Class"}
+                    </span>
                   </button>
                 </form>
 
                 <div className="text-center pt-2">
                   <p className="text-[11px] text-slate-500">
                     Already have an account?{" "}
-                    <Link to="/login" className="text-[#0078d4] font-semibold hover:underline">
+                    <Link to={buildLoginRedirectUrl()} className="text-[#0078d4] font-semibold hover:underline">
                       Sign in here
                     </Link>
                   </p>
@@ -1848,7 +1962,7 @@ export const LiveRoomPage: React.FC = () => {
             )}
           </div>
         </div>
-      ) : isWaitingForEventHydration ? (
+      ) : !isLatchedInCall && isWaitingForEventHydration ? (
         <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-4 shadow-xs">
           <div className="w-12 h-12 rounded-full border-4 border-[#0078d4]/20 border-t-[#0078d4] animate-spin mx-auto" />
           <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
@@ -1857,7 +1971,7 @@ export const LiveRoomPage: React.FC = () => {
               : "Verifying live class access..."}
           </p>
         </div>
-      ) : isUnresolvedSession ? (
+      ) : !isLatchedInCall && isUnresolvedSession ? (
         <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
           <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
             <AlertCircle className="w-7 h-7" />
@@ -1890,7 +2004,7 @@ export const LiveRoomPage: React.FC = () => {
             </Link>
           </div>
         </div>
-      ) : isEventScheduleBlocked && eventAvailability && !isShowingHostEndedCallNotice ? (
+      ) : !isLatchedInCall && isEventScheduleBlocked && eventAvailability && !isShowingHostEndedCallNotice ? (
         <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
           <div
             className={`w-14 h-14 rounded-2xl border flex items-center justify-center mx-auto ${
@@ -1918,7 +2032,7 @@ export const LiveRoomPage: React.FC = () => {
             </Link>
           </div>
         </div>
-      ) : !isSessionLive && !isShowingHostEndedCallNotice ? (
+      ) : !isLatchedInCall && !isSessionLive && !isShowingHostEndedCallNotice ? (
         <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
           <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
             <Hourglass className="w-7 h-7" />
@@ -1942,8 +2056,48 @@ export const LiveRoomPage: React.FC = () => {
             </Link>
           </div>
         </div>
+      ) : !isLatchedInCall && duplicateJoinError ? (
+        <div className="rounded-3xl border border-rose-200 dark:border-rose-500/30 bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
+          <div className="w-14 h-14 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto">
+            <AlertCircle className="w-7 h-7" />
+          </div>
+          <h2 className="text-xl font-bold text-slate-900 dark:text-white font-heading">
+            Already Active in This Live Call
+          </h2>
+          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            {duplicateJoinError}
+          </p>
+          <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setDuplicateJoinError(null);
+                void dispatchWaitingRoomRequest({ forceRequest: true });
+              }}
+              className="inline-flex items-center px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold transition cursor-pointer"
+            >
+              Try Again
+            </button>
+            <Link
+              to={isEventSession ? resolvedEventDetailsPath : matchedCourse ? `/course/${matchedCourse.id}` : "/"}
+              className="inline-flex items-center px-5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition"
+            >
+              Return
+            </Link>
+          </div>
+        </div>
       ) : matchedEvent && !isInsideCallStage && !isAdmittedGoLive && !isShowingHostEndedCallNotice ? (
         <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
+          {isGuestSpeaker && (
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-100 dark:bg-purple-950/60 border border-purple-200 dark:border-purple-700/60 text-purple-700 dark:text-purple-300 text-xs font-bold">
+              <Radio className="w-3.5 h-3.5 animate-pulse" />
+              <span>
+                {currentUser || activeRecognizedSpeakerAccount
+                  ? "Speaker · Recognised Backpack Account"
+                  : "Guest Speaker"}
+              </span>
+            </div>
+          )}
           {waitingStatus === "rejected" ? (
             <>
               <div className="w-14 h-14 rounded-2xl bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 flex items-center justify-center mx-auto">
@@ -2000,9 +2154,13 @@ export const LiveRoomPage: React.FC = () => {
               </h2>
               <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                 Welcome, <strong>{participantName}</strong>! Please stay on this screen.
-                You will enter <strong>{matchedEvent.title}</strong> automatically as soon as
-                the host admits you.
+                You will be automatically added into <strong>{matchedEvent.title}</strong> as soon as
+                the host accepts you.
               </p>
+              <div className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/25 text-amber-800 dark:text-amber-300 text-xs font-semibold">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>Waiting for host to accept your request…</span>
+              </div>
               <div className="pt-1 flex flex-wrap items-center justify-center gap-3">
                 <button
                   type="button"
@@ -2021,6 +2179,21 @@ export const LiveRoomPage: React.FC = () => {
                   className="inline-flex items-center px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
                 >
                   Change Information
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={async () => {
+                    if (matchedEvent && activeParticipantId) {
+                      setIsBusy(true);
+                      await leaveWaitingRoom(matchedEvent.id, activeParticipantId).catch(() => {});
+                      setIsBusy(false);
+                    }
+                    navigate(resolvedEventDetailsPath);
+                  }}
+                  className="inline-flex items-center px-4 py-2 rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 hover:bg-rose-100 dark:hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-xs font-bold transition cursor-pointer"
+                >
+                  Leave Waiting Room
                 </button>
               </div>
             </>
@@ -2088,6 +2261,8 @@ export const LiveRoomPage: React.FC = () => {
           <LiveKitCall
             roomName={canonicalRoomName}
             participantName={participantName}
+            participantEmail={participantEmail}
+            participantUserId={activeParticipantId}
             userRole={
               isGuestSpeaker
                 ? "guest_speaker"
@@ -2100,8 +2275,8 @@ export const LiveRoomPage: React.FC = () => {
             courseTitle={isEventSession ? undefined : matchedCourse?.title}
             eventId={isEventSession ? (matchedEvent?.id || queryEventId || undefined) : undefined}
             eventTitle={isEventSession ? matchedEvent?.title : undefined}
-            initialVideoEnabled={!previewCamOff}
-            initialAudioEnabled={!previewMicMuted}
+            initialVideoEnabled={false}
+            initialAudioEnabled={false}
             isGuestSpeaker={isGuestSpeaker}
             waitingParticipants={allWaitingParticipants}
             onAcceptWaitingUser={handleAcceptWaitingUser}

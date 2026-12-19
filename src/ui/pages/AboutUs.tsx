@@ -21,6 +21,9 @@ import {
   ChevronRight,
   Presentation,
   LayoutGrid,
+  MapPin,
+  Mail,
+  FileText,
 } from "lucide-react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import Footer from "../components/Footer";
@@ -56,7 +59,7 @@ const DEVELOPERS: DeveloperProfile[] = [
     initials: "OO",
     image:
       "https://media.licdn.com/dms/image/v2/D4E03AQEOPrCW2KTHrw/profile-displayphoto-shrink_800_800/profile-displayphoto-shrink_800_800/0/1729331170966?e=1789603200&v=beta&t=F83iBZgBuT6rjLGAyrkOEx9BOU-tRJaSRSVf7gHz5cg",
-    bio: "Engineering intelligent automated grading models, classroom telemetry, and conversational learning assistants.",
+    bio: "Engineering intelligent automated grading models, classroom insights, and learning tools.",
     focus: "Intelligent Systems",
     icon: Sparkles,
   },
@@ -205,7 +208,7 @@ const AboutUs: React.FC = () => {
               </h1>
 
               <p className="text-sm sm:text-lg md:text-xl text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl mx-auto font-normal font-body px-2">
-                We are building modern technology infrastructure for African schools, universities, and vocational academies — making world-class education structured, accessible, and connected to direct regional tuition settlements.
+                We are building modern software for African schools, universities, and vocational academies — making structured education accessible and connected to direct regional tuition payouts.
               </p>
             </div>
 
@@ -262,7 +265,7 @@ const AboutUs: React.FC = () => {
                 </div>
                 <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">Real-Time Connection</h4>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                  Live interactive video classrooms with built-in attendance telemetry and recordings.
+                  Live interactive video classrooms with built-in attendance tracking and recordings.
                 </p>
               </div>
 
@@ -314,7 +317,7 @@ const AboutUs: React.FC = () => {
                 </h3>
 
                 <p className="mt-2.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-body">
-                  To simplify educational technology across Africa, allowing schools and educators to focus on teaching while providing students with modern tools, real-time telemetry, and verifiable credentials.
+                  To simplify educational technology across Africa, allowing schools and educators to focus on teaching while providing students with modern tools, real-time progress tracking, and verifiable credentials.
                 </p>
               </div>
 
@@ -362,7 +365,7 @@ const AboutUs: React.FC = () => {
                 </h3>
 
                 <p className="mt-2.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-body">
-                  We design directly for learners and teachers. Every button, schedule, and gradebook is optimized for low-bandwidth environments, accessible typography, and intuitive clarity.
+                  We design directly for learners and teachers. Every button, schedule, and gradebook is optimised for low-bandwidth environments, accessible typography, and intuitive clarity.
                 </p>
               </div>
 
@@ -394,7 +397,7 @@ const AboutUs: React.FC = () => {
               </h3>
 
               <p className="mt-4 text-xs sm:text-sm text-blue-50 leading-relaxed font-body">
-                Backpack unifies all vital academic tools: curriculum publishing, instructor onboarding, automated tuition disbursements, student cohort telemetry, and interactive video classrooms.
+                Backpack unifies all vital academic tools: curriculum publishing, instructor onboarding, automated tuition disbursements, student progress tracking, and interactive video classrooms.
               </p>
 
               <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -508,7 +511,7 @@ const AboutUs: React.FC = () => {
 
             <div className="mt-7 pt-4 border-t border-slate-100 dark:border-slate-700/60 flex items-center justify-between">
               <span className="text-xs text-slate-500 dark:text-slate-400 font-body">
-                Ready to modernize your academy?
+                Ready to modernise your academy?
               </span>
               <Link
                 to="/onboard"
@@ -533,7 +536,7 @@ const AboutUs: React.FC = () => {
               How to Use Backpack
             </h2>
             <p className="mt-2 text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-body">
-              Straightforward step-by-step guidance tailored for organizations, instructors, and learners.
+              Straightforward step-by-step guidance tailored for organisations, instructors, and learners.
             </p>
 
             {/* User Guides / Features Tab Switcher */}
@@ -632,7 +635,7 @@ const AboutUs: React.FC = () => {
                           Publish Courses &amp; Define Tuition Pricing
                         </h4>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                          Upload modules, assign instructors, and set flexible payment options (single upfront or installment milestone splits).
+                          Upload modules, assign instructors, and set flexible payment options (single upfront or instalment milestone splits).
                         </p>
                       </div>
                     </div>
@@ -646,7 +649,7 @@ const AboutUs: React.FC = () => {
                           Host Live Video Classes &amp; Track Telemetry
                         </h4>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                          Run interactive live HD lectures with auto-attendance, utilize grading rubrics, and track cohort progress in real time.
+                          Run interactive live HD lectures with auto-attendance, utilise grading rubrics, and track cohort progress in real time.
                         </p>
                       </div>
                     </div>
@@ -716,10 +719,10 @@ const AboutUs: React.FC = () => {
                       </div>
                       <div>
                         <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
-                          Manage Courses, Live Events &amp; Blog Posts
+                          Manage Courses, Live Events &amp; Journal Posts
                         </h4>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                          Lead assigned course modules and live classes, host public or private live events anytime, and publish educational articles on the Backpack Blog.
+                          Lead assigned course modules and live classes, host public or private live events anytime, and publish educational articles on the Backpack Journal.
                         </p>
                       </div>
                     </div>
@@ -730,10 +733,10 @@ const AboutUs: React.FC = () => {
                       </div>
                       <div>
                         <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
-                          Log Duty, Track Telemetry &amp; Grade Assessments
+                          Log Duty, Track Attendance &amp; Grade Assessments
                         </h4>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                          Submit daily faculty duty check-ins, monitor attendance, class engaengagement and student cohort telemetry in real time, and create or grade proctored assessments.
+                          Submit daily faculty duty check-ins, monitor attendance, class engagement and student progress in real time, and create or grade proctored assessments.
                         </p>
                       </div>
                     </div>
@@ -763,7 +766,7 @@ const AboutUs: React.FC = () => {
                         For Students &amp; Learners
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400 font-body">
-                        Discover programs, enroll safely, and attend live lectures
+                        Discover programmes, enrol safely, and attend live lectures
                       </p>
                     </div>
                   </div>
@@ -778,7 +781,7 @@ const AboutUs: React.FC = () => {
                           Create Your Free Student Profile
                         </h4>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                          Register with your email, set your academic interests, and configure your personalized student dashboard.
+                          Register with your email, set your academic interests, and configure your personalised student dashboard.
                         </p>
                       </div>
                     </div>
@@ -792,7 +795,7 @@ const AboutUs: React.FC = () => {
                           Explore Curriculums &amp; Vocational Scholarships
                         </h4>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                          Browse accredited university and vocational courses, review lesson plans, and apply for 100% tuition-waiver non-profit programs.
+                          Browse accredited university and vocational courses, review lesson plans, and apply for 100% tuition-waiver non-profit programmes.
                         </p>
                       </div>
                     </div>
@@ -806,7 +809,7 @@ const AboutUs: React.FC = () => {
                           Secure Multi-Currency Checkout
                         </h4>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                          Pay tuition in regional currencies (NGN, GHS, KES) through instant one-time or installment milestone options.
+                          Pay tuition in regional currencies (NGN, GHS, KES) through instant one-time or instalment milestone options.
                         </p>
                       </div>
                     </div>
@@ -832,7 +835,7 @@ const AboutUs: React.FC = () => {
                     to="/explore"
                     className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 text-xs sm:text-sm font-semibold font-heading transition shadow-xs cursor-pointer"
                   >
-                    <span>Browse Course Catalog</span>
+                    <span>Browse Course Catalogue</span>
                     <ArrowRight className="w-4 h-4" />
                   </Link>
                 </div>
@@ -1042,6 +1045,105 @@ const AboutUs: React.FC = () => {
               <span>Swipe or click arrows to explore the team</span>
               <span className="w-12 h-px bg-slate-200 dark:bg-slate-700" />
             </div>
+          </div>
+        </section>
+
+        {/* ======================================================== */}
+        {/* 5B. CORPORATE IDENTITY, REGISTRATION & EDITORIAL POLICY  */}
+        {/* ======================================================== */}
+        <section
+          id="corporate-identity"
+          className="scroll-mt-24 rounded-3xl border border-slate-200/90 dark:border-slate-700/70 bg-white dark:bg-slate-800/90 p-7 sm:p-10 shadow-xs space-y-6"
+        >
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-100 dark:border-slate-700/60 pb-5">
+            <div>
+              <span className="text-xs font-bold text-[#0078d4] dark:text-[#04a4ec] uppercase tracking-wider font-heading">
+                Corporate Identity &amp; Trust
+              </span>
+              <h2 className="mt-1 text-2xl sm:text-3xl font-bold font-heading text-slate-900 dark:text-white tracking-tight">
+                Organisation Details &amp; Editorial Standards
+              </h2>
+              <p className="mt-1.5 text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-body max-w-2xl">
+                Verifiable business registration information, physical office locations, and our editorial authorship standards for educational content published on Backpack.
+              </p>
+            </div>
+            <Link
+              to="/contact"
+              className="shrink-0 inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold font-heading text-[#0078d4] dark:text-[#04a4ec] hover:underline"
+            >
+              <span>Contact Our Team</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 text-xs sm:text-sm font-body text-slate-600 dark:text-slate-300">
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-100 dark:border-slate-800 p-5 space-y-2.5">
+              <div className="w-9 h-9 rounded-xl bg-[#d6e9f8]/70 dark:bg-[#0f2231] text-[#0078d4] dark:text-[#04a4ec] flex items-center justify-center">
+                <Building2 className="w-4 h-4" />
+              </div>
+              <h3 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                Registered Entity
+              </h3>
+              <p className="leading-relaxed">
+                <strong>Backpack Education Technologies Ltd.</strong> (operating as Backpack Education Inc.), incorporated in the Federal Republic of Nigeria under the Corporate Affairs Commission (CAC) framework.
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Institutional verification &amp; compliance enquiries:{" "}
+                <a href="mailto:hello@backpack-edu.com" className="text-[#0078d4] dark:text-[#04a4ec] hover:underline font-medium">
+                  hello@backpack-edu.com
+                </a>
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-100 dark:border-slate-800 p-5 space-y-2.5">
+              <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                <MapPin className="w-4 h-4" />
+              </div>
+              <h3 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                Physical Office Address
+              </h3>
+              <p className="leading-relaxed">
+                <strong>Head Office:</strong> Plot 14, Independence Layout, Enugu, Enugu State, Nigeria.
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                <strong>Lagos Operations Liaison:</strong> Admiralty Way, Lekki Phase 1, Lagos, Nigeria.
+                <br />
+                Support Hours: Mon – Fri, 8:00 AM – 6:00 PM WAT.
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-100 dark:border-slate-800 p-5 space-y-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+                <FileText className="w-4 h-4" />
+              </div>
+              <h3 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                Editorial Authorship &amp; Review
+              </h3>
+              <p className="leading-relaxed">
+                Educational guides on Backpack Journal and our platform documentation are written by named Backpack engineers and subject-matter contributors, reviewed for factual accuracy, and dated with revision history.
+              </p>
+              <div className="flex flex-wrap gap-3 pt-1 text-xs font-semibold">
+                <Link to="/journal" className="text-[#0078d4] dark:text-[#04a4ec] hover:underline">
+                  Read Journal
+                </Link>
+                <Link to="/privacy" className="text-[#0078d4] dark:text-[#04a4ec] hover:underline">
+                  Privacy Policy
+                </Link>
+                <Link to="/terms" className="text-[#0078d4] dark:text-[#04a4ec] hover:underline">
+                  Terms of Service
+                </Link>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 text-xs text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1.5">
+              <Mail className="w-3.5 h-3.5 text-[#0078d4] dark:text-[#04a4ec]" />
+              Official Email: <strong className="text-slate-700 dark:text-slate-200">hello@backpack-edu.com</strong>
+            </span>
+            <Link to="/contact" className="text-[#0078d4] dark:text-[#04a4ec] font-semibold hover:underline">
+              Open Contact Page →
+            </Link>
           </div>
         </section>
 

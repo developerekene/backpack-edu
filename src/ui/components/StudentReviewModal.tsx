@@ -4,12 +4,32 @@ import { X, CheckCircle, XCircle, FileText, User, CreditCard, ShieldCheck, Dolla
 import { useAppContext } from '../../store/AppContext';
 import { AccommodationPlanBadge } from './accessibility/AccommodationPlanBadge';
 
+import { findHigherProgramContext, listAllHigherPrograms } from '../../lib/higherEnrollment';
+
+export interface BasicApprovalPlacement {
+    basicClassId?: string;
+    basicClassName?: string;
+    basicArmId?: string;
+    basicArmName?: string;
+}
+
+export interface AlternateProgramSuggestion {
+    suggestedFacultyId: string;
+    suggestedFacultyName: string;
+    suggestedDepartmentId: string;
+    suggestedDepartmentName: string;
+    suggestedProgramId: string;
+    suggestedProgramName: string;
+    suggestedProgramNote?: string;
+}
+
 interface StudentReviewModalProps {
     request: EnrollmentRequest | null;
     course: Course | undefined;
     onClose: () => void;
-    onApprove: (id: string) => void;
+    onApprove: (id: string, basicPlacement?: BasicApprovalPlacement) => void;
     onReject: (id: string, reason?: string) => void;
+    onSuggestAlternateProgram?: (id: string, suggestion: AlternateProgramSuggestion) => void;
 }
 
 export const StudentReviewModal: React.FC<StudentReviewModalProps> = ({
@@ -18,17 +38,87 @@ export const StudentReviewModal: React.FC<StudentReviewModalProps> = ({
     onClose,
     onApprove,
     onReject,
+    onSuggestAlternateProgram,
 }) => {
     const { organizations, orgMembers, getCourseAdmissionGate } = useAppContext();
     const [isRejecting, setIsRejecting] = useState(false);
     const [rejectionReason, setRejectionReason] = useState('');
+    const [isSuggestingAlt, setIsSuggestingAlt] = useState(false);
+    const [suggestedProgramId, setSuggestedProgramId] = useState('');
+    const [suggestedProgramNote, setSuggestedProgramNote] = useState('');
+
+    const courseOrg = organizations.find(
+        o =>
+            o.id === course?.orgId ||
+            o.ownerId === course?.orgId ||
+            (request && (o.id === request.orgId || o.ownerId === request.orgId)),
+    );
+    const isBasicEduOrg = courseOrg?.orgType === 'basic';
+    const isHigherEduOrg = courseOrg?.orgType === 'higher';
+    const basicClasses = courseOrg?.basicEducationConfig?.classes || [];
+    const allHigherPrograms = isHigherEduOrg
+        ? listAllHigherPrograms(courseOrg?.higherEducationConfig)
+        : [];
+    const appliedHigherCtx = isHigherEduOrg
+        ? findHigherProgramContext(
+              courseOrg?.higherEducationConfig,
+              request?.higherProgramId || course?.higherProgramId,
+              request?.higherProgramName || course?.higherProgramName,
+          )
+        : undefined;
+    const alternateProgramOptions = allHigherPrograms.filter(
+        (item) => item.program.id !== (appliedHigherCtx?.program.id || request?.higherProgramId || course?.higherProgramId),
+    );
+
+    const initialClassObj = basicClasses.find(
+        c =>
+            (request?.basicClassId && c.id === request.basicClassId) ||
+            (course?.basicClassId && c.id === course.basicClassId) ||
+            (request?.basicClassName && c.name.toLowerCase() === request.basicClassName.toLowerCase()) ||
+            (course?.basicClassName && c.name.toLowerCase() === course.basicClassName.toLowerCase()),
+    );
+    const initialArmObj = initialClassObj?.arms.find(
+        a =>
+            (request?.basicArmId && a.id === request.basicArmId) ||
+            (course?.basicArmId && a.id === course.basicArmId) ||
+            (request?.basicArmName && a.name.toLowerCase() === request.basicArmName.toLowerCase()) ||
+            (course?.basicArmName && a.name.toLowerCase() === course.basicArmName.toLowerCase()),
+    );
+
+    const [placementOverride, setPlacementOverride] = useState<{
+        reqId: string;
+        classId: string;
+        armId: string;
+    } | null>(null);
+
+    const defaultBasicClassObj = initialClassObj || basicClasses[0];
+    const defaultBasicArmObj =
+        initialArmObj ||
+        (defaultBasicClassObj?.arms?.length === 1
+            ? defaultBasicClassObj.arms[0]
+            : undefined);
 
     if (!request) return null;
+
+    const assignedBasicClassId =
+        placementOverride?.reqId === request.id
+            ? placementOverride.classId
+            : defaultBasicClassObj?.id || '';
+    const assignedBasicArmId =
+        placementOverride?.reqId === request.id
+            ? placementOverride.armId
+            : defaultBasicArmObj?.id || '';
+
+    const selectedBasicClass = basicClasses.find(c => c.id === assignedBasicClassId);
+    const selectedBasicArms = selectedBasicClass?.arms || [];
+    const selectedBasicArm = selectedBasicArms.find(a => a.id === assignedBasicArmId);
+    const needsBasicArmSelection = isBasicEduOrg && selectedBasicArms.length > 0 && !selectedBasicArm;
 
     const matchingStudentMember = orgMembers.find(
         (m) =>
             m.role === 'student' &&
-            m.courseIds?.includes(request.courseId) &&
+            (m.courseIds?.includes(request.courseId) ||
+                (isBasicEduOrg && m.basicClassId && m.basicClassId === selectedBasicClass?.id)) &&
             (m.userId === request.userId ||
                 m.id === request.userId ||
                 (request.userEmail && m.email?.toLowerCase() === request.userEmail.toLowerCase())),
@@ -37,7 +127,6 @@ export const StudentReviewModal: React.FC<StudentReviewModalProps> = ({
         Boolean(request.feeWaived) ||
         (matchingStudentMember?.requiresPayment === false && request.paidViaBackpack !== true);
 
-    const courseOrg = organizations.find(o => o.id === course?.orgId || o.ownerId === course?.orgId);
     const isVocationalDonationFunded = courseOrg?.orgType === 'vocational' && course?.fundingModel === 'donations_sponsorships';
     const gate = (isVocationalDonationFunded && course) ? getCourseAdmissionGate(course.id) : null;
 
@@ -47,12 +136,42 @@ export const StudentReviewModal: React.FC<StudentReviewModalProps> = ({
         onClose();
     };
 
+    const handleConfirmSuggestAlternate = () => {
+        if (!onSuggestAlternateProgram) return;
+        const picked =
+            alternateProgramOptions.find((p) => p.program.id === suggestedProgramId) ||
+            allHigherPrograms.find((p) => p.program.id === suggestedProgramId);
+        if (!picked) return;
+        onSuggestAlternateProgram(request.id, {
+            suggestedFacultyId: picked.faculty.id,
+            suggestedFacultyName: picked.faculty.name,
+            suggestedDepartmentId: picked.department.id,
+            suggestedDepartmentName: picked.department.name,
+            suggestedProgramId: picked.program.id,
+            suggestedProgramName: picked.displayTitle,
+            suggestedProgramNote: suggestedProgramNote.trim() || undefined,
+        });
+        setIsSuggestingAlt(false);
+        onClose();
+    };
+
     const handleConfirmApprove = () => {
         if (gate && !gate.canAdmitMore) {
             alert(`Admission Gate Reached: Donations received (${gate.currency} ${gate.totalDonations.toLocaleString()}) only cover up to ${gate.maxAdmissibleStudents} students. An additional ${gate.currency} ${gate.nextSeatNeededAmount.toLocaleString()} in donations is required to unlock another student admission seat.`);
             return;
         }
-        onApprove(request.id);
+        if (needsBasicArmSelection) {
+            return;
+        }
+        const basicPlacement: BasicApprovalPlacement | undefined = isBasicEduOrg
+            ? {
+                  basicClassId: selectedBasicClass?.id || request.basicClassId || course?.basicClassId,
+                  basicClassName: selectedBasicClass?.name || request.basicClassName || course?.basicClassName,
+                  basicArmId: selectedBasicArm?.id || request.basicArmId || course?.basicArmId,
+                  basicArmName: selectedBasicArm?.name || request.basicArmName || course?.basicArmName,
+              }
+            : undefined;
+        onApprove(request.id, basicPlacement);
         onClose();
     };
 
@@ -107,8 +226,26 @@ export const StudentReviewModal: React.FC<StudentReviewModalProps> = ({
                             </span>
                         </div>
                         <div>
-                            <span className="text-xs text-slate-400 font-semibold uppercase block">Applied Course</span>
-                            <span className="font-medium text-slate-800 dark:text-slate-200">{request.courseTitle || course?.title}</span>
+                            <span className="text-xs text-slate-400 font-semibold uppercase block">
+                                {isHigherEduOrg
+                                    ? 'Applied Programme'
+                                    : isBasicEduOrg
+                                        ? 'Applied Class'
+                                        : 'Applied Course'}
+                            </span>
+                            <span className="font-medium text-slate-800 dark:text-slate-200">
+                                {isHigherEduOrg
+                                    ? (request.higherProgramName || appliedHigherCtx?.displayTitle || course?.higherProgramName || request.courseTitle || course?.title)
+                                    : isBasicEduOrg
+                                        ? (request.basicClassName || course?.basicClassName || request.courseTitle || course?.title)
+                                        : (request.courseTitle || course?.title)}
+                            </span>
+                            {isHigherEduOrg && (request.higherDepartmentName || appliedHigherCtx?.department.name) && (
+                                <span className="block text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                    {request.higherDepartmentName || appliedHigherCtx?.department.name}
+                                    {request.higherEntryLevel ? ` · Entry: ${request.higherEntryLevel}` : ''}
+                                </span>
+                            )}
                         </div>
                         <div>
                             <span className="text-xs text-slate-400 font-semibold uppercase block">Admission Intake Session</span>
@@ -121,7 +258,7 @@ export const StudentReviewModal: React.FC<StudentReviewModalProps> = ({
                             <span className="text-xs text-slate-400 font-semibold uppercase block">Selected Tuition Plan</span>
                             <span className="font-medium text-slate-800 dark:text-slate-200 capitalize flex items-center mt-0.5">
                                 <CreditCard className="w-4 h-4 mr-1.5 text-indigo-400" />
-                                {isWaived ? 'Tuition Waiver' : request.paymentMethod === 'installment' ? 'Installments (3-Split)' : 'Full Payment'}
+                                {isWaived ? 'Tuition Waiver' : request.paymentMethod === 'installment' ? 'Instalments (3-Split)' : 'Full Payment'}
                             </span>
                         </div>
                         <div>
@@ -131,6 +268,72 @@ export const StudentReviewModal: React.FC<StudentReviewModalProps> = ({
                             </span>
                         </div>
                     </div>
+
+                    {/* Basic Education Class & Arm Placement */}
+                    {isBasicEduOrg && basicClasses.length > 0 && request.status === 'pending' && (
+                        <div className="p-4 bg-[#f0f7fd] dark:bg-[#0f2231] border border-[#b8daf4] dark:border-[#254b68] rounded-2xl space-y-3">
+                            <div>
+                                <h4 className="font-bold text-xs text-slate-900 dark:text-white uppercase tracking-wider">
+                                    Class & Arm Placement (Basic Education)
+                                </h4>
+                                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                                    Students enrol by class and only have access to all subjects in their assigned class arm.
+                                </p>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                                        Assign Class
+                                    </label>
+                                    <select
+                                        value={assignedBasicClassId}
+                                        onChange={(e) => {
+                                            const nextId = e.target.value;
+                                            const nextCls = basicClasses.find(c => c.id === nextId);
+                                            setPlacementOverride({
+                                                reqId: request.id,
+                                                classId: nextId,
+                                                armId: nextCls?.arms?.[0]?.id || '',
+                                            });
+                                        }}
+                                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
+                                    >
+                                        {basicClasses.map(cls => (
+                                            <option key={cls.id} value={cls.id}>
+                                                {cls.name} ({cls.stage})
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                                        Assign Class Arm {selectedBasicArms.length > 0 && <span className="text-red-500">*</span>}
+                                    </label>
+                                    <select
+                                        value={assignedBasicArmId}
+                                        onChange={(e) =>
+                                            setPlacementOverride({
+                                                reqId: request.id,
+                                                classId: assignedBasicClassId,
+                                                armId: e.target.value,
+                                            })
+                                        }
+                                        disabled={selectedBasicArms.length === 0}
+                                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0078d4] disabled:opacity-50"
+                                    >
+                                        <option value="">
+                                            {selectedBasicArms.length > 0 ? 'Select Arm...' : 'Single Stream (No Arms)'}
+                                        </option>
+                                        {selectedBasicArms.map(arm => (
+                                            <option key={arm.id} value={arm.id}>
+                                                {arm.name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+                    )}
 
                     {/* Special Needs & Health Accommodation Plan (Reviewer Visibility) */}
                     {request.accommodations && (
@@ -188,7 +391,7 @@ export const StudentReviewModal: React.FC<StudentReviewModalProps> = ({
                                         <span>Directly Sponsored Student</span>
                                     </div>
                                     <p className="text-[11px]">
-                                        Sponsored by <strong>{request.sponsorName || 'Private Donor'}</strong> ({request.sponsorEmail || 'email on file'}). The school is notified to ensure their admission and enrollment.
+                                        Sponsored by <strong>{request.sponsorName || 'Private Donor'}</strong> ({request.sponsorEmail || 'email on file'}). The school is notified to ensure their admission and enrolment.
                                     </p>
                                 </div>
                             )}
@@ -249,7 +452,7 @@ export const StudentReviewModal: React.FC<StudentReviewModalProps> = ({
                             <div className="text-right">
                                 <span className="text-xs text-indigo-500 dark:text-indigo-400 font-semibold block">Terms Offered</span>
                                 <span className="text-xs text-slate-600 dark:text-slate-300 capitalize">
-                                    {course.paymentTermsAllowed === 'both' ? 'Full & Installments' : (course.paymentTermsAllowed || 'Full Payment')}
+                                    {course.paymentTermsAllowed === 'both' ? 'Full & Instalments' : (course.paymentTermsAllowed || 'Full Payment')}
                                 </span>
                             </div>
                         </div>
@@ -335,10 +538,92 @@ export const StudentReviewModal: React.FC<StudentReviewModalProps> = ({
                     {course?.requirements && (
                         <div>
                             <h3 className="font-bold text-slate-900 dark:text-white mb-2 flex items-center text-xs">
-                                <ShieldCheck className="w-4 h-4 mr-1.5 text-emerald-500" /> Organization Admission Criteria Reference
+                                <ShieldCheck className="w-4 h-4 mr-1.5 text-emerald-500" /> Organisation Admission Criteria Reference
                             </h3>
                             <div className="p-3 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 whitespace-pre-wrap">
                                 {course.requirements}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Existing Alternate Program Suggestion Status */}
+                    {request.suggestedProgramName && (
+                        <div className="p-4 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-2xl space-y-1.5">
+                            <h4 className="font-bold text-xs text-amber-800 dark:text-amber-200">
+                                Alternate Programme Suggested: {request.suggestedProgramName}
+                            </h4>
+                            {request.suggestedDepartmentName && (
+                                <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                                    {request.suggestedDepartmentName}
+                                    {request.suggestedFacultyName ? ` (${request.suggestedFacultyName})` : ''}
+                                </p>
+                            )}
+                            {request.suggestedProgramNote && (
+                                <p className="text-xs text-slate-700 dark:text-slate-200 italic">
+                                    &ldquo;{request.suggestedProgramNote}&rdquo;
+                                </p>
+                            )}
+                            <span className="inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-white dark:bg-slate-800 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                                Student Response: {request.suggestedProgramStatus || 'pending_student'}
+                            </span>
+                        </div>
+                    )}
+
+                    {/* Inline Suggest Alternate Program Form (Higher Ed) */}
+                    {isHigherEduOrg && isSuggestingAlt && (
+                        <div className="p-4 bg-[#f0f7fd] dark:bg-[#0f2231] border border-[#b8daf4] dark:border-[#254b68] rounded-2xl space-y-3 animate-in fade-in">
+                            <h4 className="font-bold text-xs text-[#0078d4] dark:text-[#04a4ec] flex items-center">
+                                <Sparkles className="w-4 h-4 mr-1.5" />
+                                Not Admitted — Suggest Alternate Programme
+                            </h4>
+                            <p className="text-xs text-slate-600 dark:text-slate-300">
+                                Offer the applicant a different programme in your institution. They will be notified immediately and can accept or decline your suggested programme.
+                            </p>
+                            <div>
+                                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">
+                                    Select Alternate Programme <span className="text-red-500">*</span>
+                                </label>
+                                <select
+                                    value={suggestedProgramId}
+                                    onChange={(e) => setSuggestedProgramId(e.target.value)}
+                                    className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white"
+                                >
+                                    <option value="">Choose an alternate programme...</option>
+                                    {(alternateProgramOptions.length > 0 ? alternateProgramOptions : allHigherPrograms).map((item) => (
+                                        <option key={item.program.id} value={item.program.id}>
+                                            {item.displayTitle} — {item.department.name} ({item.faculty.name})
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                            <div>
+                                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">
+                                    Admissions Note to Applicant (Optional)
+                                </label>
+                                <textarea
+                                    rows={2}
+                                    value={suggestedProgramNote}
+                                    onChange={(e) => setSuggestedProgramNote(e.target.value)}
+                                    placeholder="e.g. Your profile is a strong match for this related programme based on seat capacity and entry cut-off."
+                                    className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
+                                />
+                            </div>
+                            <div className="flex justify-end space-x-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setIsSuggestingAlt(false)}
+                                    className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-lg text-xs font-semibold"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={!suggestedProgramId}
+                                    onClick={handleConfirmSuggestAlternate}
+                                    className="px-4 py-1.5 bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white rounded-lg text-xs font-bold transition shadow-sm"
+                                >
+                                    Send Alternate Programme Offer
+                                </button>
                             </div>
                         </div>
                     )}
@@ -381,30 +666,47 @@ export const StudentReviewModal: React.FC<StudentReviewModalProps> = ({
                 </div>
 
                 {/* Action Buttons */}
-                <div className="mt-8 pt-4 border-t border-slate-200 dark:border-slate-700 flex items-center justify-end space-x-3">
+                <div className="mt-8 pt-4 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-end gap-2.5">
                     <button
                         onClick={onClose}
                         className="px-4 py-2.5 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 rounded-xl font-semibold text-xs transition"
                     >
                         Close
                     </button>
-                    {request.status === 'pending' && !isRejecting && (
+                    {request.status === 'pending' && !isRejecting && !isSuggestingAlt && (
                         <>
                             <button
                                 onClick={() => setIsRejecting(true)}
                                 className="px-4 py-2.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 rounded-xl font-semibold text-xs transition flex items-center"
                             >
-                                <XCircle className="w-4 h-4 mr-1.5" /> Decline Application
+                                <XCircle className="w-4 h-4 mr-1.5" /> Decline
                             </button>
+                            {isHigherEduOrg && onSuggestAlternateProgram && allHigherPrograms.length > 0 && (
+                                <button
+                                    onClick={() => {
+                                        setSuggestedProgramId(alternateProgramOptions[0]?.program.id || allHigherPrograms[0]?.program.id || '');
+                                        setIsSuggestingAlt(true);
+                                    }}
+                                    className="px-4 py-2.5 bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-300/60 dark:border-amber-700/60 rounded-xl font-semibold text-xs transition flex items-center"
+                                >
+                                    <Sparkles className="w-4 h-4 mr-1.5" /> Suggest Another Programme
+                                </button>
+                            )}
                             <button
                                 onClick={handleConfirmApprove}
-                                disabled={gate ? !gate.canAdmitMore : false}
+                                disabled={(gate ? !gate.canAdmitMore : false) || needsBasicArmSelection}
                                 className={`px-5 py-2.5 rounded-xl font-semibold text-xs transition flex items-center shadow-md ${
-                                    gate && !gate.canAdmitMore
+                                    (gate && !gate.canAdmitMore) || needsBasicArmSelection
                                         ? 'bg-slate-300 dark:bg-slate-700 text-slate-500 cursor-not-allowed'
                                         : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/20'
                                 }`}
-                                title={gate && !gate.canAdmitMore ? 'Gate capacity reached. More donations required.' : 'Approve admission'}
+                                title={
+                                    gate && !gate.canAdmitMore
+                                        ? 'Gate capacity reached. More donations required.'
+                                        : needsBasicArmSelection
+                                            ? 'Select a class arm before approving admission.'
+                                            : 'Approve admission'
+                                }
                             >
                                 <CheckCircle className="w-4 h-4 mr-1.5" /> Accept & Approve Admission
                             </button>

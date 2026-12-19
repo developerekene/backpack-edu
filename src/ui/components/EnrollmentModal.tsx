@@ -8,10 +8,23 @@ import { FileUpload } from './FileUpload';
 import { generateId } from '../../lib/id';
 import { getEffectivePrice, formatPriceWithDecimals } from '../../lib/price';
 
+import { findHigherProgramContext, listAllHigherPrograms } from '../../lib/higherEnrollment';
+
 interface AdditionalDoc {
     id: string;
     name: string;
     url: string;
+}
+
+export interface HigherProgramApplicationMeta {
+    higherFacultyId?: string;
+    higherFacultyName?: string;
+    higherDepartmentId?: string;
+    higherDepartmentName?: string;
+    higherProgramId?: string;
+    higherProgramName?: string;
+    higherDegreeAward?: string;
+    higherEntryLevel?: string;
 }
 
 interface EnrollmentModalProps {
@@ -24,10 +37,12 @@ interface EnrollmentModalProps {
         studentNotes?: string,
         sessionId?: string,
         sessionName?: string,
-        accommodations?: SpecialNeedsAccommodations
+        accommodations?: SpecialNeedsAccommodations,
+        higherProgramMeta?: HigherProgramApplicationMeta
     ) => void;
     isReapplication?: boolean;
     previousRequest?: EnrollmentRequest | null;
+    higherProgramOverride?: HigherProgramApplicationMeta;
 }
 
 export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
@@ -36,6 +51,7 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
     onEnroll,
     isReapplication = false,
     previousRequest = null,
+    higherProgramOverride,
 }) => {
     const { currentUser } = useAuth();
     const { organizations, getCourseAdmissionGate, courseDonations } = useAppContext();
@@ -49,6 +65,50 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
     const activeSessionId = course.activeSessionId || (course.admissionSessions && course.admissionSessions.find(s => s.status === 'open')?.id);
 
     const courseOrg = organizations.find(o => o.id === course.orgId || o.ownerId === course.orgId);
+    const isBasicEduClassAdmission = courseOrg?.orgType === 'basic' && Boolean(course.basicClassName || course.basicClassId);
+    const isHigherEduProgramAdmission = courseOrg?.orgType === 'higher';
+
+    const matchedBasicClass = isBasicEduClassAdmission
+        ? (courseOrg?.basicEducationConfig?.classes || []).find(
+              c =>
+                  (course.basicClassId && c.id === course.basicClassId) ||
+                  (course.basicClassName && c.name.toLowerCase() === course.basicClassName.toLowerCase()),
+          )
+        : undefined;
+
+    const allHigherPrograms = isHigherEduProgramAdmission
+        ? listAllHigherPrograms(courseOrg?.higherEducationConfig)
+        : [];
+
+    const initialHigherCtx = isHigherEduProgramAdmission
+        ? findHigherProgramContext(
+              courseOrg?.higherEducationConfig,
+              higherProgramOverride?.higherProgramId || course.higherProgramId || previousRequest?.higherProgramId,
+              higherProgramOverride?.higherProgramName || course.higherProgramName || previousRequest?.higherProgramName,
+          ) || allHigherPrograms[0]
+        : undefined;
+
+    const [selectedHigherProgramId, setSelectedHigherProgramId] = useState<string>(
+        initialHigherCtx?.program.id || higherProgramOverride?.higherProgramId || course.higherProgramId || ''
+    );
+    const activeHigherCtx = isHigherEduProgramAdmission
+        ? allHigherPrograms.find(p => p.program.id === selectedHigherProgramId) || initialHigherCtx
+        : undefined;
+    const [selectedEntryLevel, setSelectedEntryLevel] = useState<string>(
+        higherProgramOverride?.higherEntryLevel ||
+        previousRequest?.higherEntryLevel ||
+        course.higherLevel ||
+        activeHigherCtx?.program.levels?.[0] ||
+        '100L'
+    );
+
+    const basicClassDisplayName = matchedBasicClass?.name || course.basicClassName || course.title;
+    const higherProgramDisplayName =
+        activeHigherCtx?.displayTitle ||
+        higherProgramOverride?.higherProgramName ||
+        course.higherProgramName ||
+        course.title;
+
     const isVocationalDonationFunded = courseOrg?.orgType === 'vocational' && course.fundingModel === 'donations_sponsorships';
     const gate = isVocationalDonationFunded ? getCourseAdmissionGate(course.id) : null;
     const matchingSponsorship = isVocationalDonationFunded
@@ -95,17 +155,38 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
 
     if (!currentUser || currentUser.role === 'organization' || currentUser.role === 'instructor') return null;
 
-    const effectivePrice = getEffectivePrice(course.price);
+    const effectivePrice = isBasicEduClassAdmission || isHigherEduProgramAdmission ? 0 : getEffectivePrice(course.price);
     const requiresPayment = !isVocationalDonationFunded && effectivePrice > 0;
     const installmentPrice = requiresPayment ? Math.round((effectivePrice / 3) * 100) / 100 : 0;
 
-    // Standard default document list if course doesn't specify any
-    const effectiveRequiredDocs = course.requiredDocuments && course.requiredDocuments.length > 0
-        ? course.requiredDocuments
+    // Resolve requirements & required documents from Class (Basic Ed), Program (Higher Ed), or Course (Vocational)
+    const configuredRequiredDocs: string[] = isBasicEduClassAdmission
+        ? (matchedBasicClass?.requiredDocuments && matchedBasicClass.requiredDocuments.length > 0
+            ? matchedBasicClass.requiredDocuments
+            : course.requiredDocuments || [])
+        : isHigherEduProgramAdmission
+        ? (activeHigherCtx?.program.requiredDocuments && activeHigherCtx.program.requiredDocuments.length > 0
+            ? activeHigherCtx.program.requiredDocuments
+            : course.requiredDocuments || [])
+        : (course.requiredDocuments || []);
+
+    const configuredRequirementsList: string[] = isBasicEduClassAdmission
+        ? (matchedBasicClass?.requirements && matchedBasicClass.requirements.length > 0
+            ? matchedBasicClass.requirements
+            : (course.requirements || '').split('\n').filter(Boolean))
+        : isHigherEduProgramAdmission
+        ? (activeHigherCtx?.program.requirements && activeHigherCtx.program.requirements.length > 0
+            ? activeHigherCtx.program.requirements
+            : (course.requirements || '').split('\n').filter(Boolean))
+        : (course.requirements || '').split('\n').filter(Boolean);
+
+    // Standard default document list if class/program/course doesn't specify any
+    const effectiveRequiredDocs = configuredRequiredDocs.length > 0
+        ? configuredRequiredDocs
         : ['Identification Document (ID/Passport)', 'Academic Transcript / Certificate', 'Curriculum Vitae (CV)'];
 
-    const missingDocs = course.requiredDocuments && course.requiredDocuments.length > 0
-        ? course.requiredDocuments.some(doc => !documents[doc])
+    const missingDocs = configuredRequiredDocs.length > 0
+        ? configuredRequiredDocs.some(doc => !documents[doc])
         : false;
 
     const toggleCategory = (catId: string) => {
@@ -128,6 +209,19 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
             updatedAt: new Date().toISOString()
         } : undefined;
 
+        const higherProgramMeta: HigherProgramApplicationMeta | undefined = isHigherEduProgramAdmission
+            ? {
+                  higherFacultyId: activeHigherCtx?.faculty.id || higherProgramOverride?.higherFacultyId || course.higherFacultyId,
+                  higherFacultyName: activeHigherCtx?.faculty.name || higherProgramOverride?.higherFacultyName || course.higherFacultyName,
+                  higherDepartmentId: activeHigherCtx?.department.id || higherProgramOverride?.higherDepartmentId || course.higherDepartmentId,
+                  higherDepartmentName: activeHigherCtx?.department.name || higherProgramOverride?.higherDepartmentName || course.higherDepartmentName,
+                  higherProgramId: activeHigherCtx?.program.id || higherProgramOverride?.higherProgramId || course.higherProgramId,
+                  higherProgramName: higherProgramDisplayName,
+                  higherDegreeAward: activeHigherCtx?.program.degreeAward || higherProgramOverride?.higherDegreeAward,
+                  higherEntryLevel: selectedEntryLevel || activeHigherCtx?.program.levels?.[0] || '100L',
+              }
+            : undefined;
+
         onEnroll(
             paymentMethod,
             documents,
@@ -135,7 +229,8 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
             studentNotes,
             activeSessionId,
             activeSessionName,
-            finalAccommodations
+            finalAccommodations,
+            higherProgramMeta
         );
     };
 
@@ -180,12 +275,20 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
                             )}
                         </div>
                         <h3 className="text-xl font-bold text-slate-900 dark:text-white">
-                            {isReapplication ? `Reapply for ${course.title}` : `Apply for ${course.title}`}
+                            {isBasicEduClassAdmission
+                                ? (isReapplication ? `Reapply for ${basicClassDisplayName} Admission` : `Apply for ${basicClassDisplayName} Admission`)
+                                : isHigherEduProgramAdmission
+                                    ? (isReapplication ? `Reapply for ${higherProgramDisplayName} Programme` : `Apply for ${higherProgramDisplayName} Programme`)
+                                    : (isReapplication ? `Reapply for ${course.title}` : `Apply for ${course.title}`)}
                         </h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                            {isReapplication
-                                ? `Submitting a new admission application for ${activeSessionName}. You can update your attachments and statement below.`
-                                : 'Submit your required documents and application for review by the organization.'}
+                            {isBasicEduClassAdmission
+                                ? `Basic Education enrolment is by class. Once approved and assigned to a ${basicClassDisplayName} arm, you will automatically have access to all subjects for your assigned arm only.`
+                                : isHigherEduProgramAdmission
+                                    ? `Higher Education applications and enrolment are per Programme. If not admitted to your chosen programme, admissions may suggest an alternate programme for your review.`
+                                    : isReapplication
+                                        ? `Submitting a new admission application for ${activeSessionName}. You can update your attachments and statement below.`
+                                        : 'Submit your required documents and application for review by the organisation.'}
                         </p>
                     </div>
                     <button
@@ -197,6 +300,64 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
                 </div>
 
                 <div className="p-6 overflow-y-auto flex-1 space-y-6">
+                    {/* Higher Education Program & Entry Level Selector */}
+                    {isHigherEduProgramAdmission && allHigherPrograms.length > 0 && (
+                        <div className="p-4 bg-[#f0f7fd] dark:bg-[#0f2231] border border-[#b8daf4] dark:border-[#254b68] rounded-2xl space-y-3">
+                            <div>
+                                <h4 className="font-bold text-xs uppercase tracking-wider text-[#0078d4] dark:text-[#04a4ec]">
+                                    Programme Application Selection
+                                </h4>
+                                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                                    Select the degree or diploma programme and entry level you are applying for.
+                                </p>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                <div className="sm:col-span-2">
+                                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">
+                                        Target Programme
+                                    </label>
+                                    <select
+                                        value={selectedHigherProgramId}
+                                        onChange={(e) => {
+                                            const nextId = e.target.value;
+                                            setSelectedHigherProgramId(nextId);
+                                            const found = allHigherPrograms.find(p => p.program.id === nextId);
+                                            if (found?.program.levels?.[0]) {
+                                                setSelectedEntryLevel(found.program.levels[0]);
+                                            }
+                                        }}
+                                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white"
+                                    >
+                                        {allHigherPrograms.map((item) => (
+                                            <option key={item.program.id} value={item.program.id}>
+                                                {item.displayTitle} — {item.department.name} ({item.faculty.name})
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">
+                                        Entry Level
+                                    </label>
+                                    <select
+                                        value={selectedEntryLevel}
+                                        onChange={(e) => setSelectedEntryLevel(e.target.value)}
+                                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white"
+                                    >
+                                        {(activeHigherCtx?.program.levels && activeHigherCtx.program.levels.length > 0
+                                            ? activeHigherCtx.program.levels
+                                            : ['100L', '200L']
+                                        ).map((lvl) => (
+                                            <option key={lvl} value={lvl}>
+                                                {lvl}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
                     {/* Reapplication Banner */}
                     {isReapplication && (
                         <div className="p-4 bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 rounded-2xl text-xs text-indigo-900 dark:text-indigo-200 flex items-start space-x-3">
@@ -215,18 +376,22 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
                         <ShieldCheck className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
                         <div>
                             <span className="font-bold block text-slate-900 dark:text-white">Application Review & Admission Process</span>
-                            No tuition fee is charged now. The admissions team at the partner organization will evaluate your submitted documents for <span className="font-medium text-indigo-600 dark:text-indigo-400">{activeSessionName}</span> and approve your enrollment.
+                            No tuition fee is charged now. The admissions team at the partner organisation will evaluate your submitted documents for <span className="font-medium text-indigo-600 dark:text-indigo-400">{activeSessionName}</span> and approve your enrolment.
                         </div>
                     </div>
 
                     {/* Admission Guidelines */}
-                    {course.requirements && (
+                    {configuredRequirementsList.length > 0 && (
                         <div className="space-y-2 p-4 bg-white dark:bg-slate-800/70 rounded-2xl border border-slate-200 dark:border-slate-700/80">
                             <h4 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-                                Admission Guidelines & Criteria
+                                {isBasicEduClassAdmission
+                                    ? `${basicClassDisplayName} Entry Requirements`
+                                    : isHigherEduProgramAdmission
+                                        ? `${higherProgramDisplayName} Entry Requirements`
+                                        : 'Admission Guidelines & Criteria'}
                             </h4>
                             <ul className="text-xs text-slate-600 dark:text-slate-300 space-y-1.5 list-disc pl-5">
-                                {course.requirements.split('\n').filter(Boolean).map((req, idx) => (
+                                {configuredRequirementsList.map((req, idx) => (
                                     <li key={idx}>{req.replace(/^•\s*/, '')}</li>
                                 ))}
                             </ul>
@@ -242,19 +407,20 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
                                     Application Documents
                                 </h4>
                                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                                    Upload official documents for the organization's review board.
+                                    Upload official documents for the organisation's review board.
                                 </p>
                             </div>
                         </div>
 
                         {effectiveRequiredDocs.map(docName => {
                             const isAttached = !!documents[docName];
+                            const isMandatory = configuredRequiredDocs.includes(docName);
                             return (
                                 <div key={docName} className="bg-white dark:bg-slate-800/80 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-3 shadow-sm">
                                     <div className="flex items-center justify-between">
                                         <label className="text-xs font-bold text-slate-900 dark:text-white flex items-center">
                                             <span>{docName}</span>
-                                            {course.requiredDocuments?.includes(docName) && (
+                                            {isMandatory && (
                                                 <span className="text-red-500 ml-1 text-xs">*</span>
                                             )}
                                         </label>
@@ -264,7 +430,7 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
                                             </span>
                                         ) : (
                                             <span className="text-slate-400 text-[10px]">
-                                                {course.requiredDocuments?.includes(docName) ? 'Required' : 'Optional'}
+                                                {isMandatory ? 'Required' : 'Optional'}
                                             </span>
                                         )}
                                     </div>
@@ -597,7 +763,7 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
                                                 : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700'
                                         }`}
                                     >
-                                        <div className="font-bold text-slate-900 dark:text-white text-xs mb-0.5">Flexible Installments</div>
+                                        <div className="font-bold text-slate-900 dark:text-white text-xs mb-0.5">Flexible Instalments</div>
                                         <div className="text-base font-black text-indigo-600 dark:text-indigo-400">
                                             {course.currency} {formatPriceWithDecimals(installmentPrice)}{' '}
                                             <span className="text-[10px] text-slate-500 dark:text-slate-400 font-normal">

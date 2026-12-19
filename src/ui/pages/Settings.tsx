@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth, getRoleSwitchCooldown, getRoleSwitchEligibility } from '../../store/AuthContext';
 import { useAppContext } from '../../store/AppContext';
 import { 
@@ -20,30 +20,147 @@ import {
     ArrowLeftRight,
     GraduationCap,
     Briefcase,
-    Users
+    Users,
+    Sun,
+    Moon,
+    Pencil,
+    X,
 } from 'lucide-react';
 import { FileUpload } from '../components/FileUpload';
 import { RoleSwitchModal } from '../components/RoleSwitchModal';
 import { getNotificationPermission, requestPushPermission, sendPushNotification } from '../../lib/pushNotifications';
-import { UserDocument } from '../../types';
-import { Link, useNavigate } from 'react-router-dom';
+import { UserDocument, BasicEducationConfig, HigherEducationConfig, Organization } from '../../types';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { PaystackSubaccountOnboarding } from '../components/PaystackSubaccountOnboarding';
+import { APP_VERSION } from '../../lib/appVersion';
 import { useAccessibility } from '../../store/AccessibilityContext';
+import { useTheme } from '../../store/ThemeContext';
+import { BasicEducationPresetEditor } from '../components/BasicEducationPresetEditor';
+import { HigherEducationPresetEditor } from '../components/HigherEducationPresetEditor';
+import {
+    ALL_COUNTRIES,
+    createBasicEducationConfigFromPreset,
+    getCountryEntry,
+    getDefaultPhaseForCategory,
+    getPhaseOptionsForCategory,
+    inferCountryCodeFromLocation
+} from '../../data/basicEducationPresets';
+import { createHigherEducationConfigFromPreset } from '../../data/higherEducationPresets';
+import { getUserAdminOrgs } from '../../lib/orgPermissions';
+import {
+    hasOrgAccreditationSubmission,
+    hasOrgRegistrationSubmission,
+    isOrgAccreditationVerified,
+    isOrgRegistrationVerified,
+} from '../../lib/orgVerification';
 
 export const Settings = () => {
     const navigate = useNavigate();
+    const [searchParams] = useSearchParams();
     const { currentUser, updateCurrentUser } = useAuth();
     const { organizations, updateOrganization, courses, orgMembers, enrollmentRequests } = useAppContext();
-    const { openAccessibilityModal, examTimeMultiplier, dyslexicFont, colorFilter, ttsEnabled } = useAccessibility();
-    const existingOrg = organizations.find(o => o.ownerId === currentUser?.id || o.id === currentUser?.id);
+    const { openAccessibilityModal, hasActiveFeatures, examTimeMultiplier, dyslexicFont, colorFilter, ttsEnabled } = useAccessibility();
+    const { theme, toggleTheme } = useTheme();
+
+    const adminOrgs = getUserAdminOrgs(currentUser, organizations, orgMembers);
+    const isOrgAccountOwner = currentUser?.role === 'organization';
+    const isInstructorOrgAdmin = !isOrgAccountOwner && adminOrgs.length > 0;
+
+    const requestedOrgId = searchParams.get('orgId') || '';
+    const requestedSection = searchParams.get('section') || '';
+
+    const [selectedManagedOrgId, setSelectedManagedOrgId] = useState<string>(() => {
+        if (requestedOrgId && adminOrgs.some((o) => o.id === requestedOrgId)) {
+            return requestedOrgId;
+        }
+        return adminOrgs[0]?.id || '';
+    });
+    const [settingsView, setSettingsView] = useState<'personal' | 'institution'>(() =>
+        isOrgAccountOwner ||
+        (adminOrgs.length > 0 &&
+            (searchParams.get('tab') === 'institution' ||
+                requestedSection === 'academic-setup'))
+            ? 'institution'
+            : 'personal'
+    );
+
+    const [isEditingOrgProfile, setIsEditingOrgProfile] = useState(false);
+    const [isEditingAcademicSetup, setIsEditingAcademicSetup] = useState(
+        () => requestedSection === 'academic-setup'
+    );
+
+    useEffect(() => {
+        if (requestedSection === 'academic-setup') {
+            const timer = setTimeout(() => {
+                setIsEditingAcademicSetup(true);
+                const el = document.getElementById('academic-setup-section');
+                if (el) {
+                    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+            }, 120);
+            return () => clearTimeout(timer);
+        }
+    }, [requestedSection]);
+
+    const existingOrg =
+        (selectedManagedOrgId
+            ? adminOrgs.find((o) => o.id === selectedManagedOrgId)
+            : undefined) ||
+        adminOrgs[0] ||
+        organizations.find((o) => o.ownerId === currentUser?.id || o.id === currentUser?.id);
     const [loading, setLoading] = useState(false);
     
     // Organization state
     const [orgName, setOrgName] = useState(() => existingOrg?.name || currentUser?.name || '');
     const [orgType, setOrgType] = useState(() => ((existingOrg?.orgType || currentUser?.orgType || 'basic') as 'basic' | 'higher' | 'vocational'));
+    const [institutionPhase, setInstitutionPhase] = useState(() =>
+        existingOrg?.institutionPhase ||
+        currentUser?.institutionPhase ||
+        getDefaultPhaseForCategory(((existingOrg?.orgType || currentUser?.orgType || 'basic') as 'basic' | 'higher' | 'vocational'))
+    );
     const [orgDesc, setOrgDesc] = useState(() => existingOrg?.description || currentUser?.description || '');
     const [orgLocation, setOrgLocation] = useState(() => existingOrg?.location || currentUser?.location || '');
+    const [orgCountry, setOrgCountry] = useState(() =>
+        existingOrg?.country ||
+        currentUser?.country ||
+        inferCountryCodeFromLocation(existingOrg?.location || currentUser?.location || '')
+    );
     const [orgCurrency, setOrgCurrency] = useState(() => existingOrg?.baseCurrency || currentUser?.baseCurrency || 'NGN');
+    const [basicEducationConfig, setBasicEducationConfig] = useState<BasicEducationConfig>(() =>
+        existingOrg?.basicEducationConfig ||
+        currentUser?.basicEducationConfig ||
+        createBasicEducationConfigFromPreset(
+            existingOrg?.country ||
+                currentUser?.country ||
+                inferCountryCodeFromLocation(existingOrg?.location || currentUser?.location || ''),
+            {
+                institutionPhase:
+                    existingOrg?.institutionPhase ||
+                    currentUser?.institutionPhase ||
+                    'all_through',
+                schoolName: existingOrg?.name || currentUser?.name || '',
+                currency: existingOrg?.baseCurrency || currentUser?.baseCurrency || 'NGN',
+                includePresetClasses: false,
+            }
+        )
+    );
+    const [higherEducationConfig, setHigherEducationConfig] = useState<HigherEducationConfig>(() =>
+        existingOrg?.higherEducationConfig ||
+        currentUser?.higherEducationConfig ||
+        createHigherEducationConfigFromPreset(
+            existingOrg?.country ||
+                currentUser?.country ||
+                inferCountryCodeFromLocation(existingOrg?.location || currentUser?.location || ''),
+            {
+                institutionPhase:
+                    existingOrg?.institutionPhase ||
+                    currentUser?.institutionPhase ||
+                    'university',
+                institutionName: existingOrg?.name || currentUser?.name || '',
+                currency: existingOrg?.baseCurrency || currentUser?.baseCurrency || 'NGN',
+            }
+        )
+    );
     const [orgAddress, setOrgAddress] = useState(() => existingOrg?.address || currentUser?.address || '');
     const [orgRegId, setOrgRegId] = useState(() => existingOrg?.registrationId || currentUser?.registrationId || '');
     const [orgKycDoc, setOrgKycDoc] = useState(() => existingOrg?.kycDocumentUrl || currentUser?.kycDocumentUrl || '');
@@ -53,6 +170,8 @@ export const Settings = () => {
     const [accreditationStatus, setAccreditationStatus] = useState(() => existingOrg?.accreditationStatus || currentUser?.accreditationStatus || 'accredited');
     const [accreditationDocUrl, setAccreditationDocUrl] = useState(() => existingOrg?.accreditationDocUrl || currentUser?.accreditationDocUrl || '');
     const [orgSaveSuccess, setOrgSaveSuccess] = useState(false);
+    const [academicSaveLoading, setAcademicSaveLoading] = useState(false);
+    const [academicSaveSuccess, setAcademicSaveSuccess] = useState(false);
 
     // Profile info state initialized from currentUser
     const [name, setName] = useState(() => currentUser?.name || '');
@@ -101,37 +220,120 @@ export const Settings = () => {
         e.preventDefault();
         setLoading(true);
         try {
-            const trimmedRegId = orgRegId.trim();
-            const prevRegId = (existingOrg?.registrationId || currentUser?.registrationId || '').trim();
-            const prevKycDoc = existingOrg?.kycDocumentUrl || currentUser?.kycDocumentUrl || '';
-            const wasAlreadyVerified = Boolean(existingOrg?.kycVerified ?? currentUser?.kycVerified);
-            const regDetailsUnchanged = trimmedRegId === prevRegId && orgKycDoc === prevKycDoc;
+            const trimmedRegId = isRegistered ? orgRegId.trim() : '';
+            const nextKycDoc = isRegistered ? orgKycDoc : '';
+            const trimmedAccBody = isAccredited ? accreditingBody.trim() : '';
+            const nextAccDoc = isAccredited ? accreditationDocUrl : '';
 
+            const prevSubject = existingOrg || currentUser;
+            const prevRegId = (prevSubject?.registrationId || '').trim();
+            const prevKycDoc = prevSubject?.kycDocumentUrl || '';
+            const prevAccBody = (prevSubject?.accreditingBody || '').trim();
+            const prevAccDoc = prevSubject?.accreditationDocUrl || '';
+
+            const regDetailsUnchanged = trimmedRegId === prevRegId && nextKycDoc === prevKycDoc;
+            const accDetailsUnchanged =
+                Boolean(prevSubject?.isAccredited) === isAccredited &&
+                trimmedAccBody === prevAccBody &&
+                nextAccDoc === prevAccDoc;
+
+            const hasRegSubmission = Boolean(trimmedRegId || nextKycDoc);
+            const hasAccSubmission = Boolean(isAccredited && (trimmedAccBody || nextAccDoc));
+            const nextRegVerified =
+                hasRegSubmission && isOrgRegistrationVerified(prevSubject) && regDetailsUnchanged;
+            const nextAccVerified =
+                hasAccSubmission && isOrgAccreditationVerified(prevSubject) && accDetailsUnchanged;
+
+            const syncedBasicConfig: BasicEducationConfig | undefined =
+                orgType === 'basic'
+                    ? {
+                        ...basicEducationConfig,
+                        countryCode: orgCountry,
+                        countryName: getCountryEntry(orgCountry).name,
+                        institutionPhase,
+                        tuitionConfig: {
+                            ...basicEducationConfig.tuitionConfig,
+                            currency: orgCurrency,
+                        },
+                        reportCardConfig: {
+                            ...basicEducationConfig.reportCardConfig,
+                            schoolName: basicEducationConfig.reportCardConfig.schoolName || orgName.trim(),
+                            schoolAddress:
+                                basicEducationConfig.reportCardConfig.schoolAddress ||
+                                orgAddress.trim() ||
+                                orgLocation.trim(),
+                        },
+                        updatedAt: new Date().toISOString(),
+                    }
+                    : undefined;
+
+            const syncedHigherConfig: HigherEducationConfig | undefined =
+                orgType === 'higher'
+                    ? {
+                        ...higherEducationConfig,
+                        countryCode: orgCountry,
+                        countryName: getCountryEntry(orgCountry).name,
+                        institutionPhase,
+                        tuitionConfig: {
+                            ...higherEducationConfig.tuitionConfig,
+                            currency: orgCurrency,
+                        },
+                        branding: {
+                            ...higherEducationConfig.branding,
+                            institutionName:
+                                higherEducationConfig.branding?.institutionName || orgName.trim(),
+                            address:
+                                higherEducationConfig.branding?.address ||
+                                orgAddress.trim() ||
+                                orgLocation.trim(),
+                        },
+                        updatedAt: new Date().toISOString(),
+                    }
+                    : undefined;
+
+            const savedAtIso = new Date().toISOString();
             const orgPayload = {
                 name: orgName.trim(),
                 description: orgDesc.trim(),
                 baseCurrency: orgCurrency,
                 location: orgLocation.trim(),
+                country: orgCountry,
                 orgType: orgType,
+                institutionPhase,
+                ...(syncedBasicConfig ? { basicEducationConfig: syncedBasicConfig } : {}),
+                ...(syncedHigherConfig ? { higherEducationConfig: syncedHigherConfig } : {}),
+                academicSetupCompleted: true,
+                academicSetupCompletedAt: savedAtIso,
                 address: orgAddress.trim(),
                 registrationId: trimmedRegId,
-                kycDocumentUrl: orgKycDoc,
+                kycDocumentUrl: nextKycDoc,
                 isAccredited: isAccredited,
-                accreditingBody: accreditingBody.trim(),
-                accreditationStatus: accreditationStatus as 'accredited' | 'pending' | 'unaccredited',
-                accreditationDocUrl: accreditationDocUrl,
-                kycVerified: wasAlreadyVerified && regDetailsUnchanged
+                accreditingBody: trimmedAccBody,
+                accreditationStatus: (
+                    !isAccredited
+                        ? 'unaccredited'
+                        : nextAccVerified
+                            ? 'accredited'
+                            : 'pending'
+                ) as 'accredited' | 'pending' | 'unaccredited',
+                accreditationDocUrl: nextAccDoc,
+                registrationVerified: nextRegVerified,
+                accreditationVerified: nextAccVerified,
+                kycVerified: nextRegVerified || nextAccVerified
             };
 
             if (existingOrg) {
                 await updateOrganization(existingOrg.id, orgPayload);
             }
-            await updateCurrentUser({
-                role: 'organization',
-                ...orgPayload
-            });
+            if (isOrgAccountOwner) {
+                await updateCurrentUser({
+                    role: 'organization',
+                    ...orgPayload
+                });
+            }
 
             setOrgSaveSuccess(true);
+            setIsEditingOrgProfile(false);
             setTimeout(() => setOrgSaveSuccess(false), 4000);
         } catch (err) {
             console.error("Failed to update organization settings:", err);
@@ -140,61 +342,323 @@ export const Settings = () => {
         }
     };
 
-    // IF USER IS AN ORGANIZATION: Render Organization Settings Panel
-    if (currentUser.role === 'organization') {
+    const handleSaveAcademicSetupOnly = async (
+        type: 'basic' | 'higher',
+        nextConfig: BasicEducationConfig | HigherEducationConfig,
+    ) => {
+        setAcademicSaveLoading(true);
+        try {
+            const savedAtIso = new Date().toISOString();
+            const patch: Record<string, unknown> = {
+                country: orgCountry,
+                institutionPhase,
+                baseCurrency: orgCurrency,
+                academicSetupCompleted: true,
+                academicSetupCompletedAt: savedAtIso,
+            };
+
+            if (type === 'basic') {
+                const basicCfg = nextConfig as BasicEducationConfig;
+                const syncedBasic: BasicEducationConfig = {
+                    ...basicCfg,
+                    countryCode: orgCountry,
+                    countryName: getCountryEntry(orgCountry).name,
+                    institutionPhase,
+                    tuitionConfig: {
+                        ...basicCfg.tuitionConfig,
+                        currency: orgCurrency,
+                    },
+                    reportCardConfig: {
+                        ...basicCfg.reportCardConfig,
+                        schoolName: basicCfg.reportCardConfig.schoolName || orgName.trim(),
+                        schoolAddress:
+                            basicCfg.reportCardConfig.schoolAddress ||
+                            orgAddress.trim() ||
+                            orgLocation.trim(),
+                    },
+                    updatedAt: savedAtIso,
+                };
+                setBasicEducationConfig(syncedBasic);
+                patch.basicEducationConfig = syncedBasic;
+            } else {
+                const higherCfg = nextConfig as HigherEducationConfig;
+                const syncedHigher: HigherEducationConfig = {
+                    ...higherCfg,
+                    countryCode: orgCountry,
+                    countryName: getCountryEntry(orgCountry).name,
+                    institutionPhase,
+                    tuitionConfig: {
+                        ...higherCfg.tuitionConfig,
+                        currency: orgCurrency,
+                    },
+                    branding: {
+                        ...higherCfg.branding,
+                        institutionName:
+                            higherCfg.branding?.institutionName || orgName.trim(),
+                        address:
+                            higherCfg.branding?.address ||
+                            orgAddress.trim() ||
+                            orgLocation.trim(),
+                    },
+                    updatedAt: savedAtIso,
+                };
+                setHigherEducationConfig(syncedHigher);
+                patch.higherEducationConfig = syncedHigher;
+            }
+
+            if (existingOrg) {
+                await updateOrganization(existingOrg.id, patch);
+            }
+            if (isOrgAccountOwner) {
+                await updateCurrentUser(patch);
+            }
+            setAcademicSaveSuccess(true);
+            setTimeout(() => setAcademicSaveSuccess(false), 4500);
+        } catch (err) {
+            console.error("Failed to save academic setup:", err);
+        } finally {
+            setAcademicSaveLoading(false);
+        }
+    };
+
+    const loadOrgFieldsIntoForm = (targetOrg: Organization | undefined) => {
+        if (!targetOrg) return;
+        const nextType = (targetOrg.orgType || 'basic') as 'basic' | 'higher' | 'vocational';
+        const nextPhase = targetOrg.institutionPhase || getDefaultPhaseForCategory(nextType);
+        const nextLocation = targetOrg.location || '';
+        const nextCountry = targetOrg.country || inferCountryCodeFromLocation(nextLocation);
+        const nextCurrency = targetOrg.baseCurrency || 'NGN';
+        setOrgName(targetOrg.name || '');
+        setOrgType(nextType);
+        setInstitutionPhase(nextPhase);
+        setOrgDesc(targetOrg.description || '');
+        setOrgLocation(nextLocation);
+        setOrgCountry(nextCountry);
+        setOrgCurrency(nextCurrency);
+        setBasicEducationConfig(
+            targetOrg.basicEducationConfig ||
+                createBasicEducationConfigFromPreset(nextCountry, {
+                    institutionPhase: nextPhase,
+                    schoolName: targetOrg.name || '',
+                    currency: nextCurrency,
+                    includePresetClasses: false,
+                })
+        );
+        setHigherEducationConfig(
+            targetOrg.higherEducationConfig ||
+                createHigherEducationConfigFromPreset(nextCountry, {
+                    institutionPhase: nextPhase,
+                    institutionName: targetOrg.name || '',
+                    currency: nextCurrency,
+                })
+        );
+        setOrgAddress(targetOrg.address || '');
+        setOrgRegId(targetOrg.registrationId || '');
+        setOrgKycDoc(targetOrg.kycDocumentUrl || '');
+        setIsRegistered(Boolean(targetOrg.registrationId || targetOrg.kycDocumentUrl));
+        setIsAccredited(Boolean(targetOrg.isAccredited));
+        setAccreditingBody(targetOrg.accreditingBody || '');
+        setAccreditationStatus(targetOrg.accreditationStatus || 'accredited');
+        setAccreditationDocUrl(targetOrg.accreditationDocUrl || '');
+    };
+
+    // IF USER IS AN ORGANIZATION OR AN INSTITUTION ADMIN SWITCHED TO INSTITUTION SETTINGS: Render Organization Settings Panel
+    if (isOrgAccountOwner || (isInstructorOrgAdmin && settingsView === 'institution' && existingOrg)) {
         return (
             <div className="max-w-4xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 pb-16">
-                <div>
+                <div className="flex flex-wrap items-center justify-between gap-3">
                     <button
                         type="button"
                         onClick={() => navigate(-1)}
-                        className="inline-flex items-center space-x-2 text-xs font-bold text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 mb-1 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-slate-300 transition cursor-pointer"
+                        className="inline-flex items-center space-x-2 text-xs font-bold text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-slate-300 transition cursor-pointer"
                     >
                         <ArrowLeft className="w-4 h-4 text-indigo-500" />
                         <span>Go Back</span>
                     </button>
+
+                    {isInstructorOrgAdmin && (
+                        <div className="flex flex-wrap items-center gap-2">
+                            <div className="inline-flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                                <button
+                                    type="button"
+                                    onClick={() => setSettingsView('personal')}
+                                    className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition cursor-pointer"
+                                >
+                                    Personal Profile
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        loadOrgFieldsIntoForm(existingOrg);
+                                        setSettingsView('institution');
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white shadow-sm transition cursor-pointer"
+                                >
+                                    Organisation Settings
+                                </button>
+                            </div>
+                            {adminOrgs.length > 1 && (
+                                <select
+                                    value={existingOrg?.id || ''}
+                                    onChange={(e) => {
+                                        const nextOrg = adminOrgs.find((o) => o.id === e.target.value);
+                                        setSelectedManagedOrgId(e.target.value);
+                                        loadOrgFieldsIntoForm(nextOrg);
+                                    }}
+                                    className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200"
+                                >
+                                    {adminOrgs.map((org) => (
+                                        <option key={org.id} value={org.id}>
+                                            {org.name}
+                                        </option>
+                                    ))}
+                                </select>
+                            )}
+                        </div>
+                    )}
                 </div>
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div>
                         <div className="flex items-center space-x-2 mb-1">
                             <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
-                                Institutional Account
+                                {isInstructorOrgAdmin
+                                    ? `Organisation Admin • ${existingOrg?.name}`
+                                    : 'Organisation Account'}
                             </span>
                         </div>
-                        <h1 className="text-3xl font-bold text-slate-900 dark:text-white tracking-tight">Organization Settings</h1>
-                        <p className="text-slate-500 dark:text-slate-400 mt-1 text-sm">Manage your institution profile, KYC documents, and payout bank accounts.</p>
+                        <h1 className="text-3xl font-bold text-slate-900 dark:text-white tracking-tight">Organisation Settings</h1>
+                        <p className="text-slate-500 dark:text-slate-400 mt-1 text-sm">Manage your organisation profile, KYC documents, and payout bank accounts.</p>
                     </div>
 
-                    <Link
-                        to="/onboard"
-                        className="inline-flex items-center px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-xl text-xs font-bold transition shadow-sm self-start sm:self-auto space-x-1.5"
-                    >
-                        <Building className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                        <span>Organization Setup</span>
-                        <ExternalLink className="w-3.5 h-3.5 ml-1 text-slate-400" />
-                    </Link>
+                    <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                        <Link
+                            to="/profile"
+                            className="inline-flex items-center px-4 py-2.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold transition shadow-xs space-x-1.5"
+                        >
+                            <UserIcon className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                            <span>View Profile</span>
+                        </Link>
+                    </div>
                 </div>
 
                 {orgSaveSuccess && (
                     <div className="p-4 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 text-emerald-700 dark:text-emerald-300 rounded-xl flex items-center justify-between text-sm animate-in fade-in">
                         <div className="flex items-center space-x-2">
                             <CheckCircle2 className="w-5 h-5 text-emerald-500" />
-                            <span className="font-semibold">Institutional profile and KYC documents updated successfully!</span>
+                            <span className="font-semibold">Organisation profile and KYC documents updated successfully!</span>
                         </div>
                     </div>
                 )}
 
-                <form onSubmit={handleOrgSave} className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 sm:p-8 space-y-8 shadow-sm">
-                    {/* Basic Info */}
-                    <div>
-                        <h2 className="text-lg font-bold text-slate-900 dark:text-white mb-4 flex items-center">
-                            <Building className="w-5 h-5 mr-2 text-indigo-600 dark:text-indigo-400" />
-                            Institution Profile
-                        </h2>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {/* Organisation Profile Card (Editable only on click of Edit Profile) */}
+                <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 sm:p-8 space-y-6 shadow-sm">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div className="flex items-start space-x-3">
+                            <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 shrink-0">
+                                <Building className="w-5 h-5" />
+                            </div>
+                            <div>
+                                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                                    Organisation Profile
+                                </h2>
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                    {orgName || 'Unnamed Organisation'} ·{' '}
+                                    {orgType === 'basic'
+                                        ? 'Basic Education'
+                                        : orgType === 'higher'
+                                            ? 'Higher Education'
+                                            : 'Vocational Education'}
+                                    {orgLocation ? ` · ${orgLocation}` : ''} · {orgCurrency}
+                                </p>
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setIsEditingOrgProfile((prev) => !prev)}
+                            className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer shrink-0 ${
+                                isEditingOrgProfile
+                                    ? 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-600'
+                                    : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs'
+                            }`}
+                        >
+                            {isEditingOrgProfile ? (
+                                <>
+                                    <X className="w-3.5 h-3.5" />
+                                    <span>Close Editor</span>
+                                </>
+                            ) : (
+                                <>
+                                    <Pencil className="w-3.5 h-3.5" />
+                                    <span>Edit Profile</span>
+                                </>
+                            )}
+                        </button>
+                    </div>
+
+                    {!isEditingOrgProfile ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+                            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                                    Category
+                                </span>
+                                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-0.5 block">
+                                    {orgType === 'basic'
+                                        ? 'Basic Education'
+                                        : orgType === 'higher'
+                                            ? 'Higher Education'
+                                            : 'Vocational Education'}
+                                </span>
+                            </div>
+                            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                                    {orgType === 'vocational' ? 'Institution Type' : 'Organisation Phase'}
+                                </span>
+                                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-0.5 block truncate">
+                                    {getPhaseOptionsForCategory(orgType).find((p) => p.value === institutionPhase)?.label ||
+                                        institutionPhase}
+                                </span>
+                            </div>
+                            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                                    Country &amp; Currency
+                                </span>
+                                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-0.5 block">
+                                    {getCountryEntry(orgCountry)?.name || orgCountry} ({orgCurrency})
+                                </span>
+                            </div>
+                            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                                    Verification Status
+                                </span>
+                                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-0.5 block">
+                                    {isOrgRegistrationVerified(existingOrg || currentUser) ||
+                                    isOrgAccreditationVerified(existingOrg || currentUser)
+                                        ? 'Verified'
+                                        : hasOrgRegistrationSubmission(existingOrg || currentUser) ||
+                                            hasOrgAccreditationSubmission(existingOrg || currentUser)
+                                            ? 'Pending Review'
+                                            : 'Unverified'}
+                                </span>
+                            </div>
+                            {orgDesc && (
+                                <div className="sm:col-span-2 lg:col-span-4 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80">
+                                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                                        Mission &amp; Description
+                                    </span>
+                                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+                                        {orgDesc}
+                                    </p>
+                                </div>
+                            )}
+                        </div>
+                    ) : (
+                        <form onSubmit={handleOrgSave} className="space-y-8 pt-2 border-t border-slate-200 dark:border-slate-700 animate-in fade-in">
+                            {/* Basic Info */}
+                            <div>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                             <div>
                                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5 uppercase tracking-wider">
-                                    Institution Name <span className="text-red-500">*</span>
+                                    Organisation Name <span className="text-red-500">*</span>
                                 </label>
                                 <input
                                     type="text"
@@ -207,11 +671,36 @@ export const Settings = () => {
 
                             <div>
                                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5 uppercase tracking-wider">
-                                    Institution Category <span className="text-red-500">*</span>
+                                    Organisation Category <span className="text-red-500">*</span>
                                 </label>
                                 <select
                                     value={orgType}
-                                    onChange={(e) => setOrgType(e.target.value as 'basic' | 'higher' | 'vocational')}
+                                    onChange={(e) => {
+                                        const nextType = e.target.value as 'basic' | 'higher' | 'vocational';
+                                        const nextPhase = getDefaultPhaseForCategory(nextType);
+                                        setOrgType(nextType);
+                                        setInstitutionPhase(nextPhase);
+                                        if (nextType === 'basic') {
+                                            setBasicEducationConfig(
+                                                createBasicEducationConfigFromPreset(orgCountry, {
+                                                    institutionPhase: nextPhase,
+                                                    schoolName: orgName,
+                                                    currency: orgCurrency,
+                                                    billingCadence: basicEducationConfig.tuitionConfig.billingCadence,
+                                                    paymentTermsAllowed: basicEducationConfig.tuitionConfig.paymentTermsAllowed,
+                                                    includePresetClasses: false,
+                                                })
+                                            );
+                                        } else if (nextType === 'higher') {
+                                            setHigherEducationConfig(
+                                                createHigherEducationConfigFromPreset(orgCountry, {
+                                                    institutionPhase: nextPhase,
+                                                    institutionName: orgName,
+                                                    currency: orgCurrency,
+                                                })
+                                            );
+                                        }
+                                    }}
                                     className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 text-slate-900 dark:text-white text-sm outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
                                 >
                                     <option value="basic">Basic Education (Primary & Secondary)</option>
@@ -222,19 +711,155 @@ export const Settings = () => {
 
                             <div className="md:col-span-2">
                                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5 uppercase tracking-wider">
+                                    {orgType === 'vocational' ? 'Institution Phase / Vocational Type' : 'Organisation Phase'} <span className="text-red-500">*</span>
+                                </label>
+                                <select
+                                    value={
+                                        getPhaseOptionsForCategory(orgType).some(
+                                            (p) => p.value === institutionPhase
+                                        )
+                                            ? institutionPhase
+                                            : getDefaultPhaseForCategory(orgType)
+                                    }
+                                    onChange={(e) => {
+                                        const nextPhase = e.target.value;
+                                        setInstitutionPhase(nextPhase);
+                                        if (orgType === 'basic') {
+                                            if (basicEducationConfig.curriculumMode === 'custom') {
+                                                setBasicEducationConfig((prev) => ({
+                                                    ...prev,
+                                                    institutionPhase: nextPhase,
+                                                    updatedAt: new Date().toISOString(),
+                                                }));
+                                            } else {
+                                                setBasicEducationConfig(
+                                                    createBasicEducationConfigFromPreset(orgCountry, {
+                                                        institutionPhase: nextPhase,
+                                                        schoolName: orgName,
+                                                        currency: orgCurrency,
+                                                        curriculumMode: nextPhase === 'custom' ? 'custom' : basicEducationConfig.curriculumMode,
+                                                        billingCadence: basicEducationConfig.tuitionConfig.billingCadence,
+                                                        paymentTermsAllowed: basicEducationConfig.tuitionConfig.paymentTermsAllowed,
+                                                        includePresetClasses: false,
+                                                    })
+                                                );
+                                            }
+                                        } else if (orgType === 'higher') {
+                                            if (existingOrg?.academicSetupCompleted && higherEducationConfig.faculties.length > 0) {
+                                                setHigherEducationConfig((prev) => ({
+                                                    ...prev,
+                                                    institutionPhase: nextPhase,
+                                                    updatedAt: new Date().toISOString(),
+                                                }));
+                                            } else {
+                                                setHigherEducationConfig(
+                                                    createHigherEducationConfigFromPreset(orgCountry, {
+                                                        institutionPhase: nextPhase,
+                                                        institutionName: orgName,
+                                                        currency: orgCurrency,
+                                                    })
+                                                );
+                                            }
+                                        }
+                                    }}
+                                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 text-slate-900 dark:text-white text-sm outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                                >
+                                    {getPhaseOptionsForCategory(orgType).map((phase) => (
+                                        <option key={phase.value} value={phase.value}>
+                                            {phase.label}
+                                        </option>
+                                    ))}
+                                </select>
+                                {(() => {
+                                    const opts = getPhaseOptionsForCategory(orgType);
+                                    const selected = opts.find((p) => p.value === institutionPhase) || opts[0];
+                                    return selected?.description ? (
+                                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                                            {selected.description}
+                                        </p>
+                                    ) : null;
+                                })()}
+                            </div>
+
+                            <div className="md:col-span-2">
+                                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5 uppercase tracking-wider">
                                     Mission & Description <span className="text-red-500">*</span>
                                 </label>
                                 <textarea
                                     value={orgDesc}
                                     onChange={(e) => setOrgDesc(e.target.value)}
                                     className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-slate-900 dark:text-white text-sm outline-none focus:ring-2 focus:ring-indigo-500 h-24"
-                                    placeholder="Describe your academic programs and goals..."
+                                    placeholder="Describe your academic programmes and goals..."
                                 />
                             </div>
 
                             <div>
                                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5 uppercase tracking-wider">
-                                    Headquarters Location / Country <span className="text-red-500">*</span>
+                                    Country <span className="text-red-500">*</span>
+                                </label>
+                                <select
+                                    value={orgCountry}
+                                    onChange={(e) => {
+                                        const nextCode = e.target.value;
+                                        const entry = getCountryEntry(nextCode);
+                                        const supported = ['NGN', 'KES', 'ZAR', 'GHS', 'GBP', 'USD'].includes(entry.currency) ? entry.currency : 'USD';
+                                        setOrgCountry(nextCode);
+                                        setOrgCurrency(supported);
+                                        if (orgType === 'basic') {
+                                            if (basicEducationConfig.curriculumMode === 'custom') {
+                                                setBasicEducationConfig((prev) => ({
+                                                    ...prev,
+                                                    countryCode: nextCode,
+                                                    countryName: entry.name,
+                                                    tuitionConfig: { ...prev.tuitionConfig, currency: supported },
+                                                    updatedAt: new Date().toISOString(),
+                                                }));
+                                            } else {
+                                                setBasicEducationConfig(
+                                                    createBasicEducationConfigFromPreset(nextCode, {
+                                                        institutionPhase,
+                                                        schoolName: orgName,
+                                                        currency: supported,
+                                                        curriculumMode: institutionPhase === 'custom' ? 'custom' : 'preset',
+                                                        billingCadence: basicEducationConfig.tuitionConfig.billingCadence,
+                                                        paymentTermsAllowed: basicEducationConfig.tuitionConfig.paymentTermsAllowed,
+                                                        includePresetClasses: false,
+                                                    })
+                                                );
+                                            }
+                                        } else if (orgType === 'higher') {
+                                            if (existingOrg?.academicSetupCompleted && higherEducationConfig.faculties.length > 0) {
+                                                setHigherEducationConfig((prev) => ({
+                                                    ...prev,
+                                                    countryCode: nextCode,
+                                                    countryName: entry.name,
+                                                    tuitionConfig: { ...prev.tuitionConfig, currency: supported },
+                                                    updatedAt: new Date().toISOString(),
+                                                }));
+                                            } else {
+                                                setHigherEducationConfig(
+                                                    createHigherEducationConfigFromPreset(nextCode, {
+                                                        institutionPhase,
+                                                        institutionName: orgName,
+                                                        currency: supported,
+                                                    })
+                                                );
+                                            }
+                                        }
+                                    }}
+                                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 text-slate-900 dark:text-white text-sm outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                                >
+                                    {ALL_COUNTRIES.map((c) => (
+                                        <option key={c.code} value={c.code}>
+                                            {c.name}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5 uppercase tracking-wider">
+                                    City / State Location <span className="text-red-500">*</span>
                                 </label>
                                 <input
                                     type="text"
@@ -245,19 +870,37 @@ export const Settings = () => {
                                 />
                             </div>
 
-                            <div>
+                            <div className="md:col-span-2">
                                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5 uppercase tracking-wider">
                                     Settlement Currency <span className="text-red-500">*</span>
                                 </label>
                                 <select
                                     value={orgCurrency}
-                                    onChange={(e) => setOrgCurrency(e.target.value)}
+                                    onChange={(e) => {
+                                        const nextCur = e.target.value;
+                                        setOrgCurrency(nextCur);
+                                        setBasicEducationConfig(prev => ({
+                                            ...prev,
+                                            tuitionConfig: {
+                                                ...prev.tuitionConfig,
+                                                currency: nextCur,
+                                            },
+                                        }));
+                                        setHigherEducationConfig(prev => ({
+                                            ...prev,
+                                            tuitionConfig: {
+                                                ...prev.tuitionConfig,
+                                                currency: nextCur,
+                                            },
+                                        }));
+                                    }}
                                     className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 text-slate-900 dark:text-white text-sm outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
                                 >
                                     <option value="NGN">NGN - Nigerian Naira (₦)</option>
                                     <option value="KES">KES - Kenyan Shilling (KSh)</option>
                                     <option value="ZAR">ZAR - South African Rand (R)</option>
                                     <option value="GHS">GHS - Ghanaian Cedi (GH₵)</option>
+                                    <option value="GBP">GBP - British Pound Sterling (£)</option>
                                     <option value="USD">USD - US Dollar ($)</option>
                                 </select>
                             </div>
@@ -265,98 +908,151 @@ export const Settings = () => {
                     </div>
 
                     {/* Legal & KYC */}
-                    <div className="pt-6 border-t border-slate-200 dark:border-slate-700 space-y-6">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                            <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center">
-                                <ShieldCheck className="w-5 h-5 mr-2 text-indigo-600 dark:text-indigo-400" />
-                                Legal Registration &amp; Educational KYC
-                            </h2>
-                            <span
-                                className={`text-xs font-semibold ${
-                                    existingOrg?.kycVerified || currentUser.kycVerified
-                                        ? 'text-emerald-600 dark:text-emerald-400'
-                                        : 'text-amber-600 dark:text-amber-400'
-                                }`}
-                            >
-                                {existingOrg?.kycVerified || currentUser.kycVerified
-                                    ? 'Verified by Super Admin'
-                                    : 'Pending Super Admin Verification'}
-                            </span>
-                        </div>
+                    {(() => {
+                        const kycSubject = existingOrg || currentUser;
+                        const regSubmitted = hasOrgRegistrationSubmission(kycSubject);
+                        const accSubmitted = hasOrgAccreditationSubmission(kycSubject);
+                        const regVerified = isOrgRegistrationVerified(kycSubject);
+                        const accVerified = isOrgAccreditationVerified(kycSubject);
 
-                        <div>
-                            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5 uppercase tracking-wider">
-                                Official Physical Address <span className="text-red-500">*</span>
-                            </label>
-                            <input
-                                type="text"
-                                required
-                                value={orgAddress}
-                                onChange={(e) => setOrgAddress(e.target.value)}
-                                className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 text-slate-900 dark:text-white text-sm outline-none focus:ring-2 focus:ring-indigo-500"
-                                placeholder="e.g. 14 Victoria Island, Lagos, Nigeria"
-                            />
-                        </div>
-
-                        {/* Registration Section */}
-                        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 space-y-4">
-                            <label className="flex items-center space-x-3 cursor-pointer">
-                                <input
-                                    type="checkbox"
-                                    checked={isRegistered}
-                                    onChange={(e) => setIsRegistered(e.target.checked)}
-                                    className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500"
-                                />
-                                <span className="text-sm font-bold text-slate-900 dark:text-white">
-                                    Registered Corporate / Educational Entity
-                                </span>
-                            </label>
-
-                            {isRegistered && (
-                                <div className="space-y-4 pt-2 border-t border-slate-200 dark:border-slate-700 animate-in fade-in">
-                                    <div>
-                                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                                            Registration / Tax ID (RC Number / EIN / BN)
-                                        </label>
-                                        <input
-                                            type="text"
-                                            value={orgRegId}
-                                            onChange={(e) => setOrgRegId(e.target.value)}
-                                            className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-xs outline-none focus:ring-2 focus:ring-indigo-500"
-                                            placeholder="e.g. RC 1892834"
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                                            Upload Certificate of Incorporation / Registration Proof (PDF or Image)
-                                        </label>
-                                        <FileUpload
-                                            label="Upload Registration Document"
-                                            onUpload={(url) => setOrgKycDoc(url)}
-                                        />
-                                        {orgKycDoc && (
-                                            <p className="mt-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-semibold flex items-center">
-                                                <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Certificate attached
-                                            </p>
+                        return (
+                            <div className="pt-6 border-t border-slate-200 dark:border-slate-700 space-y-6">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center">
+                                        <ShieldCheck className="w-5 h-5 mr-2 text-indigo-600 dark:text-indigo-400" />
+                                        Legal Registration &amp; Educational KYC
+                                    </h2>
+                                    <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+                                        {regVerified && (
+                                            <span className="px-2.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                                                Registration Verified by Super Admin
+                                            </span>
+                                        )}
+                                        {accVerified && (
+                                            <span className="px-2.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                                                Accreditation Verified by Super Admin
+                                            </span>
+                                        )}
+                                        {!regVerified && !accVerified && (regSubmitted || accSubmitted) && (
+                                            <span className="text-amber-600 dark:text-amber-400">
+                                                Pending Super Admin Verification
+                                            </span>
+                                        )}
+                                        {!regSubmitted && !accSubmitted && (
+                                            <span className="text-slate-500 dark:text-slate-400">
+                                                Not Registered or Accredited (Optional)
+                                            </span>
                                         )}
                                     </div>
                                 </div>
-                            )}
-                        </div>
 
-                        {/* Accreditation Section */}
-                        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 space-y-4">
-                            <label className="flex items-center space-x-3 cursor-pointer">
-                                <input
-                                    type="checkbox"
-                                    checked={isAccredited}
-                                    onChange={(e) => setIsAccredited(e.target.checked)}
-                                    className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500"
-                                />
-                                <span className="text-sm font-bold text-slate-900 dark:text-white">
-                                    Institution is Accredited by Official Educational Bodies
-                                </span>
-                            </label>
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5 uppercase tracking-wider">
+                                        Official Physical Address <span className="text-red-500">*</span>
+                                    </label>
+                                    <input
+                                        type="text"
+                                        required
+                                        value={orgAddress}
+                                        onChange={(e) => setOrgAddress(e.target.value)}
+                                        className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 text-slate-900 dark:text-white text-sm outline-none focus:ring-2 focus:ring-indigo-500"
+                                        placeholder="e.g. 14 Victoria Island, Lagos, Nigeria"
+                                    />
+                                </div>
+
+                                {/* Registration Section */}
+                                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 space-y-4">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <label className="flex items-center space-x-3 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={isRegistered}
+                                                onChange={(e) => setIsRegistered(e.target.checked)}
+                                                className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500"
+                                            />
+                                            <span className="text-sm font-bold text-slate-900 dark:text-white">
+                                                Registered Corporate / Educational Entity
+                                            </span>
+                                        </label>
+                                        <span
+                                            className={`text-[11px] font-semibold ${
+                                                regVerified
+                                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                                    : regSubmitted
+                                                        ? 'text-amber-600 dark:text-amber-400'
+                                                        : 'text-slate-400 dark:text-slate-500'
+                                            }`}
+                                        >
+                                            {regVerified
+                                                ? 'Verified by Super Admin'
+                                                : regSubmitted
+                                                    ? 'Pending Super Admin Verification'
+                                                    : 'Not Registered'}
+                                        </span>
+                                    </div>
+
+                                    {isRegistered && (
+                                        <div className="space-y-4 pt-2 border-t border-slate-200 dark:border-slate-700 animate-in fade-in">
+                                            <div>
+                                                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                                    Registration / Tax ID (RC Number / EIN / BN)
+                                                </label>
+                                                <input
+                                                    type="text"
+                                                    value={orgRegId}
+                                                    onChange={(e) => setOrgRegId(e.target.value)}
+                                                    className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white text-xs outline-none focus:ring-2 focus:ring-indigo-500"
+                                                    placeholder="e.g. RC 1892834"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                                                    Upload Certificate of Incorporation / Registration Proof (PDF or Image)
+                                                </label>
+                                                <FileUpload
+                                                    label="Upload Registration Document"
+                                                    onUpload={(url) => setOrgKycDoc(url)}
+                                                />
+                                                {orgKycDoc && (
+                                                    <p className="mt-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-semibold flex items-center">
+                                                        <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Certificate attached
+                                                    </p>
+                                                )}
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+
+                                {/* Accreditation Section */}
+                                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 space-y-4">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <label className="flex items-center space-x-3 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={isAccredited}
+                                                onChange={(e) => setIsAccredited(e.target.checked)}
+                                                className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500"
+                                            />
+                                            <span className="text-sm font-bold text-slate-900 dark:text-white">
+                                                Institution is Accredited by Official Educational Bodies
+                                            </span>
+                                        </label>
+                                        <span
+                                            className={`text-[11px] font-semibold ${
+                                                accVerified
+                                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                                    : accSubmitted
+                                                        ? 'text-amber-600 dark:text-amber-400'
+                                                        : 'text-slate-400 dark:text-slate-500'
+                                            }`}
+                                        >
+                                            {accVerified
+                                                ? 'Verified by Super Admin'
+                                                : accSubmitted
+                                                    ? 'Pending Super Admin Verification'
+                                                    : 'Not Accredited'}
+                                        </span>
+                                    </div>
 
                             {isAccredited && (
                                 <div className="space-y-4 pt-2 border-t border-slate-200 dark:border-slate-700 animate-in fade-in">
@@ -392,7 +1088,7 @@ export const Settings = () => {
 
                                     <div>
                                         <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                                            Upload Accreditation Certificate / License (PDF or Image)
+                                            Upload Accreditation Certificate / Licence (PDF or Image)
                                         </label>
                                         <FileUpload
                                             label="Upload Accreditation Document"
@@ -406,24 +1102,199 @@ export const Settings = () => {
                                     </div>
                                 </div>
                             )}
-                        </div>
-                    </div>
+                                </div>
+                            </div>
+                        );
+                    })()}
 
-                    <div className="pt-4 flex justify-end">
+                    <div className="pt-4 flex flex-wrap items-center justify-end gap-3">
+                        <button
+                            type="button"
+                            onClick={() => setIsEditingOrgProfile(false)}
+                            className="px-5 py-3 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 rounded-xl font-bold text-sm transition cursor-pointer"
+                        >
+                            Cancel
+                        </button>
                         <button
                             type="submit"
                             disabled={loading || !orgName.trim()}
                             className="px-6 py-3 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-xl font-bold flex items-center transition shadow-md text-sm cursor-pointer"
                         >
-                            {loading ? 'Saving...' : 'Save Organization Settings'}
+                            {loading ? 'Saving...' : 'Save Organisation Profile'}
                             <Save className="w-4 h-4 ml-2" />
                         </button>
                     </div>
                 </form>
+                    )}
+                </div>
 
-                {/* Paystack Split Payouts Section */}
+                {/* Academic Setup Card (Editable only on click of Edit Academic Setup) */}
+                {(orgType === 'basic' || orgType === 'higher') && (
+                    <div
+                        id="academic-setup-section"
+                        className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 sm:p-8 space-y-5 shadow-sm"
+                    >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div className="flex items-start space-x-3">
+                                <div className="p-2.5 rounded-xl bg-sky-50 dark:bg-sky-900/40 text-[#0078d4] dark:text-[#04a4ec] shrink-0">
+                                    <GraduationCap className="w-5 h-5" />
+                                </div>
+                                <div>
+                                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                                        Academic Setup
+                                    </h2>
+                                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                        {orgType === 'basic'
+                                            ? `${basicEducationConfig.classes?.length || 0} classes · ${basicEducationConfig.sessions?.length || 0} sessions · ${getCountryEntry(orgCountry)?.name || orgCountry} framework`
+                                            : `${higherEducationConfig.faculties?.length || 0} faculties · ${higherEducationConfig.gradingScale?.name || 'Grading scale'} · ${getCountryEntry(orgCountry)?.name || orgCountry}`}
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setIsEditingAcademicSetup((prev) => !prev)}
+                                className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer shrink-0 ${
+                                    isEditingAcademicSetup
+                                        ? 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-600'
+                                        : 'bg-[#0078d4] hover:bg-[#006cbd] text-white shadow-xs'
+                                }`}
+                            >
+                                {isEditingAcademicSetup ? (
+                                    <>
+                                        <X className="w-3.5 h-3.5" />
+                                        <span>Close Academic Setup</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <Pencil className="w-3.5 h-3.5" />
+                                        <span>Edit Academic Setup</span>
+                                    </>
+                                )}
+                            </button>
+                        </div>
+
+                        {isEditingAcademicSetup && (
+                            <div className="pt-2 border-t border-slate-200 dark:border-slate-700 animate-in fade-in">
+                                {orgType === 'basic' && (
+                                    <BasicEducationPresetEditor
+                                        countryCode={orgCountry}
+                                        institutionPhase={institutionPhase}
+                                        schoolName={orgName}
+                                        currency={orgCurrency}
+                                        config={basicEducationConfig}
+                                        onChange={(nextConfig) => setBasicEducationConfig(nextConfig)}
+                                        onSaveSetup={(nextConfig) =>
+                                            handleSaveAcademicSetupOnly('basic', nextConfig)
+                                        }
+                                        savingSetup={academicSaveLoading}
+                                        setupSavedNotice={academicSaveSuccess}
+                                        showPromotion
+                                        performedBy={currentUser?.name || orgName}
+                                        onApplyPromotion={async (nextConfig) => {
+                                            setBasicEducationConfig(nextConfig);
+                                            if (existingOrg) {
+                                                await updateOrganization(existingOrg.id, {
+                                                    basicEducationConfig: nextConfig,
+                                                });
+                                            }
+                                            if (isOrgAccountOwner) {
+                                                await updateCurrentUser({
+                                                    basicEducationConfig: nextConfig,
+                                                });
+                                            }
+                                        }}
+                                    />
+                                )}
+
+                                {orgType === 'higher' && (
+                                    <HigherEducationPresetEditor
+                                        compact
+                                        countryCode={orgCountry}
+                                        institutionPhase={institutionPhase}
+                                        institutionName={orgName}
+                                        currency={orgCurrency}
+                                        config={higherEducationConfig}
+                                        onChange={(nextConfig) => setHigherEducationConfig(nextConfig)}
+                                        onSaveSetup={(nextConfig) =>
+                                            handleSaveAcademicSetupOnly('higher', nextConfig)
+                                        }
+                                        savingSetup={academicSaveLoading}
+                                        setupSavedNotice={academicSaveSuccess}
+                                    />
+                                )}
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {/* Direct Payout Bank Account Section */}
                 <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 sm:p-8 shadow-sm">
                     <PaystackSubaccountOnboarding />
+                </div>
+
+                {/* Appearance (Light / Dark Mode) & Accessibility Preferences */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 shadow-sm flex flex-col justify-between gap-4">
+                        <div className="flex items-start space-x-3">
+                            <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400 shrink-0">
+                                {theme === 'dark' ? <Moon className="w-5 h-5" /> : <Sun className="w-5 h-5" />}
+                            </div>
+                            <div>
+                                <h2 className="text-base font-bold text-slate-900 dark:text-white">Appearance</h2>
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                    Switch between Light Mode and Dark Mode across Backpack.
+                                </p>
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={toggleTheme}
+                            className="w-full inline-flex items-center justify-between px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-700/70 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-100 transition cursor-pointer"
+                        >
+                            <span className="inline-flex items-center gap-2">
+                                {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />}
+                                <span>{theme === 'dark' ? 'Currently Dark Mode' : 'Currently Light Mode'}</span>
+                            </span>
+                            <span className="text-[#0078d4] dark:text-[#04a4ec]">
+                                {theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'}
+                            </span>
+                        </button>
+                    </div>
+
+                    <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 shadow-sm flex flex-col justify-between gap-4">
+                        <div className="flex items-start space-x-3">
+                            <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 shrink-0">
+                                <Accessibility className="w-5 h-5" />
+                            </div>
+                            <div>
+                                <div className="flex items-center gap-2">
+                                    <h2 className="text-base font-bold text-slate-900 dark:text-white">Accessibility & Special Needs</h2>
+                                    {hasActiveFeatures && (
+                                        <span className="w-2 h-2 rounded-full bg-emerald-500" title="Active accommodations" />
+                                    )}
+                                </div>
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                    Configure dyslexia-friendly fonts, visual filters, text-to-speech, and reading tools.
+                                </p>
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => openAccessibilityModal()}
+                            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition shadow-xs cursor-pointer"
+                        >
+                            <Accessibility className="w-4 h-4" />
+                            <span>Open Accessibility Suite</span>
+                        </button>
+                    </div>
+                </div>
+
+                {/* About & App Version */}
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span>About Backpack</span>
+                    <span className="font-medium text-slate-600 dark:text-slate-300">
+                        Backpack · Version {APP_VERSION}
+                    </span>
                 </div>
             </div>
         );
@@ -515,19 +1386,54 @@ export const Settings = () => {
 
     return (
         <div className="max-w-4xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 pb-12">
-            <div>
-                <button
-                    type="button"
-                    onClick={() => navigate(-1)}
-                    className="inline-flex items-center space-x-2 text-xs font-bold text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 mb-3 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-slate-300 transition cursor-pointer"
-                >
-                    <ArrowLeft className="w-4 h-4 text-indigo-500" />
-                    <span>Go Back</span>
-                </button>
-                <h1 className="text-3xl font-bold text-slate-900 dark:text-white tracking-tight">Profile & Credentials</h1>
-                <p className="text-slate-500 dark:text-slate-400 mt-2">
-                    Manage your personal profile, CV, certificates, and notification settings for seamless course onboarding.
-                </p>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <button
+                        type="button"
+                        onClick={() => navigate(-1)}
+                        className="inline-flex items-center space-x-2 text-xs font-bold text-slate-700 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 mb-3 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-slate-300 transition cursor-pointer"
+                    >
+                        <ArrowLeft className="w-4 h-4 text-indigo-500" />
+                        <span>Go Back</span>
+                    </button>
+                    <h1 className="text-3xl font-bold text-slate-900 dark:text-white tracking-tight">Settings & Profile</h1>
+                    <p className="text-slate-500 dark:text-slate-400 mt-2">
+                        Manage your profile, appearance, accessibility tools, credentials, and notifications.
+                    </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 self-start">
+                    <Link
+                        to="/profile"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition shadow-2xs"
+                    >
+                        <UserIcon className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                        <span>View Profile</span>
+                    </Link>
+
+                    {isInstructorOrgAdmin && existingOrg && (
+                        <div className="inline-flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                            <button
+                                type="button"
+                                onClick={() => setSettingsView('personal')}
+                                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white shadow-sm transition cursor-pointer"
+                            >
+                                Personal Profile
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    loadOrgFieldsIntoForm(existingOrg);
+                                    setSettingsView('institution');
+                                }}
+                                className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition cursor-pointer flex items-center gap-1.5"
+                            >
+                                <Building className="w-3.5 h-3.5 text-indigo-500" />
+                                <span>Organisation Settings</span>
+                            </button>
+                        </div>
+                    )}
+                </div>
             </div>
 
             {saveSuccess && (
@@ -906,7 +1812,7 @@ export const Settings = () => {
                                 >
                                     <option value="certificate">Certificate / Diploma</option>
                                     <option value="transcript">Academic Transcript</option>
-                                    <option value="cv">Specialized CV</option>
+                                    <option value="cv">Specialised CV</option>
                                     <option value="id_proof">ID Proof</option>
                                     <option value="other">Other Prerequisite</option>
                                 </select>
@@ -1015,7 +1921,7 @@ export const Settings = () => {
                             <AlertTriangle className="w-6 h-6 text-amber-400 mr-3" />
                             <div>
                                 <h3 className="font-bold text-amber-400 text-sm">Verification Pending</h3>
-                                <p className="text-xs text-amber-500/80">Upload a valid government-issued ID (Passport, National ID, Driver's License) to verify your identity.</p>
+                                <p className="text-xs text-amber-500/80">Upload a valid government-issued ID (Passport, National ID, Driver's Licence) to verify your identity.</p>
                             </div>
                         </div>
                     )}
@@ -1034,6 +1940,40 @@ export const Settings = () => {
                     <PaystackSubaccountOnboarding />
                 </div>
             )}
+
+            {/* Appearance (Light / Dark Mode) Card */}
+            <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-sm">
+                <div className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex items-center space-x-3">
+                        <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400">
+                            {theme === 'dark' ? <Moon className="w-6 h-6" /> : <Sun className="w-6 h-6" />}
+                        </div>
+                        <div>
+                            <h2 className="text-xl font-bold text-slate-900 dark:text-white">Appearance</h2>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Choose between Light Mode and Dark Mode across Backpack.
+                            </p>
+                        </div>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={toggleTheme}
+                        className="px-4 py-2.5 bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl text-xs font-bold transition flex items-center space-x-2 shadow-2xs cursor-pointer self-start sm:self-auto"
+                    >
+                        {theme === 'dark' ? (
+                            <>
+                                <Sun className="w-4 h-4 text-amber-400" />
+                                <span>Switch to Light Mode</span>
+                            </>
+                        ) : (
+                            <>
+                                <Moon className="w-4 h-4 text-slate-600" />
+                                <span>Switch to Dark Mode</span>
+                            </>
+                        )}
+                    </button>
+                </div>
+            </div>
 
             {/* Accessibility & Special Needs Accommodations Card */}
             <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-sm">
@@ -1161,6 +2101,13 @@ export const Settings = () => {
                         </>
                     )}
                 </button>
+            </div>
+            {/* About & App Version */}
+            <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <span>About Backpack</span>
+                <span className="font-medium text-slate-600 dark:text-slate-300">
+                    Backpack · Version {APP_VERSION}
+                </span>
             </div>
         </div>
     );

@@ -5,6 +5,7 @@ import { ScheduleEvent } from '../../types';
 import { Calendar, Video, Plus, Trash2, PhoneOff, Clock } from 'lucide-react';
 import { ProctoringSession } from './ProctoringSession';
 import { LiveKitCall } from './LiveKitCall';
+import { CustomAlert } from './CustomAlert';
 import {
     getLiveClassRoomName,
     createLiveKitMeetingUrl,
@@ -54,10 +55,11 @@ export const CourseSchedule = ({
     };
 
     const participantDisplayName = currentUser?.role === 'organization'
-        ? (myOrg?.name || currentUser?.name || "Organization")
+        ? (myOrg?.name || currentUser?.name || "Organisation")
         : (currentUser?.name || "Participant");
 
     const [title, setTitle] = useState("");
+    const [pendingEndCallEvent, setPendingEndCallEvent] = useState<ScheduleEvent | null>(null);
     const [date, setDate] = useState("");
     const [time, setTime] = useState("");
     const [endTime, setEndTime] = useState("");
@@ -376,21 +378,11 @@ export const CourseSchedule = ({
                                                         </button>
 
                                                             {!isStudent && (
-                                                                <button 
-                                                                    onClick={async () => {
-                                                                        const room = getEventRoomName(evt);
-                                                                        await endWebRtcClassroom(room, currentUser?.id || 'instructor').catch(() => {});
-                                                                        await endLiveClassSessionApi(room, courseId).catch(() => {});
-                                                                        if (endLiveClassSession) {
-                                                                            await endLiveClassSession(courseId, evt.id).catch(() => {});
-                                                                        } else {
-                                                                            const now = Date.now();
-                                                                            await updateScheduleEvent(evt.id, { isActive: false, endedAt: now, updatedAt: now }).catch(() => {});
-                                                                        }
-                                                                        setActiveLiveKitRoom(null);
-                                                                    }}
-                                                                    className="inline-flex items-center px-3 py-2 bg-red-600/20 text-red-400 hover:bg-red-600 hover:text-white rounded-lg text-xs font-bold transition border border-red-500/30"
-                                                                    title="End this live call"
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setPendingEndCallEvent(evt)}
+                                                                    className="inline-flex items-center px-3 py-2 bg-red-600/20 text-red-400 hover:bg-red-600 hover:text-white rounded-lg text-xs font-bold transition border border-red-500/30 cursor-pointer"
+                                                                    title="End this live call for everyone"
                                                                 >
                                                                     <PhoneOff className="w-3.5 h-3.5 mr-1" /> End Call
                                                                 </button>
@@ -436,6 +428,31 @@ export const CourseSchedule = ({
                     </div>
                 )}
             </div>
+
+            <CustomAlert
+                isOpen={Boolean(pendingEndCallEvent)}
+                title="End Live Call for Everyone?"
+                message={`Are you sure you want to end "${pendingEndCallEvent?.title || 'this live class'}" for all participants? Everyone currently in the room will be disconnected immediately.`}
+                confirmText="End Call for All"
+                cancelText="Cancel"
+                type="warning"
+                onConfirm={async () => {
+                    const evtToEnd = pendingEndCallEvent;
+                    setPendingEndCallEvent(null);
+                    if (!evtToEnd) return;
+                    const room = getEventRoomName(evtToEnd);
+                    await endWebRtcClassroom(room, currentUser?.id || 'instructor').catch(() => {});
+                    await endLiveClassSessionApi(room, courseId).catch(() => {});
+                    if (endLiveClassSession) {
+                        await endLiveClassSession(courseId, evtToEnd.id).catch(() => {});
+                    } else {
+                        const now = Date.now();
+                        await updateScheduleEvent(evtToEnd.id, { isActive: false, endedAt: now, updatedAt: now }).catch(() => {});
+                    }
+                    setActiveLiveKitRoom(null);
+                }}
+                onCancel={() => setPendingEndCallEvent(null)}
+            />
         </div>
     );
 }

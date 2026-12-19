@@ -1,6 +1,13 @@
+import { readFileSync } from 'node:fs'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+
+const pkg = JSON.parse(
+  readFileSync(new URL('./package.json', import.meta.url), 'utf-8'),
+) as { version?: string };
+
+const APP_VERSION = pkg.version || '0.3.0';
 
 const APP_BUILD_ID =
   process.env.BUILD_ID ||
@@ -15,6 +22,7 @@ const releaseVersionPlugin = (): Plugin => ({
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.end(
         JSON.stringify({
+          version: APP_VERSION,
           buildId: APP_BUILD_ID,
           builtAt: new Date().toISOString(),
         }),
@@ -27,6 +35,7 @@ const releaseVersionPlugin = (): Plugin => ({
       fileName: 'version.json',
       source: JSON.stringify(
         {
+          version: APP_VERSION,
           buildId: APP_BUILD_ID,
           builtAt: new Date().toISOString(),
         },
@@ -44,6 +53,7 @@ export default defineConfig({
     releaseVersionPlugin(),
   ],
   define: {
+    __APP_VERSION__: JSON.stringify(APP_VERSION),
     __APP_BUILD_ID__: JSON.stringify(APP_BUILD_ID),
   },
   server: {

@@ -1,12 +1,21 @@
-import { Navigate } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 import { LunchGames } from "../components/LunchGames";
 import { useAuth } from "../../store/AuthContext";
+import { buildLoginRedirectUrl } from "../../lib/authRedirect";
 
 const Lunch = () => {
   const { currentUser } = useAuth();
+  const location = useLocation();
 
   if (!currentUser) {
-    return <Navigate to="/login" replace />;
+    return (
+      <Navigate
+        to={buildLoginRedirectUrl(
+          `${location.pathname}${location.search}${location.hash}`,
+        )}
+        replace
+      />
+    );
   }
 
   return (

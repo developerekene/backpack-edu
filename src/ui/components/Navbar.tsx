@@ -1,24 +1,25 @@
 import { useState, useRef, useEffect, useMemo } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { useAuth, getRoleSwitchCooldown, getRoleSwitchEligibility } from "../../store/AuthContext";
+import {
+  useAuth,
+  getRoleSwitchCooldown,
+  getRoleSwitchEligibility,
+} from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import {
   Briefcase,
   GraduationCap,
   LogOut,
-  Moon,
-  Sun,
   User,
   Menu,
   X,
   Bell,
   ShieldCheck,
-  Rocket,
+  UtensilsCrossed,
   ChevronDown,
   MoreHorizontal,
   Settings,
   Plus,
-  Accessibility,
   LayoutDashboard,
   CalendarDays,
   LogIn,
@@ -28,15 +29,22 @@ import {
   ArrowLeftRight,
   BookOpen,
   Newspaper,
+  FileSpreadsheet,
+  Home as HomeIcon,
+  Info,
 } from "lucide-react";
-import { useTheme } from "../../store/ThemeContext";
-import { useAccessibility } from "../../store/AccessibilityContext";
 import { isEventLiveActive } from "../../lib/liveClass";
 import { BlueBackpack3DIcon } from "./BlueBackpack3DIcon";
 import { RoleSwitchModal } from "./RoleSwitchModal";
+import { isUserOrgAdmin } from "../../lib/orgPermissions";
+import {
+  userHasBasicEducationAccess,
+  userHasHigherEducationAccess,
+} from "../../lib/academicSetup";
+import { buildLoginRedirectUrl } from "../../lib/authRedirect";
 
 export const Navbar = () => {
-  const { pathname } = useLocation();
+  const { pathname, search, hash } = useLocation();
   const { currentUser, logout } = useAuth();
   const {
     scheduleEvents,
@@ -49,16 +57,38 @@ export const Navbar = () => {
   const [confirmSwitchOpen, setConfirmSwitchOpen] = useState(false);
   const roleSwitchCooldown = getRoleSwitchCooldown(currentUser?.lastRoleSwitchAt);
   const roleSwitchEligibility = useMemo(
-    () => getRoleSwitchEligibility(currentUser, courses, orgMembers, enrollmentRequests),
+    () =>
+      getRoleSwitchEligibility(
+        currentUser,
+        courses,
+        orgMembers,
+        enrollmentRequests,
+      ),
     [currentUser, courses, orgMembers, enrollmentRequests],
   );
-  const canSwitchRole = roleSwitchCooldown.canSwitch && roleSwitchEligibility.eligible;
+  const canSwitchRole =
+    roleSwitchCooldown.canSwitch && roleSwitchEligibility.eligible;
   const navigate = useNavigate();
-  const { theme, toggleTheme } = useTheme();
-  const { openAccessibilityModal, hasActiveFeatures } = useAccessibility();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
+
+  const loginUrl = buildLoginRedirectUrl(`${pathname}${search}${hash}`);
+
+  const isInstructorOrgAdmin = useMemo(
+    () =>
+      currentUser?.role === "instructor" &&
+      isUserOrgAdmin(currentUser, organizations, orgMembers),
+    [currentUser, organizations, orgMembers],
+  );
+  const hasBasicEdAccess = useMemo(
+    () => userHasBasicEducationAccess(currentUser, organizations, orgMembers),
+    [currentUser, organizations, orgMembers],
+  );
+  const hasHigherEdAccess = useMemo(
+    () => userHasHigherEducationAccess(currentUser, organizations, orgMembers),
+    [currentUser, organizations, orgMembers],
+  );
 
   // Determine authorized / enrolled course IDs for the current user
   const userEnrolledCourseIds = useMemo(() => {
@@ -66,12 +96,15 @@ export const Navbar = () => {
     if (currentUser.role === "student") {
       return [
         ...enrollmentRequests
-          .filter((req) => req.userId === currentUser.id && req.status === "approved")
+          .filter(
+            (req) => req.userId === currentUser.id && req.status === "approved",
+          )
           .map((req) => req.courseId),
         ...orgMembers
           .filter(
             (m) =>
               (m.id === currentUser.id ||
+                m.userId === currentUser.id ||
                 m.email?.toLowerCase() === currentUser.email?.toLowerCase()) &&
               m.status === "active",
           )
@@ -91,6 +124,7 @@ export const Navbar = () => {
         .filter(
           (m) =>
             m.id === currentUser.id ||
+            m.userId === currentUser.id ||
             m.email?.toLowerCase() === currentUser.email?.toLowerCase(),
         )
         .flatMap((m) => m.courseIds || []),
@@ -100,7 +134,10 @@ export const Navbar = () => {
   // Strictly only show live class alerts for classrooms the user is actually enrolled in or instructing
   const activeLiveCalls = useMemo(() => {
     const active = scheduleEvents.filter(
-      (e) => isEventLiveActive(e) && e.courseId && userEnrolledCourseIds.includes(e.courseId),
+      (e) =>
+        isEventLiveActive(e) &&
+        e.courseId &&
+        userEnrolledCourseIds.includes(e.courseId),
     );
     const seen = new Set<string>();
     return active.filter((e) => {
@@ -135,7 +172,7 @@ export const Navbar = () => {
       id: `invite_notif_${invite.id}`,
       userId: currentUser?.id,
       title: `Course Invitation 🎓`,
-      message: `You have been invited by ${sponsoringOrg?.name || "an organization"} to enroll in "${courseTitle}". Click to accept & join.`,
+      message: `You have been invited by ${sponsoringOrg?.name || "an organisation"} to enrol in "${courseTitle}". Click to accept & join.`,
       type: "info" as const,
       createdAt: invite.joinedAt || "Recently",
       read: false,
@@ -144,15 +181,12 @@ export const Navbar = () => {
   });
 
   const rawUserNotifications = notifications.filter((n) => {
-    // Must belong to this user if userId is specified
     if (n.userId && n.userId !== currentUser?.id) {
       return false;
     }
-    // If course-specific notification, only show if user is enrolled or instructor
     if (n.courseId) {
       if (!userEnrolledCourseIds.includes(n.courseId)) return false;
     }
-    // If linkUrl points to a specific course /course/:courseId
     if (n.linkUrl && n.linkUrl.startsWith("/course/")) {
       const parts = n.linkUrl.split("?")[0].split("/");
       const urlCourseId = parts[2];
@@ -160,8 +194,6 @@ export const Navbar = () => {
         return false;
       }
     }
-    // CRITICAL: If this is a live_class notification, verify that the session is still active!
-    // If the organization or instructor has ended the session, do not continue showing it as an active notification
     if (n.type === "live_class") {
       const isCourseCurrentlyActive = scheduleEvents.some(
         (e) => isEventLiveActive(e) && e.courseId === n.courseId,
@@ -172,6 +204,7 @@ export const Navbar = () => {
     }
     return true;
   });
+
   const userNotifications = [
     ...inviteNotifications.filter(
       (invNotif) => !rawUserNotifications.some((n) => n.id === invNotif.id),
@@ -184,7 +217,8 @@ export const Navbar = () => {
     activeLiveCalls.filter(
       (c) =>
         !userNotifications.some(
-          (n) => n.type === "live_class" && n.courseId === c.courseId && !n.read,
+          (n) =>
+            n.type === "live_class" && n.courseId === c.courseId && !n.read,
         ),
     ).length;
 
@@ -215,6 +249,7 @@ export const Navbar = () => {
   const handleLogout = async () => {
     await logout();
     setMobileMenuOpen(false);
+    setMoreOpen(false);
     navigate("/");
   };
 
@@ -222,17 +257,19 @@ export const Navbar = () => {
   const closeMore = () => setMoreOpen(false);
 
   const moreActive =
-    pathname === "/dashboard" ||
-    pathname === "/my-courses" ||
+    pathname === "/" ||
+    pathname === "/about-us" ||
+    pathname === "/attendance" ||
     pathname === "/lunch" ||
     pathname === "/explore" ||
     pathname === "/profile" ||
     pathname === "/settings" ||
-    pathname === "/onboard" ||
     pathname === "/payroll" ||
+    pathname === "/report-cards" ||
+    pathname === "/higher-ed" ||
     pathname === "/admin";
 
-  const moreTriggerStyle = `flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs lg:text-sm font-medium transition-colors font-heading border whitespace-nowrap ${
+  const moreTriggerStyle = `flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs lg:text-sm font-medium transition-colors font-heading border whitespace-nowrap cursor-pointer ${
     moreActive
       ? "bg-[#d6e9f8] dark:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec] border-[#b8daf4] dark:border-[#254b68] font-bold"
       : "border-transparent text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white hover:bg-[#e2f0fb] dark:hover:bg-[#153147]/40"
@@ -249,7 +286,7 @@ export const Navbar = () => {
     <nav className="bg-[#f0f7fd]/95 dark:bg-[#0f2231]/95 backdrop-blur-md border-b border-[#d6e9f8] dark:border-[#1e3a52] sticky top-0 z-50 px-3 sm:px-6 py-3 font-body shadow-xs">
       <div className="max-w-7xl mx-auto flex items-center justify-between">
         <Link
-          to="/"
+          to={currentUser ? "/dashboard" : "/"}
           onClick={closeMenu}
           className="flex items-center space-x-2 sm:space-x-3 group shrink-0"
         >
@@ -267,100 +304,95 @@ export const Navbar = () => {
           </div>
         </Link>
 
-        {/* Global Right Controls */}
-        <div className="flex items-center space-x-1.5 sm:space-x-3 shrink-0">
+        {/* Right Controls */}
+        <div className="flex items-center space-x-1.5 sm:space-x-2.5 shrink-0">
           {/* Desktop Navigation Links */}
-          <div className="hidden md:flex items-center space-x-1.5 lg:space-x-3 pl-2">
-            <Link to="/" className={getLinkStyle("/")}>
-              Home
-            </Link>
-
-            <Link to="/about-us" className={getLinkStyle("/about-us")}>
-              About Us
-            </Link>
-
-            <Link to="/events" className={getLinkStyle("/events")}>
-              Events
-            </Link>
-
-            <Link to="/blog" className={getLinkStyle("/blog")}>
-              Blog
-            </Link>
-
-            {/* User-Specific: Add Course button */}
-            {currentUser &&
-              (currentUser.role === "organization" ||
-                currentUser.role === "instructor" ||
-                currentUser.role === "super_admin" ||
-                currentUser.email?.toLowerCase() === "ekenehq@gmail.com") && (
-                <Link
-                  to="/upload-course"
-                  className={`${getLinkStyle("/upload-course")} flex items-center space-x-1.5`}
-                >
-                  <Plus className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
-                  <span>Add Course</span>
+          <div className="hidden md:flex items-center space-x-1 lg:space-x-2 pl-2">
+            {currentUser ? (
+              <>
+                <Link to="/dashboard" className={getLinkStyle("/dashboard")}>
+                  Dashboard
                 </Link>
-              )}
 
-            {/* User-Specific: Notifications Bell with live unread counter (navigates directly to /notifications) */}
-            {currentUser && (
-              <button
-                onClick={() => navigate("/notifications")}
-                className={`p-2 rounded-full hover:bg-[#e2f0fb] dark:hover:bg-[#1a384f] transition-colors relative cursor-pointer ${
-                  pathname === "/notifications"
-                    ? "bg-[#d6e9f8] dark:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec]"
-                    : "text-slate-700 dark:text-slate-200"
-                }`}
-                title="Notifications"
-                aria-label="Notifications"
-              >
-                <Bell className="w-5 h-5 text-[#0078d4] dark:text-[#04a4ec]" />
+                <Link to="/my-courses" className={getLinkStyle("/my-courses")}>
+                  My Courses
+                </Link>
 
-                {unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold flex items-center justify-center border-2 border-white dark:border-slate-800 animate-pulse shadow-sm">
-                    {unreadCount}
-                  </span>
+                <Link to="/events" className={getLinkStyle("/events")}>
+                  Events
+                </Link>
+
+                <Link to="/journal" className={getLinkStyle("/journal")}>
+                  Journal
+                </Link>
+
+                {(currentUser.role === "organization" ||
+                  currentUser.role === "instructor" ||
+                  currentUser.role === "super_admin" ||
+                  currentUser.email?.toLowerCase() === "ekenehq@gmail.com") && (
+                  <Link
+                    to="/upload-course"
+                    className={`${getLinkStyle("/upload-course")} flex items-center space-x-1`}
+                  >
+                    <Plus className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                    <span>Add Course</span>
+                  </Link>
                 )}
-              </button>
-            )}
 
-            {/* More Dropdown (Contains User Profile & All Other Navigation/Icon Options) */}
-            <div className="relative" ref={moreRef}>
-              <button
-                onClick={() => setMoreOpen((o) => !o)}
-                className={moreTriggerStyle}
-                title="More options"
-              >
-                <MoreHorizontal className="w-4 h-4" />
-                <span>More</span>
-                {hasActiveFeatures && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                )}
-                <ChevronDown
-                  className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                    moreOpen ? "rotate-180" : ""
+                {/* Desktop Notifications Bell (always visible outside menus) */}
+                <button
+                  onClick={() => navigate("/notifications")}
+                  className={`p-2 rounded-full hover:bg-[#e2f0fb] dark:hover:bg-[#1a384f] transition-colors relative cursor-pointer ${
+                    pathname === "/notifications"
+                      ? "bg-[#d6e9f8] dark:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec]"
+                      : "text-slate-700 dark:text-slate-200"
                   }`}
-                />
-              </button>
+                  title="Notifications"
+                  aria-label="Notifications"
+                >
+                  <Bell className="w-5 h-5 text-[#0078d4] dark:text-[#04a4ec]" />
 
-              {moreOpen && (
-                <div className="absolute right-0 mt-2 w-72 bg-white dark:bg-[#0f2231] border border-[#d6e9f8] dark:border-[#1e3a52] rounded-2xl shadow-xl z-50 p-2.5 space-y-1 animate-in fade-in zoom-in-95 duration-150 max-h-[85vh] overflow-y-auto">
-                  {/* User Profile Header Card inside Dropdown */}
-                  {currentUser ? (
-                    <>
+                  {unreadCount > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold flex items-center justify-center border-2 border-white dark:border-slate-800 animate-pulse shadow-sm">
+                      {unreadCount}
+                    </span>
+                  )}
+                </button>
+
+                {/* Desktop Menu Dropdown (contains Home, About Us, and secondary tools) */}
+                <div className="relative" ref={moreRef}>
+                  <button
+                    onClick={() => setMoreOpen((o) => !o)}
+                    className={moreTriggerStyle}
+                    title="Menu"
+                  >
+                    <MoreHorizontal className="w-4 h-4" />
+                    <span>Menu</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                        moreOpen ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+
+                  {moreOpen && (
+                    <div className="absolute right-0 mt-2 w-72 bg-white dark:bg-[#0f2231] border border-[#d6e9f8] dark:border-[#1e3a52] rounded-2xl shadow-xl z-50 p-2.5 space-y-1 animate-in fade-in zoom-in-95 duration-150 max-h-[85vh] overflow-y-auto">
+                      {/* User Header Card -> Settings (or Super Admin) */}
                       <Link
                         to={
                           currentUser.role === "super_admin" ||
-                          currentUser.email?.toLowerCase() === "ekenehq@gmail.com"
+                          currentUser.email?.toLowerCase() ===
+                            "ekenehq@gmail.com"
                             ? "/admin"
-                            : "/profile"
+                            : "/settings"
                         }
                         onClick={closeMore}
                         className="flex items-center space-x-2.5 p-2 rounded-xl bg-[#f0f7fd] dark:bg-[#132838] hover:bg-[#e2f0fb] dark:hover:bg-[#1a384f] border border-[#d6e9f8] dark:border-[#1e3a52] transition mb-1 group cursor-pointer"
                       >
                         <div className="w-8 h-8 rounded-full bg-[#0078d4]/10 dark:bg-[#04a4ec]/20 flex items-center justify-center shrink-0">
                           {currentUser.role === "super_admin" ||
-                          currentUser.email?.toLowerCase() === "ekenehq@gmail.com" ? (
+                          currentUser.email?.toLowerCase() ===
+                            "ekenehq@gmail.com" ? (
                             <ShieldCheck className="w-4 h-4 text-amber-500" />
                           ) : currentUser.role === "student" ? (
                             <GraduationCap className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
@@ -378,8 +410,10 @@ export const Navbar = () => {
                         </div>
                       </Link>
 
-                      {currentUser.email?.toLowerCase() !== "ekenehq@gmail.com" &&
-                        (currentUser.role === "student" || currentUser.role === "instructor") && (
+                      {currentUser.email?.toLowerCase() !==
+                        "ekenehq@gmail.com" &&
+                        (currentUser.role === "student" ||
+                          currentUser.role === "instructor") && (
                           <button
                             type="button"
                             title={
@@ -412,27 +446,28 @@ export const Navbar = () => {
 
                       <div className="border-t border-[#d6e9f8] dark:border-[#1e3a52] my-1" />
 
-                      {/* Dashboard */}
+                      {/* Home & About Us (moved into menu once signed in) */}
                       <Link
-                        to="/dashboard"
+                        to="/"
                         onClick={closeMore}
-                        className={moreItemStyle("/dashboard")}
+                        className={moreItemStyle("/")}
                       >
-                        <LayoutDashboard className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
-                        <span>Dashboard</span>
+                        <HomeIcon className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                        <span>Home</span>
                       </Link>
 
-                      {/* My Courses */}
                       <Link
-                        to="/my-courses"
+                        to="/about-us"
                         onClick={closeMore}
-                        className={moreItemStyle("/my-courses")}
+                        className={moreItemStyle("/about-us")}
                       >
-                        <BookOpen className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
-                        <span>My Courses</span>
+                        <Info className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                        <span>About Us</span>
                       </Link>
 
-                      {/* Attendance & Engagement Hub */}
+                      <div className="border-t border-[#d6e9f8] dark:border-[#1e3a52] my-1" />
+
+                      {/* Attendance */}
                       <Link
                         to="/attendance"
                         onClick={closeMore}
@@ -442,11 +477,34 @@ export const Navbar = () => {
                         <span>Attendance</span>
                       </Link>
 
+                      {hasBasicEdAccess && (
+                        <Link
+                          to="/report-cards"
+                          onClick={closeMore}
+                          className={moreItemStyle("/report-cards")}
+                        >
+                          <FileSpreadsheet className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                          <span>Report Cards</span>
+                        </Link>
+                      )}
+
+                      {hasHigherEdAccess && (
+                        <Link
+                          to="/higher-ed"
+                          onClick={closeMore}
+                          className={moreItemStyle("/higher-ed")}
+                        >
+                          <GraduationCap className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                          <span>Higher Ed Portal</span>
+                        </Link>
+                      )}
+
                       {(currentUser.role === "organization" ||
                         currentUser.role === "org_admin" ||
                         currentUser.role === "instructor" ||
                         currentUser.role === "super_admin" ||
-                        currentUser.email?.toLowerCase() === "ekenehq@gmail.com") && (
+                        currentUser.email?.toLowerCase() ===
+                          "ekenehq@gmail.com") && (
                         <Link
                           to="/payroll"
                           onClick={closeMore}
@@ -454,56 +512,22 @@ export const Navbar = () => {
                         >
                           <Banknote className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                           <span>
-                            {currentUser.role === "instructor"
+                            {currentUser.role === "instructor" &&
+                            !isInstructorOrgAdmin
                               ? "My Payslips"
                               : "Instructor Payroll"}
                           </span>
                         </Link>
                       )}
 
-                      {/* Launch Box */}
+                      {/* Lunch Box */}
                       <Link
                         to="/lunch"
                         onClick={closeMore}
                         className={moreItemStyle("/lunch")}
                       >
-                        <Rocket className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
-                        <span>Launch Box</span>
-                      </Link>
-
-                      {/* Profile */}
-                      <Link
-                        to="/profile"
-                        onClick={closeMore}
-                        className={moreItemStyle("/profile")}
-                      >
-                        <User className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-                        <span>Profile</span>
-                      </Link>
-
-                      {/* Notifications */}
-                      <Link
-                        to="/notifications"
-                        onClick={closeMore}
-                        className={moreItemStyle("/notifications")}
-                      >
-                        <Bell className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
-                        <span className="flex-1">Notifications</span>
-                        {unreadCount > 0 && (
-                          <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold">
-                            {unreadCount}
-                          </span>
-                        )}
-                      </Link>
-
-                      {/* Settings */}
-                      <Link
-                        to="/settings"
-                        onClick={closeMore}
-                        className={moreItemStyle("/settings")}
-                      >
-                        <Settings className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-                        <span>Settings</span>
+                        <UtensilsCrossed className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                        <span>Lunch Box</span>
                       </Link>
 
                       {currentUser.role === "student" && (
@@ -517,19 +541,8 @@ export const Navbar = () => {
                         </Link>
                       )}
 
-                      {currentUser.role === "organization" &&
-                        currentUser.email?.toLowerCase() !== "ekenehq@gmail.com" && (
-                          <Link
-                            to="/onboard"
-                            onClick={closeMore}
-                            className={moreItemStyle("/onboard")}
-                          >
-                            <Briefcase className="w-4 h-4 text-amber-500 dark:text-amber-400" />
-                            <span>Organization Setup</span>
-                          </Link>
-                        )}
-
-                      {(currentUser.email?.toLowerCase() === "ekenehq@gmail.com" ||
+                      {(currentUser.email?.toLowerCase() ===
+                        "ekenehq@gmail.com" ||
                         currentUser.role === "super_admin") && (
                         <Link
                           to="/admin"
@@ -543,43 +556,16 @@ export const Navbar = () => {
 
                       <div className="border-t border-[#d6e9f8] dark:border-[#1e3a52] my-1" />
 
-                      {/* Accessibility & Special Needs Suite */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          closeMore();
-                          openAccessibilityModal();
-                        }}
-                        className="flex items-center space-x-2.5 w-full px-3 py-2 rounded-lg text-xs lg:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-[#f0f7fd] dark:hover:bg-[#153147]/50 transition-colors cursor-pointer"
+                      {/* Settings (includes Profile, Light/Dark Mode, and Accessibility & Special Needs) */}
+                      <Link
+                        to="/settings"
+                        onClick={closeMore}
+                        className={moreItemStyle("/settings")}
                       >
-                        <Accessibility className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
-                        <span>Accessibility & Special Needs</span>
-                        {hasActiveFeatures && (
-                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse ml-auto" />
-                        )}
-                      </button>
+                        <Settings className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                        <span>Settings</span>
+                      </Link>
 
-                      {/* Theme Toggle Button */}
-                      <button
-                        type="button"
-                        onClick={toggleTheme}
-                        className="flex items-center justify-between w-full px-3 py-2 rounded-lg text-xs lg:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-[#f0f7fd] dark:hover:bg-[#153147]/50 transition-colors cursor-pointer"
-                      >
-                        <div className="flex items-center space-x-2.5">
-                          {theme === "dark" ? (
-                            <Sun className="w-4 h-4 text-amber-400 shrink-0" />
-                          ) : (
-                            <Moon className="w-4 h-4 text-slate-700 dark:text-slate-200 shrink-0" />
-                          )}
-                          <span>{theme === "dark" ? "Light Mode" : "Dark Mode"}</span>
-                        </div>
-                        <span className="text-[10px] font-semibold text-[#0078d4] dark:text-[#04a4ec]">
-                          {theme === "dark" ? "Switch to Light" : "Switch to Dark"}
-                        </span>
-                      </button>
-
-                      {/* Divider + Logout */}
-                      <div className="my-1 border-t border-[#d6e9f8] dark:border-[#1e3a52]" />
                       <button
                         onClick={handleLogout}
                         className="flex items-center space-x-2.5 w-full px-3 py-2 rounded-lg text-xs lg:text-sm font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors cursor-pointer"
@@ -587,78 +573,71 @@ export const Navbar = () => {
                         <LogOut className="w-4 h-4" />
                         <span>Logout</span>
                       </button>
-                    </>
-                  ) : (
-                    <>
-                      {/* Launch Box for guests */}
-                      <Link
-                        to="/lunch"
-                        onClick={closeMore}
-                        className={moreItemStyle("/lunch")}
-                      >
-                        <Rocket className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
-                        <span>Launch Box</span>
-                      </Link>
-
-                      {/* Accessibility Suite Button for guests */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          closeMore();
-                          openAccessibilityModal();
-                        }}
-                        className="flex items-center space-x-2.5 w-full px-3 py-2 rounded-lg text-xs lg:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-[#f0f7fd] dark:hover:bg-[#153147]/50 transition-colors cursor-pointer"
-                      >
-                        <Accessibility className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
-                        <span>Accessibility & Special Needs</span>
-                        {hasActiveFeatures && (
-                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse ml-auto" />
-                        )}
-                      </button>
-
-                      {/* Theme Toggle Button for guests */}
-                      <button
-                        type="button"
-                        onClick={toggleTheme}
-                        className="flex items-center justify-between w-full px-3 py-2 rounded-lg text-xs lg:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-[#f0f7fd] dark:hover:bg-[#153147]/50 transition-colors cursor-pointer"
-                      >
-                        <div className="flex items-center space-x-2.5">
-                          {theme === "dark" ? (
-                            <Sun className="w-4 h-4 text-amber-400 shrink-0" />
-                          ) : (
-                            <Moon className="w-4 h-4 text-slate-700 dark:text-slate-200 shrink-0" />
-                          )}
-                          <span>{theme === "dark" ? "Light Mode" : "Dark Mode"}</span>
-                        </div>
-                        <span className="text-[10px] font-semibold text-[#0078d4] dark:text-[#04a4ec]">
-                          {theme === "dark" ? "Switch to Light" : "Switch to Dark"}
-                        </span>
-                      </button>
-
-                      <div className="my-1 border-t border-[#d6e9f8] dark:border-[#1e3a52]" />
-
-                      <Link
-                        to="/login"
-                        onClick={closeMore}
-                        className={moreItemStyle("/login")}
-                      >
-                        <LogIn className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
-                        <span>Login</span>
-                      </Link>
-                      <Link
-                        to="/signup"
-                        onClick={closeMore}
-                        className="flex items-center space-x-2 w-full px-3 py-2 rounded-lg text-xs lg:text-sm font-bold bg-[#0078d4] text-white hover:bg-[#006cbd] transition-colors mt-1 justify-center shadow-xs cursor-pointer"
-                      >
-                        <UserPlus className="w-4 h-4" />
-                        <span>Sign Up</span>
-                      </Link>
-                    </>
+                    </div>
                   )}
                 </div>
-              )}
-            </div>
+              </>
+            ) : (
+              <>
+                <Link to="/" className={getLinkStyle("/")}>
+                  Home
+                </Link>
+
+                <Link to="/about-us" className={getLinkStyle("/about-us")}>
+                  About Us
+                </Link>
+
+                <Link to="/events" className={getLinkStyle("/events")}>
+                  Events
+                </Link>
+
+                <Link to="/journal" className={getLinkStyle("/journal")}>
+                  Journal
+                </Link>
+
+                <div className="flex items-center space-x-2 pl-2">
+                  <Link
+                    to={loginUrl}
+                    className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs lg:text-sm font-bold text-[#0078d4] dark:text-[#04a4ec] hover:bg-[#e2f0fb] dark:hover:bg-[#1a384f] transition-colors font-heading whitespace-nowrap"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    <span>Login</span>
+                  </Link>
+                  <Link
+                    to="/signup"
+                    className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg text-xs lg:text-sm font-bold bg-[#0078d4] hover:bg-[#006cbd] text-white transition-colors font-heading shadow-xs whitespace-nowrap"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    <span>Sign Up</span>
+                  </Link>
+                </div>
+              </>
+            )}
           </div>
+
+          {/* Mobile Top Bar Notifications Bell (outside hamburger menu!) */}
+          {currentUser && (
+            <button
+              onClick={() => {
+                closeMenu();
+                navigate("/notifications");
+              }}
+              className={`md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center p-2 rounded-xl transition-colors relative cursor-pointer ${
+                pathname === "/notifications"
+                  ? "bg-[#d6e9f8] dark:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec]"
+                  : "bg-[#e2f0fb] dark:bg-[#1a384f] text-slate-700 dark:text-slate-200 hover:bg-[#d6e9f8] dark:hover:bg-[#204461]"
+              }`}
+              title="Notifications"
+              aria-label="Notifications"
+            >
+              <Bell className="w-5 h-5 text-[#0078d4] dark:text-[#04a4ec]" />
+              {unreadCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-red-600 text-white text-[10px] font-extrabold flex items-center justify-center border-2 border-white dark:border-slate-800 animate-pulse shadow-sm">
+                  {unreadCount}
+                </span>
+              )}
+            </button>
+          )}
 
           {/* Mobile Hamburger Button */}
           <button
@@ -679,7 +658,8 @@ export const Navbar = () => {
       {mobileMenuOpen && (
         <div className="md:hidden mt-3 pt-3 border-t border-[#d6e9f8] dark:border-[#1e3a52] space-y-1.5 animate-in slide-in-from-top-2 max-h-[82vh] overflow-y-auto pb-6 px-1">
           <Link to="/" onClick={closeMenu} className={getMobileLinkStyle("/")}>
-            Home
+            <HomeIcon className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] mr-2 shrink-0" />
+            <span>Home</span>
           </Link>
 
           {currentUser && (
@@ -688,7 +668,8 @@ export const Navbar = () => {
               onClick={closeMenu}
               className={getMobileLinkStyle("/dashboard")}
             >
-              Dashboard
+              <LayoutDashboard className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] mr-2 shrink-0" />
+              <span>Dashboard</span>
             </Link>
           )}
 
@@ -698,7 +679,8 @@ export const Navbar = () => {
               onClick={closeMenu}
               className={getMobileLinkStyle("/my-courses")}
             >
-              My Courses
+              <BookOpen className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] mr-2 shrink-0" />
+              <span>My Courses</span>
             </Link>
           )}
 
@@ -708,7 +690,30 @@ export const Navbar = () => {
               onClick={closeMenu}
               className={getMobileLinkStyle("/attendance")}
             >
-              Attendance
+              <Timer className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] mr-2 shrink-0" />
+              <span>Attendance</span>
+            </Link>
+          )}
+
+          {currentUser && hasBasicEdAccess && (
+            <Link
+              to="/report-cards"
+              onClick={closeMenu}
+              className={getMobileLinkStyle("/report-cards")}
+            >
+              <FileSpreadsheet className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] mr-2 shrink-0" />
+              <span>Report Cards</span>
+            </Link>
+          )}
+
+          {currentUser && hasHigherEdAccess && (
+            <Link
+              to="/higher-ed"
+              onClick={closeMenu}
+              className={getMobileLinkStyle("/higher-ed")}
+            >
+              <GraduationCap className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] mr-2 shrink-0" />
+              <span>Higher Ed Portal</span>
             </Link>
           )}
 
@@ -723,9 +728,12 @@ export const Navbar = () => {
                 onClick={closeMenu}
                 className={getMobileLinkStyle("/payroll")}
               >
-                {currentUser.role === "instructor"
-                  ? "My Payslips"
-                  : "Instructor Payroll"}
+                <Banknote className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mr-2 shrink-0" />
+                <span>
+                  {currentUser.role === "instructor" && !isInstructorOrgAdmin
+                    ? "My Payslips"
+                    : "Instructor Payroll"}
+                </span>
               </Link>
             )}
 
@@ -747,7 +755,8 @@ export const Navbar = () => {
               onClick={closeMenu}
               className={getMobileLinkStyle("/explore")}
             >
-              Explore Orgs
+              <GraduationCap className="w-4 h-4 text-emerald-500 dark:text-emerald-400 mr-2 shrink-0" />
+              <span>Explore Orgs</span>
             </Link>
           )}
 
@@ -761,46 +770,29 @@ export const Navbar = () => {
                 onClick={closeMenu}
                 className={getMobileLinkStyle("/upload-course")}
               >
-                Add Course
+                <Plus className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] mr-2 shrink-0" />
+                <span>Add Course</span>
               </Link>
             )}
 
           {currentUser && (
-            <>
-              <Link
-                to="/profile"
-                onClick={closeMenu}
-                className={getMobileLinkStyle("/profile")}
-              >
-                Profile
-              </Link>
-              <Link
-                to="/settings"
-                onClick={closeMenu}
-                className={getMobileLinkStyle("/settings")}
-              >
-                Settings
-              </Link>
-              {currentUser.role === "organization" &&
-                currentUser.email?.toLowerCase() !== "ekenehq@gmail.com" && (
-                  <Link
-                    to="/onboard"
-                    onClick={closeMenu}
-                    className={getMobileLinkStyle("/onboard")}
-                  >
-                    Organization Setup
-                  </Link>
-                )}
-            </>
+            <Link
+              to="/settings"
+              onClick={closeMenu}
+              className={getMobileLinkStyle("/settings")}
+            >
+              <Settings className="w-4 h-4 text-slate-500 dark:text-slate-400 mr-2 shrink-0" />
+              <span>Settings</span>
+            </Link>
           )}
 
           <Link
-            to="/blog"
+            to="/journal"
             onClick={closeMenu}
-            className={`${getMobileLinkStyle("/blog")} flex items-center space-x-2`}
+            className={`${getMobileLinkStyle("/journal")} flex items-center space-x-2`}
           >
             <Newspaper className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
-            <span>Blog</span>
+            <span>Journal</span>
           </Link>
 
           <Link
@@ -812,14 +804,16 @@ export const Navbar = () => {
             <span>Events</span>
           </Link>
 
-          <Link
-            to="/lunch"
-            onClick={closeMenu}
-            className={`${getMobileLinkStyle("/lunch")} flex items-center space-x-2`}
-          >
-            <Rocket className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
-            <span>Launch Box</span>
-          </Link>
+          {currentUser && (
+            <Link
+              to="/lunch"
+              onClick={closeMenu}
+              className={`${getMobileLinkStyle("/lunch")} flex items-center space-x-2`}
+            >
+              <UtensilsCrossed className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
+              <span>Lunch Box</span>
+            </Link>
+          )}
 
           <Link
             to="/about-us"
@@ -829,66 +823,6 @@ export const Navbar = () => {
             <User className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
             <span>About Us</span>
           </Link>
-
-          {/* Notifications inside Mobile Drawer */}
-          {currentUser && (
-            <button
-              onClick={() => {
-                closeMenu();
-                navigate("/notifications");
-              }}
-              className={`flex items-center justify-between w-full min-h-[44px] px-4 py-2.5 rounded-xl transition font-body cursor-pointer ${
-                pathname === "/notifications"
-                  ? "bg-[#d6e9f8] dark:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec] font-bold"
-                  : "bg-[#e2f0fb]/60 dark:bg-[#1a384f]/60 text-slate-700 dark:text-slate-200 hover:bg-[#e2f0fb] dark:hover:bg-[#1a384f]"
-              }`}
-            >
-              <div className="flex items-center space-x-2.5">
-                <Bell className="w-5 h-5 text-[#0078d4] dark:text-[#04a4ec]" />
-                <span className="text-sm font-semibold font-heading">Notifications</span>
-              </div>
-              {unreadCount > 0 && (
-                <span className="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold">
-                  {unreadCount} unread
-                </span>
-              )}
-            </button>
-          )}
-
-          {/* Accessibility & Special Needs Suite inside Mobile Drawer */}
-          <button
-            onClick={() => {
-              closeMenu();
-              openAccessibilityModal();
-            }}
-            className="flex items-center space-x-2.5 w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#d6e9f8] dark:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec] text-sm font-bold transition font-heading cursor-pointer"
-          >
-            <Accessibility className="w-5 h-5 shrink-0" />
-            <span>Accessibility & Special Needs</span>
-            {hasActiveFeatures && (
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0 ml-auto" />
-            )}
-          </button>
-
-          {/* Theme Toggle inside Mobile Drawer */}
-          <button
-            onClick={() => {
-              toggleTheme();
-            }}
-            className="flex items-center justify-between w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#e2f0fb] dark:bg-[#1a384f] text-slate-700 dark:text-slate-200 text-sm font-medium transition font-heading cursor-pointer"
-          >
-            <div className="flex items-center space-x-2.5">
-              {theme === "dark" ? (
-                <Sun className="w-5 h-5 text-amber-400 shrink-0" />
-              ) : (
-                <Moon className="w-5 h-5 text-slate-700 dark:text-slate-200 shrink-0" />
-              )}
-              <span>{theme === "dark" ? "Light Mode" : "Dark Mode"}</span>
-            </div>
-            <span className="text-xs font-semibold text-[#0078d4] dark:text-[#04a4ec]">
-              {theme === "dark" ? "Switch to Light" : "Switch to Dark"}
-            </span>
-          </button>
 
           <div className="pt-3 border-t border-[#d6e9f8] dark:border-[#1e3a52]">
             {currentUser ? (
@@ -904,7 +838,8 @@ export const Navbar = () => {
                   </span>
                 </div>
                 {currentUser.email?.toLowerCase() !== "ekenehq@gmail.com" &&
-                  (currentUser.role === "student" || currentUser.role === "instructor") && (
+                  (currentUser.role === "student" ||
+                    currentUser.role === "instructor") && (
                     <button
                       type="button"
                       title={
@@ -945,7 +880,7 @@ export const Navbar = () => {
             ) : (
               <div className="grid grid-cols-2 gap-2 pt-1 font-heading">
                 <Link
-                  to="/login"
+                  to={loginUrl}
                   onClick={closeMenu}
                   className="flex items-center justify-center min-h-[44px] text-center py-2.5 rounded-xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-[#132838] text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-[#f0f7fd] dark:hover:bg-[#1a384f] transition-colors"
                 >
@@ -971,4 +906,3 @@ export const Navbar = () => {
     </nav>
   );
 };
-

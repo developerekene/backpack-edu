@@ -1,8 +1,15 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useParams, Link, useNavigate, useLocation } from "react-router-dom";
+import { buildLoginRedirectUrl } from "../../lib/authRedirect";
 import { useAppContext } from "../../store/AppContext";
 import { useAuth } from "../../store/AuthContext";
 import { getEffectivePrice, formatPriceWithDecimals } from "../../lib/price";
+import { getUserAdminOrgs, isUserOrgAdmin } from "../../lib/orgPermissions";
+import {
+  doesCourseMatchArm,
+  doesCourseMatchClass,
+  evaluateStudentBasicCourseAccess,
+} from "../../lib/basicEnrollment";
 import {
   Book,
   MessageSquare,
@@ -45,6 +52,7 @@ import {
   PhoneOff,
   Flag,
   Star,
+  GraduationCap,
 } from "lucide-react";
 import { PublicCourseDetails } from "../components/PublicCourseDetails";
 import { EditCourseDetailsModal } from "../components/EditCourseDetailsModal";
@@ -55,8 +63,11 @@ import { CourseAssessments } from "../components/courseAssesment/CourseAssessmen
 import { CourseSchedule } from "../components/CourseSchedule";
 import { OrgUserOnboarding } from "../components/OrgUserOnboarding";
 import { CourseCertificate } from "../components/CourseCertificate";
+import { CourseReportCardsAndBroadsheet } from "../components/CourseReportCardsAndBroadsheet";
+import { CourseHigherGradingTab } from "../components/CourseHigherGradingTab";
 import { FileUpload } from "../components/FileUpload";
-import { EnrollmentModal } from "../components/EnrollmentModal";
+import { EnrollmentModal, type HigherProgramApplicationMeta } from "../components/EnrollmentModal";
+import { evaluateStudentHigherProgramAccess } from "../../lib/higherEnrollment";
 import { CoursePaymentModal } from "../components/CoursePaymentModal";
 import { CourseJoinModal } from "../components/CourseJoinModal";
 import { CourseDonationModal } from "../components/CourseDonationModal";
@@ -85,6 +96,10 @@ import {
   normalizeLiveRoomName,
 } from "../../lib/liveClass";
 import { endWebRtcClassroom, markWebRtcRoomActive, watchWebRtcRoomEnd } from "../../lib/webrtcSignaling";
+import {
+  formatShortYmd,
+  getEffectiveCourseAdmissionState,
+} from "../../lib/admissionPolicy";
 
 const CourseDetails = () => {
   const { courseId } = useParams();
@@ -146,6 +161,8 @@ const CourseDetails = () => {
     | "schedule"
     | "attendance"
     | "certificate"
+    | "report-cards"
+    | "higher-ed"
     | "donations"
   >(() => {
     if (typeof window !== "undefined") {
@@ -161,6 +178,8 @@ const CourseDetails = () => {
         "schedule",
         "attendance",
         "certificate",
+        "report-cards",
+        "higher-ed",
         "donations",
       ] as const;
       if (tabParam && (allowedTabs as readonly string[]).includes(tabParam)) {
@@ -190,6 +209,7 @@ const CourseDetails = () => {
   const [copiedSpeakerClassLink, setCopiedSpeakerClassLink] = useState(false);
   const [showEditCourseModal, setShowEditCourseModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [showEndCallConfirm, setShowEndCallConfirm] = useState(false);
   const [showReportModal, setShowReportModal] = useState(false);
   const [showReviewsModal, setShowReviewsModal] = useState(false);
   const [showRoleSwitchModal, setShowRoleSwitchModal] = useState(false);
@@ -335,25 +355,58 @@ const CourseDetails = () => {
   const myEnrollment = enrollmentRequests.find(
     (r) => r.userId === currentUser?.id && r.courseId === courseId,
   );
-  const myInvite = myOrgMemberRecords.find(
-    (m) =>
-      m.status === "invited" &&
-      (m.courseIds?.includes(courseId as string) || m.orgId === course?.orgId),
-  );
-  const myOrg = organizations.find(
-    (o) =>
-      o.ownerId === currentUser?.id ||
-      o.id === currentUser?.id ||
-      o.id === course?.orgId,
-  );
-  const courseOrg =
+  const adminOrgs = getUserAdminOrgs(currentUser, organizations, orgMembers);
+  const myOrg =
+    adminOrgs.find((o) => o.id === course?.orgId || o.ownerId === course?.orgId) ||
+    adminOrgs[0] ||
     organizations.find(
-      (o) => o.id === course?.orgId || o.ownerId === course?.orgId,
-    ) || myOrg;
+      (o) =>
+        o.ownerId === currentUser?.id ||
+        o.id === currentUser?.id ||
+        o.id === course?.orgId,
+    );
+  const actualCourseOrg = course?.orgId
+    ? organizations.find(
+        (o) =>
+          o.id === course.orgId ||
+          o.ownerId === course.orgId ||
+          o.id === `org_${course.orgId}` ||
+          `org_${o.ownerId}` === course.orgId,
+      )
+    : undefined;
+  const courseOrg = actualCourseOrg || myOrg;
 
   const isVocationalDonationFunded =
     courseOrg?.orgType === "vocational" &&
     course?.fundingModel === "donations_sponsorships";
+  const isBasicEduCourse = Boolean(
+    actualCourseOrg &&
+      !actualCourseOrg.isDeleted &&
+      actualCourseOrg.orgType === "basic",
+  );
+  const isHigherEduCourse = Boolean(
+    actualCourseOrg &&
+      !actualCourseOrg.isDeleted &&
+      actualCourseOrg.orgType === "higher",
+  );
+  const myInvite = myOrgMemberRecords.find((m) => {
+    if (m.status !== "invited") return false;
+    if (isBasicEduCourse && m.role === "student" && course) {
+      if (m.basicClassId || m.basicClassName) {
+        if (!doesCourseMatchClass(course, m.basicClassId, m.basicClassName)) {
+          return false;
+        }
+        if (course.basicArmId || course.basicArmName) {
+          return doesCourseMatchArm(course, m.basicArmId, m.basicArmName);
+        }
+        return true;
+      }
+      return Boolean(m.courseIds?.includes(courseId as string));
+    }
+    return Boolean(
+      m.courseIds?.includes(courseId as string) || m.orgId === course?.orgId,
+    );
+  });
   const gate =
     isVocationalDonationFunded && course
       ? getCourseAdmissionGate(course.id)
@@ -363,31 +416,94 @@ const CourseDetails = () => {
       ? courseDonations.filter((d) => d.courseId === course.id)
       : [];
 
+  const basicCourseAccess =
+    isBasicEduCourse && isStudentAccount && course && actualCourseOrg
+      ? evaluateStudentBasicCourseAccess(
+          currentUser,
+          course,
+          actualCourseOrg,
+          orgMembers,
+          enrollmentRequests,
+          courses,
+        )
+      : null;
+  const higherCourseAccess =
+    isHigherEduCourse && isStudentAccount && course && actualCourseOrg
+      ? evaluateStudentHigherProgramAccess(
+          currentUser,
+          course,
+          actualCourseOrg,
+          enrollmentRequests,
+        )
+      : null;
+  const effectiveStudentEnrollment =
+    myEnrollment ||
+    basicCourseAccess?.approvedClassRequest ||
+    basicCourseAccess?.pendingClassRequest ||
+    higherCourseAccess?.approvedProgramRequest ||
+    higherCourseAccess?.pendingProgramRequest;
+
   const myCourseStudentMember = myOrgMemberRecords.find(
     (m) => m.role === "student" && m.courseIds?.includes(courseId as string),
   );
   const isMyTuitionWaived =
-    Boolean(myEnrollment?.feeWaived) ||
+    Boolean(effectiveStudentEnrollment?.feeWaived) ||
     (myCourseStudentMember?.requiresPayment === false &&
-      myEnrollment?.paidViaBackpack !== true);
+      effectiveStudentEnrollment?.paidViaBackpack !== true);
 
-  const isStudentApproved = isStudentAccount && myEnrollment?.status === "approved";
+  const isStudentApproved =
+    isStudentAccount && effectiveStudentEnrollment?.status === "approved";
   const isStudentPaidOrFree =
     !course ||
     course.price === 0 ||
     isVocationalDonationFunded ||
-    myEnrollment?.paymentStatus === "paid" ||
-    Boolean(myEnrollment?.isSponsored) ||
+    effectiveStudentEnrollment?.paymentStatus === "paid" ||
+    Boolean(effectiveStudentEnrollment?.isSponsored) ||
     isMyTuitionWaived;
-  const hasStudentAccess = isStudentApproved && isStudentPaidOrFree;
+  const hasStudentAccess = basicCourseAccess
+    ? basicCourseAccess.allowed
+    : higherCourseAccess
+      ? higherCourseAccess.allowed
+      : isStudentApproved && isStudentPaidOrFree;
+
+  const effectiveEnrollmentStatus:
+    | "approved"
+    | "pending"
+    | "rejected"
+    | "cancelled"
+    | "none"
+    | undefined = basicCourseAccess
+    ? basicCourseAccess.allowed || basicCourseAccess.reason === "payment_due"
+      ? "approved"
+      : basicCourseAccess.reason === "pending_class"
+        ? "pending"
+        : myEnrollment?.status
+    : higherCourseAccess
+      ? higherCourseAccess.allowed
+        ? "approved"
+        : higherCourseAccess.reason === "pending_program"
+          ? "pending"
+          : myEnrollment?.status
+      : myEnrollment?.status;
+
+  const basicArmRestrictionMessage =
+    basicCourseAccess && basicCourseAccess.reason === "wrong_arm"
+      ? `You are assigned to ${basicCourseAccess.assignedPlacement?.className || course?.basicClassName || "this class"}${basicCourseAccess.assignedPlacement?.armName ? ` (${basicCourseAccess.assignedPlacement.armName})` : ""}. Basic Education students only have access to subjects in their assigned class arm.`
+      : basicCourseAccess && basicCourseAccess.reason === "wrong_class"
+        ? `You are currently enrolled in ${basicCourseAccess.assignedPlacement?.className || "another class"}${basicCourseAccess.assignedPlacement?.armName ? ` (${basicCourseAccess.assignedPlacement.armName})` : ""} at ${actualCourseOrg?.name || "this school"}. Students only have access to their assigned class and arm.`
+        : undefined;
 
   const isSuperAdmin = isSuperAdminUser(currentUser);
+  const isCourseOrgAdmin = Boolean(
+    course && isUserOrgAdmin(currentUser, organizations, orgMembers, course.orgId),
+  );
   const hasOrgAccess =
-    isOrganization &&
-    (course?.orgId === currentUser?.id ||
-      course?.orgId === `org_${currentUser?.id}` ||
-      (myOrg &&
-        (course?.orgId === myOrg.id || course?.orgId === myOrg.ownerId)));
+    isCourseOrgAdmin ||
+    (isOrganization &&
+      (course?.orgId === currentUser?.id ||
+        course?.orgId === `org_${currentUser?.id}` ||
+        (myOrg &&
+          (course?.orgId === myOrg.id || course?.orgId === myOrg.ownerId))));
 
   const hasAccess =
     isSuperAdmin ||
@@ -398,11 +514,13 @@ const CourseDetails = () => {
 
   const isEnrolledStudent =
     isStudentAccount &&
-    (myOrgMemberRecords.some(
-      (m) => m.role === "student" && m.courseIds?.includes(courseId as string),
-    ) ||
-      myEnrollment?.status === "approved" ||
-      (!hasInstructorAccess && !hasOrgAccess && !isSuperAdmin));
+    (isBasicEduCourse
+      ? hasStudentAccess
+      : myOrgMemberRecords.some(
+          (m) => m.role === "student" && m.courseIds?.includes(courseId as string),
+        ) ||
+        myEnrollment?.status === "approved" ||
+        (!hasInstructorAccess && !hasOrgAccess && !isSuperAdmin));
 
   const isStudent =
     isPreviewAsStudent ||
@@ -434,6 +552,7 @@ const CourseDetails = () => {
 
   const canDeleteCourse = Boolean(
     isSuperAdmin ||
+    isCourseOrgAdmin ||
     (currentUser?.role === "organization" &&
       course &&
       (course.orgId === currentUser.id ||
@@ -446,12 +565,16 @@ const CourseDetails = () => {
             course.orgId === `org_${myOrg.id}`)))),
   );
 
-  const isAdmissionOpen = course?.admissionStatus !== "closed";
+  const effectiveAdmissionState = getEffectiveCourseAdmissionState(
+    course,
+    courseOrg,
+  );
+  const isAdmissionOpen = effectiveAdmissionState.isOpen;
   const isReapplicationCandidate = myEnrollment?.status === "rejected";
 
   const participantDisplayName =
     currentUser?.role === "organization"
-      ? myOrg?.name || currentUser?.name || "Organization"
+      ? myOrg?.name || currentUser?.name || "Organisation"
       : currentUser?.name || "Participant";
 
   const targetEventId = useMemo(() => {
@@ -496,12 +619,37 @@ const CourseDetails = () => {
     [scheduleEvents, courseId, scheduleNowMs],
   );
 
-  const getEffectiveRoomName = (call?: ScheduleEvent | null) => {
-    const target = call || liveCallActiveEvent || activeCall;
-    return getLiveClassRoomName(target, courseId);
-  };
+  const getEffectiveRoomName = useCallback(
+    (call?: ScheduleEvent | null) => {
+      const target = call || liveCallActiveEvent || activeCall;
+      return getLiveClassRoomName(target, courseId);
+    },
+    [liveCallActiveEvent, activeCall, courseId],
+  );
 
   const [isStartingCall, setIsStartingCall] = useState(false);
+
+  const [activeCallRoomName, setActiveCallRoomName] = useState<string | null>(null);
+  const [externalCallEndedNotice, setExternalCallEndedNotice] = useState(false);
+  const isCallActiveInAppRef = useRef(isCallActiveInApp);
+  useEffect(() => {
+    isCallActiveInAppRef.current = isCallActiveInApp;
+  }, [isCallActiveInApp]);
+
+  const openInAppLiveCall = useCallback(
+    (explicitRoomName?: string) => {
+      const resolvedRoom =
+        explicitRoomName ||
+        activeCallRoomName ||
+        getEffectiveRoomName(liveCallActiveEvent || activeCall);
+      if (resolvedRoom) {
+        setActiveCallRoomName(resolvedRoom);
+      }
+      setExternalCallEndedNotice(false);
+      setIsCallActiveInApp(true);
+    },
+    [activeCallRoomName, getEffectiveRoomName, liveCallActiveEvent, activeCall],
+  );
 
   useEffect(() => {
     const params = new URLSearchParams(
@@ -514,16 +662,15 @@ const CourseDetails = () => {
 
     if (wantsLive && (canStartVideoCall || Boolean(liveCallActiveEvent))) {
       const timer = setTimeout(() => {
-        setIsCallActiveInApp(true);
+        openInAppLiveCall();
         setViewMode("classroom");
         const el = document.getElementById("live-class-viewport");
         if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
       }, 150);
       return () => clearTimeout(timer);
     }
-  }, [location.search, courseId, canStartVideoCall, liveCallActiveEvent]);
-  const [activeCallRoomName, setActiveCallRoomName] = useState<string | null>(null);
-  const handleEndCallRef = useRef<() => Promise<void>>(async () => {});
+  }, [location.search, courseId, canStartVideoCall, liveCallActiveEvent, openInAppLiveCall]);
+
   const liveCallRoomToWatch = useMemo(
     () =>
       liveCallActiveEvent && courseId
@@ -533,16 +680,37 @@ const CourseDetails = () => {
   );
 
   // Watch the live room status when a live call is active on this course (zero Firestore):
-  // Drops the call indicator only when the host explicitly ends the session.
+  // Never unmount the call UI while the user is inside the call—show the in-call notice instead so they can rejoin or leave safely.
   useEffect(() => {
     if (!liveCallRoomToWatch || !courseId || isStartingCall) return;
     return watchWebRtcRoomEnd(
       liveCallRoomToWatch,
       () => {
-        handleEndCallRef.current().catch(() => {});
+        if (isCallActiveInAppRef.current) {
+          setExternalCallEndedNotice(true);
+          return;
+        }
+        // Only reflect remote room closure in local UI state — never send end-room from a passive watcher.
+        const now = Date.now();
+        if (typeof window !== "undefined") {
+          try {
+            localStorage.setItem(`bp_course_live_ended_${courseId}`, String(now));
+            sessionStorage.removeItem(`bp_active_room_${courseId}`);
+          } catch {
+            /* ignore */
+          }
+        }
+        setActiveCallRoomName(null);
+        setScheduleEvents((prev) =>
+          prev.map((e) =>
+            e.courseId === courseId && e.isActive
+              ? { ...e, isActive: false, endedAt: now, updatedAt: now }
+              : e
+          )
+        );
       }
     );
-  }, [liveCallRoomToWatch, courseId, isStartingCall]);
+  }, [liveCallRoomToWatch, courseId, isStartingCall, setScheduleEvents]);
 
   const handleStartCall = async (targetEventId?: string) => {
     const validEventId = typeof targetEventId === "string" ? targetEventId : undefined;
@@ -625,6 +793,8 @@ const CourseDetails = () => {
   // Allows instructor or student to leave the video viewport while keeping the live class running for remaining participants
   const handleLeaveCallOnly = () => {
     setIsCallActiveInApp(false);
+    setExternalCallEndedNotice(false);
+    setActiveCallRoomName(null);
     if (typeof window !== "undefined") {
       try {
         navigate(location.pathname, { replace: true });
@@ -731,10 +901,6 @@ const CourseDetails = () => {
     updateScheduleEvent,
   ]);
 
-  useEffect(() => {
-    handleEndCallRef.current = handleEndCall;
-  }, [handleEndCall]);
-
   const handleEnrollSubmit = async (
     paymentMethod: "one-time" | "installment",
     documents?: Record<string, string>,
@@ -743,6 +909,7 @@ const CourseDetails = () => {
     sessionId?: string,
     sessionName?: string,
     accommodations?: SpecialNeedsAccommodations,
+    higherProgramMeta?: HigherProgramApplicationMeta,
   ) => {
     if (!currentUser || !course) return;
     if (currentUser.role !== "student") {
@@ -750,7 +917,7 @@ const CourseDetails = () => {
       openRoleRestrictionModal(
         "student",
         "Student Account Required",
-        "Instructor accounts cannot apply or enroll in courses as students. Switch to a Student account to apply.",
+        "Instructor accounts cannot apply or enrol in courses as students. Switch to a Student account to apply.",
       );
       return;
     }
@@ -758,9 +925,27 @@ const CourseDetails = () => {
       id: generateId("req"),
       userId: currentUser.id,
       userName: currentUser.name,
+      userEmail: currentUser.email,
       orgId: course.orgId,
       courseId: course.id,
-      courseTitle: course.title,
+      courseTitle: higherProgramMeta?.higherProgramName || course.title,
+      ...(course.basicClassId ? { basicClassId: course.basicClassId } : {}),
+      ...(course.basicClassName ? { basicClassName: course.basicClassName } : {}),
+      ...(course.basicArmId ? { basicArmId: course.basicArmId } : {}),
+      ...(course.basicArmName ? { basicArmName: course.basicArmName } : {}),
+      ...(higherProgramMeta
+        ? higherProgramMeta
+        : isHigherEduCourse && course.higherProgramId
+          ? {
+              higherFacultyId: course.higherFacultyId,
+              higherFacultyName: course.higherFacultyName,
+              higherDepartmentId: course.higherDepartmentId,
+              higherDepartmentName: course.higherDepartmentName,
+              higherProgramId: course.higherProgramId,
+              higherProgramName: course.higherProgramName,
+              higherEntryLevel: course.higherLevel,
+            }
+          : {}),
       status: "pending",
       paymentMethod,
       documents,
@@ -805,7 +990,7 @@ const CourseDetails = () => {
         <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
           {approvalStatus === "rejected"
             ? "This course is currently unavailable on the platform."
-            : "This course has been submitted and is awaiting Super Admin approval before students and public visitors can view or enroll in it."}
+            : "This course has been submitted and is awaiting Super Admin approval before students and public visitors can view or enrol in it."}
         </p>
         <Link
           to="/explore"
@@ -838,7 +1023,7 @@ const CourseDetails = () => {
               {approvalStatus === "rejected"
                 ? course.rejectionReason ||
                   "This course was declined and is hidden from students and public listings."
-                : "Only the creating organization, assigned instructor, and Super Admins can preview this course until it is approved."}
+                : "Only the creating organisation, assigned instructor, and Super Admins can preview this course until it is approved."}
             </p>
           </div>
         </div>
@@ -890,14 +1075,14 @@ const CourseDetails = () => {
 
   const handleStudentEnrollAction = () => {
     if (!currentUser) {
-      navigate("/login");
+      navigate(buildLoginRedirectUrl());
       return;
     }
     if (currentUser.role === "organization") {
       setAlertConfig({
         isOpen: true,
         title: "Role Restriction",
-        message: "Organization accounts cannot apply for courses.",
+        message: "Organisation accounts cannot apply for courses.",
         type: "info",
         onConfirm: () => setAlertConfig((prev) => ({ ...prev, isOpen: false })),
       });
@@ -907,7 +1092,7 @@ const CourseDetails = () => {
       openRoleRestrictionModal(
         "student",
         "Student Account Required",
-        "Instructor accounts cannot apply or enroll in courses to learn. Switch to a Student account if eligible.",
+        "Instructor accounts cannot apply or enrol in courses to learn. Switch to a Student account if eligible.",
       );
       return;
     }
@@ -958,10 +1143,10 @@ const CourseDetails = () => {
             <ShieldAlert className="w-8 h-8" />
           </div>
           <h2 className="text-2xl font-bold text-slate-900 dark:text-white font-heading">
-            Student Account Required to Enroll
+            Student Account Required to Enrol
           </h2>
           <p className="text-slate-600 dark:text-slate-400 max-w-md mx-auto text-sm leading-relaxed font-body">
-            Instructor accounts cannot apply or enroll in courses as learners. If you want to enroll in{" "}
+            Instructor accounts cannot apply or enrol in courses as learners. If you want to enrol in{" "}
             <strong className="text-slate-900 dark:text-white">
               {course.title}
             </strong>
@@ -1001,7 +1186,7 @@ const CourseDetails = () => {
               course.activeSessionName ||
               "Current Session"}
             ) has been submitted and is currently being reviewed by the
-            organization. No tuition payment is due until accepted.
+            organisation. No tuition payment is due until accepted.
           </p>
           <div className="pt-2">
             <Link
@@ -1043,7 +1228,7 @@ const CourseDetails = () => {
         </>
       ) : isReapplicationCandidate ? (
         <>
-          {course.admissionStatus === "closed" ? (
+          {!isAdmissionOpen ? (
             <>
               <div className="w-16 h-16 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-2xl flex items-center justify-center mx-auto border border-slate-200 dark:border-slate-700 shadow-xs">
                 <DoorClosed className="w-8 h-8" />
@@ -1058,7 +1243,7 @@ const CourseDetails = () => {
                   {course.title}
                 </strong>{" "}
                 are currently closed. You will be eligible to reapply as soon as
-                the organization opens the next admission session.
+                the organisation opens the next admission session.
               </p>
               {myEnrollment.rejectionReason && (
                 <div className="max-w-md mx-auto p-4 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 text-left font-body shadow-2xs">
@@ -1114,28 +1299,53 @@ const CourseDetails = () => {
             </>
           )}
         </>
-      ) : course.admissionStatus === "closed" ? (
+      ) : !isAdmissionOpen ? (
         <>
           <div className="w-16 h-16 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-2xl flex items-center justify-center mx-auto border border-slate-200 dark:border-slate-700 shadow-xs">
             <DoorClosed className="w-8 h-8" />
           </div>
           <h2 className="text-2xl font-bold text-slate-900 dark:text-white font-heading">
-            Admissions Currently Closed
+            {effectiveAdmissionState.isBasicEdu &&
+            effectiveAdmissionState.hasSessionStarted
+              ? "Admissions Closed · Session In Progress"
+              : "Admissions Currently Closed"}
           </h2>
           <p className="text-slate-600 dark:text-slate-400 max-w-md mx-auto text-sm leading-relaxed font-body">
-            The sponsoring organization is not currently accepting new student
-            applications for{" "}
-            <strong className="text-slate-900 dark:text-white">
-              {course.title}
-            </strong>
-            . Please check back when the next admission session opens.
+            {effectiveAdmissionState.isBasicEdu ? (
+              <>
+                Admission for{" "}
+                <strong className="text-slate-900 dark:text-white">
+                  {course.title}
+                </strong>{" "}
+                is closed
+                {effectiveAdmissionState.deadline
+                  ? ` (deadline: ${formatShortYmd(effectiveAdmissionState.deadline)})`
+                  : ""}
+                {" "}and the session has started. Basic Education classes run on
+                fixed school sessions without rolling admissions — please check
+                back when the next session opens.
+              </>
+            ) : (
+              <>
+                The sponsoring organisation is not currently accepting new
+                student applications for{" "}
+                <strong className="text-slate-900 dark:text-white">
+                  {course.title}
+                </strong>
+                . Please check back when the next admission session opens.
+              </>
+            )}
           </p>
           <div className="pt-2">
             <button
               disabled
               className="inline-flex items-center px-6 py-3 bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 border border-slate-200 dark:border-slate-700 rounded-xl font-bold text-sm cursor-not-allowed font-heading"
             >
-              <DoorClosed className="w-4 h-4 mr-2" /> Admissions Closed
+              <DoorClosed className="w-4 h-4 mr-2" />{" "}
+              {effectiveAdmissionState.isBasicEdu &&
+              effectiveAdmissionState.hasSessionStarted
+                ? "Admissions Closed · Session Started"
+                : "Admissions Closed"}
             </button>
           </div>
         </>
@@ -1145,10 +1355,10 @@ const CourseDetails = () => {
             <Building className="w-8 h-8" />
           </div>
           <h2 className="text-2xl font-bold text-slate-900 dark:text-white font-heading">
-            Organization Account
+            Organisation Account
           </h2>
           <p className="text-slate-600 dark:text-slate-400 max-w-md mx-auto text-sm leading-relaxed font-body">
-            Organization accounts cannot enroll in courses. You can manage and
+            Organisation accounts cannot enrol in courses. You can manage and
             view the classroom for your own institution's courses.
           </p>
           <div className="pt-2">
@@ -1156,7 +1366,7 @@ const CourseDetails = () => {
               to="/dashboard"
               className="inline-flex items-center px-6 py-3 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl font-bold transition shadow-sm hover:shadow-md text-sm font-heading"
             >
-              Go to Organization Dashboard
+              Go to Organisation Dashboard
             </Link>
           </div>
         </>
@@ -1233,8 +1443,9 @@ const CourseDetails = () => {
           course={course}
           courseOrg={courseOrg}
           currentUser={currentUser}
-          enrollmentStatus={myEnrollment?.status}
-          paymentStatus={myEnrollment?.paymentStatus}
+          enrollmentStatus={effectiveEnrollmentStatus}
+          paymentStatus={effectiveStudentEnrollment?.paymentStatus}
+          basicArmRestrictionMessage={basicArmRestrictionMessage}
           hasActiveInvite={Boolean(myInvite)}
           isVocationalFunded={isVocationalDonationFunded}
           totalDonations={gate?.totalDonations || 0}
@@ -1245,7 +1456,7 @@ const CourseDetails = () => {
               openRoleRestrictionModal(
                 "student",
                 "Student Account Required",
-                "Instructor accounts cannot pay student tuition or enroll as learners.",
+                "Instructor accounts cannot pay student tuition or enrol as learners.",
               );
               return;
             }
@@ -1280,17 +1491,17 @@ const CourseDetails = () => {
           />
         )}
 
-        {showPaymentModal && myEnrollment && (
+        {showPaymentModal && effectiveStudentEnrollment && (
           <CoursePaymentModal
             course={course}
-            request={myEnrollment}
+            request={effectiveStudentEnrollment}
             onClose={() => setShowPaymentModal(false)}
             onPaymentSuccess={async (paymentDetails) => {
-              await updateEnrollmentRequest(myEnrollment.id, undefined, "paid", undefined, {
+              await updateEnrollmentRequest(effectiveStudentEnrollment.id, undefined, "paid", undefined, {
                 feeWaived: false,
                 paidViaBackpack: true,
                 paidAmount: paymentDetails?.paidAmount,
-                paymentMethod: paymentDetails?.paymentMethod || myEnrollment.paymentMethod,
+                paymentMethod: paymentDetails?.paymentMethod || effectiveStudentEnrollment.paymentMethod,
                 paymentReference: paymentDetails?.paymentReference,
                 paidAt: new Date().toISOString(),
               });
@@ -1390,11 +1601,17 @@ const CourseDetails = () => {
                 <>
                   <DoorOpen className="w-3.5 h-3.5 mr-1 text-emerald-500" />
                   Admission: Open
+                  {effectiveAdmissionState.deadline
+                    ? ` (Closes ${formatShortYmd(effectiveAdmissionState.deadline)})`
+                    : ""}
                 </>
               ) : (
                 <>
                   <DoorClosed className="w-3.5 h-3.5 mr-1" />
-                  Admission: Closed
+                  {effectiveAdmissionState.isBasicEdu &&
+                  effectiveAdmissionState.hasSessionStarted
+                    ? "Admission: Closed · Session Started"
+                    : "Admission: Closed"}
                 </>
               )}
             </span>
@@ -1417,7 +1634,7 @@ const CourseDetails = () => {
             {liveCallActiveEvent
               ? !isCallActiveInApp && (
                   <button
-                    onClick={() => setIsCallActiveInApp(true)}
+                    onClick={() => openInAppLiveCall()}
                     className="w-full sm:w-auto flex items-center justify-center px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl transition text-xs sm:text-sm whitespace-nowrap shadow-sm hover:shadow-md animate-pulse font-heading cursor-pointer"
                   >
                     <Video className="w-4 h-4 mr-2" /> Join Live Class
@@ -1683,7 +1900,7 @@ const CourseDetails = () => {
                   </span>
                 </button>
                 <button
-                  onClick={() => handleEndCall()}
+                  onClick={() => setShowEndCallConfirm(true)}
                   className="flex-1 sm:flex-none px-3.5 py-2.5 bg-rose-100 hover:bg-rose-200 dark:bg-rose-900/40 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 font-bold text-xs rounded-xl transition flex items-center justify-center border border-rose-300 dark:border-rose-800 shadow-2xs cursor-pointer font-heading"
                   title="End live session permanently and dismiss this alert"
                 >
@@ -1693,7 +1910,7 @@ const CourseDetails = () => {
               </>
             )}
             <button
-              onClick={() => setIsCallActiveInApp(true)}
+              onClick={() => openInAppLiveCall()}
               className="flex-1 sm:flex-none px-5 py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs sm:text-sm rounded-xl transition shadow-sm hover:shadow-md flex items-center justify-center shrink-0 cursor-pointer font-heading"
             >
               <Video className="w-4 h-4 mr-2" />
@@ -1712,6 +1929,8 @@ const CourseDetails = () => {
             isHost={canStartVideoCall}
             courseId={course.id}
             courseTitle={course.title}
+            externalHostEndedCall={externalCallEndedNotice}
+            onHostEndedCall={() => setExternalCallEndedNotice(true)}
             scheduledEndAtMs={getScheduleSlotEndMs(liveCallActiveEvent || activeCall) ?? undefined}
             onLeaveOnly={handleLeaveCallOnly}
             onClose={() => {
@@ -1751,17 +1970,35 @@ const CourseDetails = () => {
           {isStudent ? "Transcripts" : "Assessments"}
         </button>
         <button
-          onClick={() => setActiveTab("certificate")}
-          className={`pb-3 font-semibold text-sm flex items-center transition-colors whitespace-nowrap cursor-pointer font-heading border-b-2 ${activeTab === "certificate" ? "text-[#0078d4] dark:text-[#04a4ec] border-[#0078d4] dark:border-[#04a4ec]" : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 border-transparent"}`}
-        >
-          <Award className={`w-4 h-4 mr-1.5 ${activeTab === "certificate" ? "text-[#0078d4] dark:text-[#04a4ec]" : "text-slate-400"}`} /> Certificate
-        </button>
-        <button
           onClick={() => setActiveTab("schedule")}
           className={`pb-3 font-semibold text-sm flex items-center transition-colors whitespace-nowrap cursor-pointer font-heading border-b-2 ${activeTab === "schedule" ? "text-[#0078d4] dark:text-[#04a4ec] border-[#0078d4] dark:border-[#04a4ec]" : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 border-transparent"}`}
         >
           <Calendar className={`w-4 h-4 mr-1.5 ${activeTab === "schedule" ? "text-[#0078d4] dark:text-[#04a4ec]" : "text-slate-400"}`} /> Timetable
         </button>
+        {isBasicEduCourse && (
+          <button
+            onClick={() => setActiveTab("report-cards")}
+            className={`pb-3 font-semibold text-sm flex items-center transition-colors whitespace-nowrap cursor-pointer font-heading border-b-2 ${activeTab === "report-cards" ? "text-[#0078d4] dark:text-[#04a4ec] border-[#0078d4] dark:border-[#04a4ec]" : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 border-transparent"}`}
+          >
+            <FileText className={`w-4 h-4 mr-1.5 ${activeTab === "report-cards" ? "text-[#0078d4] dark:text-[#04a4ec]" : "text-slate-400"}`} /> Report Cards & Broadsheets
+          </button>
+        )}
+        {isHigherEduCourse && (
+          <button
+            onClick={() => setActiveTab("higher-ed")}
+            className={`pb-3 font-semibold text-sm flex items-center transition-colors whitespace-nowrap cursor-pointer font-heading border-b-2 ${activeTab === "higher-ed" ? "text-[#0078d4] dark:text-[#04a4ec] border-[#0078d4] dark:border-[#04a4ec]" : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 border-transparent"}`}
+          >
+            <GraduationCap className={`w-4 h-4 mr-1.5 ${activeTab === "higher-ed" ? "text-[#0078d4] dark:text-[#04a4ec]" : "text-slate-400"}`} /> Academic & Grades
+          </button>
+        )}
+        {!isBasicEduCourse && !isHigherEduCourse && (
+          <button
+            onClick={() => setActiveTab("certificate")}
+            className={`pb-3 font-semibold text-sm flex items-center transition-colors whitespace-nowrap cursor-pointer font-heading border-b-2 ${activeTab === "certificate" ? "text-[#0078d4] dark:text-[#04a4ec] border-[#0078d4] dark:border-[#04a4ec]" : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 border-transparent"}`}
+          >
+            <Award className={`w-4 h-4 mr-1.5 ${activeTab === "certificate" ? "text-[#0078d4] dark:text-[#04a4ec]" : "text-slate-400"}`} /> Certificate
+          </button>
+        )}
         <button
           onClick={() => setActiveTab("attendance")}
           className={`pb-3 font-semibold text-sm flex items-center transition-colors whitespace-nowrap cursor-pointer font-heading border-b-2 ${activeTab === "attendance" ? "text-[#0078d4] dark:text-[#04a4ec] border-[#0078d4] dark:border-[#04a4ec]" : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 border-transparent"}`}
@@ -1798,7 +2035,7 @@ const CourseDetails = () => {
           onClick={() => setActiveTab("lunch")}
           className={`pb-3 font-semibold text-sm flex items-center transition-colors whitespace-nowrap cursor-pointer font-heading border-b-2 ${activeTab === "lunch" ? "text-pink-600 dark:text-pink-400 border-pink-600 dark:border-pink-400" : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 border-transparent"}`}
         >
-          <Rocket className={`w-4 h-4 mr-1.5 ${activeTab === "lunch" ? "text-pink-600 dark:text-pink-400" : "text-slate-400"}`} /> Launch Box
+          <Rocket className={`w-4 h-4 mr-1.5 ${activeTab === "lunch" ? "text-pink-600 dark:text-pink-400" : "text-slate-400"}`} /> Lunch Box
         </button>
       </div>
 
@@ -1916,11 +2153,46 @@ const CourseDetails = () => {
                         </h3>
                         <p className="text-slate-900 dark:text-white text-sm font-medium font-body">
                           {course.paymentTermsAllowed === "both"
-                            ? "One-time & Installment Plans Available"
+                            ? "One-time & Instalment Plans Available"
                             : course.paymentTermsAllowed === "installment"
-                              ? "Installment Plan Only"
+                              ? "Instalment Plan Only"
                               : "One-Time Payment Only"}
                         </p>
+                        {isBasicEduCourse && (
+                          <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-700/60 space-y-1 text-xs text-slate-600 dark:text-slate-300">
+                            <div>
+                              <span className="font-semibold text-slate-500 dark:text-slate-400">
+                                Tuition Cycle:{" "}
+                              </span>
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                {course.basicTuitionBilling === "per_session"
+                                  ? "Per Academic Session"
+                                  : "Per Academic Term"}
+                              </span>
+                            </div>
+                            {(course.basicClassName ||
+                              course.basicArmName ||
+                              course.basicTermName ||
+                              course.basicSubjectName) && (
+                              <div>
+                                <span className="font-semibold text-slate-500 dark:text-slate-400">
+                                  Placement:{" "}
+                                </span>
+                                <span className="font-bold text-slate-900 dark:text-white">
+                                  {[
+                                    course.basicSessionName,
+                                    course.basicClassName,
+                                    course.basicArmName,
+                                    course.basicTermName,
+                                    course.basicSubjectName,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" • ")}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                     
@@ -1951,7 +2223,7 @@ const CourseDetails = () => {
                     <div className="space-y-6">
                       <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm h-full">
                         <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3 font-heading flex items-center">
-                          <Send className="w-4 h-4 mr-2 text-slate-300" /> Enrollment Procedure
+                          <Send className="w-4 h-4 mr-2 text-slate-300" /> Enrolment Procedure
                         </h3>
                         <div className="text-slate-700 dark:text-slate-300 text-sm leading-relaxed font-body">
                           {course.applicationProcess ? (
@@ -1970,7 +2242,7 @@ const CourseDetails = () => {
                             </ol>
                           ) : (
                             <p className="text-slate-500 italic">
-                              Standard automatic enrollment upon payment.
+                              Standard automatic enrolment upon payment.
                             </p>
                           )}
                         </div>
@@ -2180,10 +2452,56 @@ const CourseDetails = () => {
             
             {activeTab === "certificate" && (
               <div className="animate-in fade-in">
-                <CourseCertificate
+                {isBasicEduCourse || isHigherEduCourse ? (
+                  <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl p-6 sm:p-8 text-center space-y-4">
+                    <div className="w-12 h-12 rounded-2xl bg-[#f0f7fd] dark:bg-[#0f2231] text-[#0078d4] dark:text-[#04a4ec] flex items-center justify-center mx-auto">
+                      <Award className="w-6 h-6" />
+                    </div>
+                    <h3 className="text-lg font-extrabold text-slate-900 dark:text-white font-heading">
+                      Milestone-Based Qualifications &amp; Certificates
+                    </h3>
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-xl mx-auto leading-relaxed">
+                      In {isBasicEduCourse ? "Basic Education" : "Higher Education"}, qualifications and certificates are not granted per individual course completion. They are awarded automatically based on preset system milestones in{" "}
+                      <strong>{isBasicEduCourse ? "Report Cards" : "Higher Ed Portal"}</strong>.
+                    </p>
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate(isBasicEduCourse ? "/report-cards" : "/higher-ed")
+                        }
+                        className="px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold transition shadow-xs cursor-pointer"
+                      >
+                        Open {isBasicEduCourse ? "Report Cards & Certificate Builder" : "Higher Ed Portal & Certificate Builder"}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <CourseCertificate
+                    course={course}
+                    isStudent={isStudent}
+                    progress={progressPercentage}
+                  />
+                )}
+              </div>
+            )}
+
+            {activeTab === "report-cards" && isBasicEduCourse && actualCourseOrg && (
+              <div className="animate-in fade-in">
+                <CourseReportCardsAndBroadsheet
                   course={course}
+                  organization={actualCourseOrg}
                   isStudent={isStudent}
-                  progress={progressPercentage}
+                />
+              </div>
+            )}
+
+            {activeTab === "higher-ed" && isHigherEduCourse && actualCourseOrg && (
+              <div className="animate-in fade-in">
+                <CourseHigherGradingTab
+                  course={course}
+                  organization={actualCourseOrg}
+                  isStudent={isStudent}
                 />
               </div>
             )}
@@ -2194,7 +2512,7 @@ const CourseDetails = () => {
                   courseId={course.id}
                   isStudent={isStudent}
                   onJoinLiveCall={() => {
-                    setIsCallActiveInApp(true);
+                    openInAppLiveCall();
                     setTimeout(() => {
                       const el = document.getElementById("live-class-viewport");
                       if (el)
@@ -2205,8 +2523,7 @@ const CourseDetails = () => {
                     }, 200);
                   }}
                   onStartLiveCall={(room) => {
-                    if (room) setActiveCallRoomName(room);
-                    setIsCallActiveInApp(true);
+                    openInAppLiveCall(room || undefined);
                     setTimeout(() => {
                       const el = document.getElementById("live-class-viewport");
                       if (el)
@@ -2437,17 +2754,17 @@ const CourseDetails = () => {
         />
       )}
 
-      {showPaymentModal && myEnrollment && (
+      {showPaymentModal && effectiveStudentEnrollment && (
         <CoursePaymentModal
           course={course}
-          request={myEnrollment}
+          request={effectiveStudentEnrollment}
           onClose={() => setShowPaymentModal(false)}
           onPaymentSuccess={async (paymentDetails) => {
-            await updateEnrollmentRequest(myEnrollment.id, undefined, "paid", undefined, {
+            await updateEnrollmentRequest(effectiveStudentEnrollment.id, undefined, "paid", undefined, {
               feeWaived: false,
               paidViaBackpack: true,
               paidAmount: paymentDetails?.paidAmount,
-              paymentMethod: paymentDetails?.paymentMethod || myEnrollment.paymentMethod,
+              paymentMethod: paymentDetails?.paymentMethod || effectiveStudentEnrollment.paymentMethod,
               paymentReference: paymentDetails?.paymentReference,
               paidAt: new Date().toISOString(),
             });
@@ -2620,7 +2937,7 @@ const CourseDetails = () => {
                   </div>
                 ) : (
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    No course reviews submitted yet. Students who enroll in this course can leave feedback here.
+                    No course reviews submitted yet. Students who enrol in this course can leave feedback here.
                   </p>
                 )}
 
@@ -2757,6 +3074,20 @@ const CourseDetails = () => {
         type={alertConfig.type}
         onConfirm={alertConfig.onConfirm}
         onCancel={() => setAlertConfig((prev) => ({ ...prev, isOpen: false }))}
+      />
+
+      <CustomAlert
+        isOpen={showEndCallConfirm}
+        title="End Live Call for Everyone?"
+        message="This will immediately disconnect all participants and end the live class session for everyone. Are you sure you want to continue?"
+        confirmText="End Call for All"
+        cancelText="Cancel"
+        type="warning"
+        onConfirm={async () => {
+          setShowEndCallConfirm(false);
+          await handleEndCall();
+        }}
+        onCancel={() => setShowEndCallConfirm(false)}
       />
     </div>
   );

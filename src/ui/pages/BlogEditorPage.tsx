@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from "react";
 import { useParams, useNavigate, useSearchParams, Link } from "react-router-dom";
+import { buildLoginRedirectUrl } from "../../lib/authRedirect";
 import {
   ArrowLeft,
   Image as ImageIcon,
@@ -38,11 +39,17 @@ import {
 import { getBlogApprovalStatus, isSuperAdminUser } from "../../lib/approval";
 import { isCloudinaryUrl, uploadToCloudinary } from "../../lib/upload";
 import {
+  EVENT_BANNER_SIZE_OPTIONS,
+  getEventBannerClasses,
+  normaliseEventBannerSize,
+} from "../../lib/eventMeta";
+import {
   BlogAttachmentItem,
   BlogMediaItem,
   BlogMediaLayout,
   BlogPost,
   BlogVisibility,
+  EventBannerSize,
 } from "../../types";
 import { RichTextEditor } from "../components/blog/RichTextEditor";
 import { BlogPostCard } from "../components/blog/BlogPostCard";
@@ -62,13 +69,13 @@ const VISIBILITY_OPTIONS: Array<{
   {
     value: "members",
     label: "Platform Members",
-    description: "All signed-in students, instructors & organizations",
+    description: "All signed-in students, instructors & organisations",
     icon: <Users className="w-4 h-4" />,
   },
   {
     value: "organization",
-    label: "Organization Only",
-    description: "Only members & enrolled students of your organization",
+    label: "Organisation Only",
+    description: "Only members & enrolled students of your organisation",
     icon: <Building2 className="w-4 h-4" />,
   },
   {
@@ -125,10 +132,10 @@ export const BlogEditorPage: React.FC = () => {
           Sign in required
         </h2>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          Please sign in to create or edit a blog post.
+          Please sign in to create or edit a journal post.
         </p>
         <Link
-          to="/login"
+          to={buildLoginRedirectUrl()}
           className="inline-flex items-center px-5 py-2.5 rounded-xl bg-[#0078d4] text-white text-xs font-bold hover:bg-[#006cbd] transition"
         >
           Sign In
@@ -144,10 +151,10 @@ export const BlogEditorPage: React.FC = () => {
           Permission Denied
         </h2>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          You can only edit your own posts or organization posts you manage.
+          You can only edit your own posts or organisation posts you manage.
         </p>
         <Link
-          to="/blog"
+          to="/journal"
           className="inline-flex items-center px-5 py-2.5 rounded-xl bg-[#0078d4] text-white text-xs font-bold hover:bg-[#006cbd] transition"
         >
           Back to Journal
@@ -208,6 +215,9 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
   const [title, setTitle] = useState(editingPost?.title || "");
   const [subtitle, setSubtitle] = useState(editingPost?.subtitle || "");
   const [coverImage, setCoverImage] = useState(editingPost?.coverImage || "");
+  const [coverImageSize, setCoverImageSize] = useState<EventBannerSize>(
+    normaliseEventBannerSize(editingPost?.coverImageSize),
+  );
   const [isFeatured, setIsFeatured] = useState(Boolean(editingPost?.isFeatured));
   const [content, setContent] = useState(editingPost?.content || "");
   const [category, setCategory] = useState(editingPost?.category || "General");
@@ -216,6 +226,9 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
     editingPost?.mediaLayout || initialMediaParam || "none",
   );
   const [media, setMedia] = useState<BlogMediaItem[]>(editingPost?.media || []);
+  const [mediaImageSize, setMediaImageSize] = useState<EventBannerSize>(
+    normaliseEventBannerSize(editingPost?.media?.[0]?.displaySize),
+  );
   const [mediaUrlInput, setMediaUrlInput] = useState("");
   const [mediaCaptionInput, setMediaCaptionInput] = useState("");
   const [attachments, setAttachments] = useState<BlogAttachmentItem[]>(
@@ -284,6 +297,7 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
     title: title.trim() || undefined,
     subtitle: subtitle.trim() || undefined,
     coverImage: coverImage.trim() || undefined,
+    coverImageSize,
     isFeatured,
     content: content || "<p>Your post preview will appear here as you write...</p>",
     category,
@@ -369,6 +383,7 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
         url: localPreviewUrl,
         name: file.name,
         caption: "",
+        displaySize: detectedType === "image" ? mediaImageSize : undefined,
       };
 
       setMedia((prev) =>
@@ -459,6 +474,7 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
       type: itemType,
       url: cleanUrl,
       caption: mediaCaptionInput.trim(),
+      displaySize: itemType === "image" ? mediaImageSize : undefined,
     };
     setMedia((prev) =>
       mediaLayout === "slideshow" ? [...prev, item] : [item],
@@ -512,6 +528,7 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
         title: title.trim() || undefined,
         subtitle: subtitle.trim() || undefined,
         coverImage: coverImage.trim() || undefined,
+        coverImageSize,
         isFeatured,
         content,
         category,
@@ -531,10 +548,10 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
 
       if (editingPost) {
         await updatePost(editingPost.id, payload);
-        navigate(`/blog/${editingPost.id}`);
+        navigate(`/journal/${editingPost.id}`);
       } else {
         const created = await createPost(payload);
-        navigate(`/blog/${created.id}`);
+        navigate(`/journal/${created.id}`);
       }
     } catch (err) {
       setErrorMsg(
@@ -551,7 +568,7 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
       <div className="bg-white dark:bg-[#0f2231] rounded-2xl border border-[#d6e9f8] dark:border-[#1e3a52] p-4 sm:px-5 sm:py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs">
         <div className="flex items-start sm:items-center space-x-3 min-w-0">
           <Link
-            to="/blog"
+            to="/journal"
             className="p-2 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-[#0078d4] transition shrink-0"
             title="Back to Journal"
           >
@@ -559,7 +576,7 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
           </Link>
           <div className="min-w-0">
             <h1 className="text-base sm:text-xl font-extrabold text-slate-900 dark:text-white font-heading truncate">
-              {editingPost ? "Edit Blog Post" : "Write a New Blog Post"}
+              {editingPost ? "Edit Journal Post" : "Write a New Journal Post"}
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
               Format your article, attach media or documents, and preview before publishing
@@ -622,7 +639,7 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
         <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-300 font-medium">
           {editingPost && getBlogApprovalStatus(editingPost) === "rejected"
             ? `This post was declined by Super Admin${editingPost.rejectionReason ? ` (${editingPost.rejectionReason})` : ""}. Saving your updates will submit it back for approval.`
-            : "All blog posts are reviewed by a Super Admin before appearing in the public Backpack Journal."}
+            : "All journal posts are reviewed by a Super Admin before appearing in the public Backpack Journal."}
         </div>
       )}
 
@@ -661,7 +678,7 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
                         : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
                     }`}
                   >
-                    <span className="font-bold block">Personal Blog Post</span>
+                    <span className="font-bold block">Personal Journal Post</span>
                     <span className="text-[11px] opacity-80">
                       Publish as {currentUser.name}
                     </span>
@@ -676,7 +693,7 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
                         : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
                     }`}
                   >
-                    <span className="font-bold block">Organization Blog Post</span>
+                    <span className="font-bold block">Organisation Journal Post</span>
                     <span className="text-[11px] opacity-80">
                       {activeOrg?.name || "Institution Journal"}
                     </span>
@@ -757,10 +774,58 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
               </div>
 
               {/* Cover Banner Image */}
-              <div className="space-y-2.5">
+              <div className="space-y-3">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                   Featured Cover Banner (Optional)
                 </label>
+
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Image Size
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {EVENT_BANNER_SIZE_OPTIONS.map((opt) => {
+                      const selected = coverImageSize === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => setCoverImageSize(opt.value)}
+                          className={`text-left rounded-xl border px-3.5 py-2.5 transition cursor-pointer ${
+                            selected
+                              ? "border-[#0078d4] bg-[#0078d4]/10 dark:bg-[#0078d4]/15"
+                              : "border-slate-200 dark:border-slate-700 bg-[#f8fafd] dark:bg-[#0a1824] hover:border-slate-300 dark:hover:border-slate-600"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <p
+                              className={`text-xs font-bold ${
+                                selected
+                                  ? "text-[#0078d4] dark:text-[#04a4ec]"
+                                  : "text-slate-800 dark:text-slate-100"
+                              }`}
+                            >
+                              {opt.label}
+                            </p>
+                            <span
+                              className={`text-[11px] font-semibold tabular-nums ${
+                                selected
+                                  ? "text-[#0078d4] dark:text-[#04a4ec]"
+                                  : "text-slate-500 dark:text-slate-400"
+                              }`}
+                            >
+                              {opt.dimensions}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            {opt.hint}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="flex flex-wrap items-center gap-2">
                   <label
                     className={`px-3 py-2 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 hover:border-[#0078d4] text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center space-x-1.5 transition ${
@@ -803,23 +868,29 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
                   )}
                 </div>
 
-                {coverImage && (
-                  <div className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 max-h-48">
-                    <img
-                      src={coverImage}
-                      alt="Cover preview"
-                      className="w-full h-40 object-cover"
-                    />
-                    {isCoverUploading && (
-                      <div className="absolute inset-0 bg-white/80 backdrop-blur-[1px] flex flex-col items-center justify-center gap-1.5">
-                        <Loader2 className="w-6 h-6 text-[#0078d4] animate-spin" />
-                        <span className="text-[11px] font-semibold text-slate-700">
-                          Uploading cover image...
-                        </span>
+                {coverImage &&
+                  (() => {
+                    const previewBanner = getEventBannerClasses(coverImageSize, "preview");
+                    return (
+                      <div
+                        className={`relative w-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900 ${previewBanner.container}`}
+                      >
+                        <img
+                          src={coverImage}
+                          alt="Cover preview"
+                          className={previewBanner.image}
+                        />
+                        {isCoverUploading && (
+                          <div className="absolute inset-0 bg-white/80 backdrop-blur-[1px] flex flex-col items-center justify-center gap-1.5">
+                            <Loader2 className="w-6 h-6 text-[#0078d4] animate-spin" />
+                            <span className="text-[11px] font-semibold text-slate-700">
+                              Uploading cover image...
+                            </span>
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                )}
+                    );
+                  })()}
               </div>
 
               {/* Rich Text Editor */}
@@ -884,6 +955,63 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
 
               {mediaLayout !== "none" && (
                 <div className="space-y-3">
+                  {mediaLayout === "image" && (
+                    <div className="space-y-1.5">
+                      <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Image Size
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {EVENT_BANNER_SIZE_OPTIONS.map((opt) => {
+                          const selected = mediaImageSize === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => {
+                                setMediaImageSize(opt.value);
+                                setMedia((prev) =>
+                                  prev.map((m) =>
+                                    m.type === "image"
+                                      ? { ...m, displaySize: opt.value }
+                                      : m,
+                                  ),
+                                );
+                              }}
+                              className={`text-left rounded-xl border px-3.5 py-2.5 transition cursor-pointer ${
+                                selected
+                                  ? "border-[#0078d4] bg-[#0078d4]/10 dark:bg-[#0078d4]/15"
+                                  : "border-slate-200 dark:border-slate-700 bg-[#f8fafd] dark:bg-[#0a1824] hover:border-slate-300 dark:hover:border-slate-600"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <p
+                                  className={`text-xs font-bold ${
+                                    selected
+                                      ? "text-[#0078d4] dark:text-[#04a4ec]"
+                                      : "text-slate-800 dark:text-slate-100"
+                                  }`}
+                                >
+                                  {opt.label}
+                                </p>
+                                <span
+                                  className={`text-[11px] font-semibold tabular-nums ${
+                                    selected
+                                      ? "text-[#0078d4] dark:text-[#04a4ec]"
+                                      : "text-slate-500 dark:text-slate-400"
+                                  }`}
+                                >
+                                  {opt.dimensions}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                {opt.hint}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center gap-2">
                     <label className="px-3 py-2 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 hover:border-[#0078d4] text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center space-x-1.5 cursor-pointer transition">
                       <Upload className="w-3.5 h-3.5 text-[#0078d4]" />

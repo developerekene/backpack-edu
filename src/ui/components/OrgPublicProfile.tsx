@@ -1,11 +1,18 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
+import { buildLoginRedirectUrl } from "../../lib/authRedirect";
 import { doc, onSnapshot } from "firebase/firestore";
 import { db } from "../../lib/firebase";
 import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import { Course, Organization, OrgMember } from "../../types";
-import { EnrollmentModal } from "./EnrollmentModal";
+import { EnrollmentModal, type HigherProgramApplicationMeta } from "./EnrollmentModal";
+import { listAllHigherPrograms } from "../../lib/higherEnrollment";
+import {
+  getQualificationTypeLabel,
+  getQualificationTypeOptions,
+  isCustomQualificationType,
+} from "../../lib/qualifications";
 import { CourseJoinModal } from "./CourseJoinModal";
 import { CourseDonationModal } from "./CourseDonationModal";
 import { CustomAlert } from "./CustomAlert";
@@ -15,6 +22,11 @@ import {
   isCourseApproved,
   isSuperAdminUser,
 } from "../../lib/approval";
+import {
+  hasAnyOrgKycVerified,
+  isOrgAccreditationVerified,
+  isOrgRegistrationVerified,
+} from "../../lib/orgVerification";
 import { 
   Building, MapPin, Phone, Award, ShieldCheck, 
   BookOpen, Send, GraduationCap, ArrowLeft, Palette, 
@@ -71,6 +83,7 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedQualType, setSelectedQualType] = useState<string>("all");
   const [enrollModalCourse, setEnrollModalCourse] = useState<Course | null>(null);
+  const [enrollHigherProgramOverride, setEnrollHigherProgramOverride] = useState<HigherProgramApplicationMeta | undefined>(undefined);
   const [donatingCourse, setDonatingCourse] = useState<Course | null>(null);
   const [joiningInvite, setJoiningInvite] = useState<{ course: Course; invite: OrgMember } | null>(null);
   const [enrollingCourseId, setEnrollingCourseId] = useState<string | null>(null);
@@ -136,6 +149,14 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
             location: (personalInfo.location as string) || "",
             orgType: (personalInfo.orgType as 'basic' | 'higher' | 'vocational') || "higher",
             kycVerified: (personalInfo.kycVerified as boolean) ?? false,
+            registrationVerified:
+              typeof personalInfo.registrationVerified === "boolean"
+                ? personalInfo.registrationVerified
+                : undefined,
+            accreditationVerified:
+              typeof personalInfo.accreditationVerified === "boolean"
+                ? personalInfo.accreditationVerified
+                : undefined,
             kycDocumentUrl: (personalInfo.kycDocumentUrl as string) || "",
             address: (personalInfo.address as string) || "",
             registrationId: (personalInfo.registrationId as string) || "",
@@ -149,7 +170,9 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
             themeColor: (personalInfo.themeColor as string) || "navy",
             academicHighlights: (personalInfo.academicHighlights as string[]) || [],
             isDeleted: (personalInfo.isDeleted as boolean) ?? false,
-            paystackSubaccount: personalInfo.paystackSubaccount as Organization['paystackSubaccount']
+            paystackSubaccount: personalInfo.paystackSubaccount as Organization['paystackSubaccount'],
+            basicEducationConfig: personalInfo.basicEducationConfig as Organization['basicEducationConfig'],
+            higherEducationConfig: personalInfo.higherEducationConfig as Organization['higherEducationConfig'],
           };
 
           const resolvedCourses: Course[] = Array.isArray(userObj.courses) ? userObj.courses : [];
@@ -186,7 +209,7 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
       },
       (err) => {
         console.error("Error fetching organization backpack data:", err);
-        setError("Failed to load organization profile");
+        setError("Failed to load organisation profile");
         setLoading(false);
       }
     );
@@ -219,27 +242,44 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
         course.instructorName?.toLowerCase().includes(q)
       );
 
-      const matchesQual = selectedQualType === "all" || course.qualificationType === selectedQualType;
+      const matchesQual =
+        selectedQualType === "all" ||
+        (selectedQualType === "other"
+          ? isCustomQualificationType(course.qualificationType)
+          : course.qualificationType === selectedQualType);
       return matchesSearch && matchesQual;
     });
   }, [visibleCatalogCourses, searchQuery, selectedQualType]);
+
+  const higherProgramsList = useMemo(
+    () =>
+      orgData?.orgType === "higher"
+        ? listAllHigherPrograms(orgData.higherEducationConfig)
+        : [],
+    [orgData],
+  );
 
   // Handle Enrollment
   const handleEnroll = async (
     courseId: string, 
     courseTitle: string, 
     paymentMethod?: 'one-time' | 'installment', 
-    documents?: Record<string, string>
+    documents?: Record<string, string>,
+    additionalDocs?: Array<{ id: string; name: string; url: string }>,
+    studentNotes?: string,
+    sessionId?: string,
+    sessionName?: string,
+    higherProgramMeta?: HigherProgramApplicationMeta,
   ) => {
     if (!currentUser) {
-      navigate('/login');
+      navigate(buildLoginRedirectUrl());
       return;
     }
     if (currentUser.role === 'instructor') {
       setAlertConfig({
         isOpen: true,
         title: "Instructor Account Restriction",
-        message: "Instructor accounts cannot apply or enroll in courses to learn. Switch to a Student account if eligible.",
+        message: "Instructor accounts cannot apply or enrol in courses to learn. Switch to a Student account if eligible.",
         type: "info",
       });
       return;
@@ -247,8 +287,8 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
     if (currentUser.role === 'organization') {
       setAlertConfig({
         isOpen: true,
-        title: "Organization Account Restriction",
-        message: "Organization accounts cannot apply or enroll in courses as students.",
+        title: "Organisation Account Restriction",
+        message: "Organisation accounts cannot apply or enrol in courses as students.",
         type: "info",
       });
       return;
@@ -262,16 +302,24 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
         id: reqId,
         userId: currentUser.id,
         userName: currentUser.name,
+        userEmail: currentUser.email,
         orgId: orgData.id || orgData.ownerId,
         courseId,
-        courseTitle,
+        courseTitle: higherProgramMeta?.higherProgramName || courseTitle,
+        ...(higherProgramMeta || {}),
         status: 'pending',
         paymentMethod,
-        documents
+        documents,
+        additionalDocuments: additionalDocs,
+        studentNotes,
+        sessionId,
+        sessionName,
+        appliedAt: new Date().toISOString(),
       });
     } finally {
       setEnrollingCourseId(null);
       setEnrollModalCourse(null);
+      setEnrollHigherProgramOverride(undefined);
     }
   };
 
@@ -279,6 +327,14 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
     if (!currentUser) return null;
     const req = enrollmentRequests.find(r => r.userId === currentUser.id && r.courseId === courseId);
     return req?.status;
+  };
+
+  const getProgramRequestStatus = (programId: string) => {
+    if (!currentUser) return null;
+    const req = enrollmentRequests.find(
+      r => r.userId === currentUser.id && r.higherProgramId === programId && r.status !== 'cancelled',
+    );
+    return req?.status || null;
   };
 
   // Save Theme & Customizations to backpack/{orgUserId} -> user.personalInformation
@@ -317,7 +373,7 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
       }, 1200);
     } catch (err) {
       console.error("Failed to save organization webpage theme:", err);
-      alert("Failed to save customizations. Please try again.");
+      alert("Failed to save customisations. Please try again.");
     } finally {
       setIsSavingTheme(false);
     }
@@ -348,7 +404,7 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
         <div className="w-20 h-20 bg-slate-100 dark:bg-slate-800 rounded-3xl flex items-center justify-center mx-auto mb-5 text-slate-400">
           <Building className="w-10 h-10" />
         </div>
-        <h2 className="text-2xl font-bold text-slate-900 dark:text-white mb-2 font-heading">Organization Profile Not Found</h2>
+        <h2 className="text-2xl font-bold text-slate-900 dark:text-white mb-2 font-heading">Organisation Profile Not Found</h2>
         <p className="text-slate-500 dark:text-slate-400 max-w-md mx-auto mb-8">
           The educational institution profile you requested does not exist or has been modified.
         </p>
@@ -382,7 +438,7 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
               className="inline-flex items-center px-4 py-2 text-xs sm:text-sm font-bold text-white rounded-xl shadow-xs transition cursor-pointer"
               style={{ backgroundColor: activeTheme.primary }}
             >
-              <Palette className="w-4 h-4 mr-2" /> Customize Brand Profile
+              <Palette className="w-4 h-4 mr-2" /> Customise Brand Profile
             </button>
           </div>
         )}
@@ -416,10 +472,16 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
               )}
             </div>
             
-            {orgData.isAccredited && (
+            {hasAnyOrgKycVerified(orgData) && (
               <div 
                 className="absolute -bottom-2 -right-2 bg-emerald-500 text-white p-1.5 rounded-full shadow-md border-2 border-white"
-                title="Accredited Institution"
+                title={
+                  isOrgRegistrationVerified(orgData) && isOrgAccreditationVerified(orgData)
+                    ? "Registered & Accredited Institution (Verified by Super Admin)"
+                    : isOrgAccreditationVerified(orgData)
+                      ? "Accredited Institution (Verified by Super Admin)"
+                      : "Registered Institution (Verified by Super Admin)"
+                }
               >
                 <ShieldCheck className="w-5 h-5" />
               </div>
@@ -445,14 +507,17 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
               {orgData.orgType === 'higher' ? 'Higher Education' : orgData.orgType === 'vocational' ? 'Vocational Institute' : 'Basic Education Academy'}
             </span>
 
-            {orgData.isAccredited ? (
+            {isOrgRegistrationVerified(orgData) && (
+              <span className="inline-flex items-center px-3 py-1.5 rounded-full text-[11px] font-bold bg-emerald-500/30 text-white backdrop-blur-md uppercase tracking-wider border border-emerald-400/30">
+                <ShieldCheck className="w-3.5 h-3.5 mr-1.5 text-emerald-300" />
+                Registered Institution
+              </span>
+            )}
+
+            {isOrgAccreditationVerified(orgData) && (
               <span className="inline-flex items-center px-3 py-1.5 rounded-full text-[11px] font-bold bg-emerald-500/30 text-white backdrop-blur-md uppercase tracking-wider border border-emerald-400/30">
                 <Award className="w-3.5 h-3.5 mr-1.5 text-emerald-300" />
                 Accredited {orgData.accreditingBody ? `by ${orgData.accreditingBody}` : 'Institution'}
-              </span>
-            ) : (
-              <span className="inline-flex items-center px-3 py-1.5 rounded-full text-[11px] font-bold bg-white/20 text-white backdrop-blur-md uppercase tracking-wider">
-                Accreditation: {orgData.accreditationStatus || 'Standard'}
               </span>
             )}
 
@@ -595,7 +660,7 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
                   rel="noopener noreferrer"
                   className="inline-flex items-center text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline font-heading"
                 >
-                  <FileText className="w-3.5 h-3.5 mr-1.5" /> View Accreditation License
+                  <FileText className="w-3.5 h-3.5 mr-1.5" /> View Accreditation Licence
                 </a>
               </div>
             )}
@@ -606,11 +671,140 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
       {/* =========================================================================================
           4. COURSES FEED
           ========================================================================================= */}
+      {orgData.orgType === "higher" && higherProgramsList.length > 0 && (
+        <div className="bg-white dark:bg-slate-800/90 rounded-2xl sm:rounded-3xl p-6 sm:p-8 border border-slate-200 dark:border-slate-700 shadow-xs space-y-5 mt-2">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-200 dark:border-slate-700">
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold font-heading text-slate-900 dark:text-white flex items-center">
+                Academic Programmes &amp; Admissions
+                <span className="ml-3 px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#f0f7fd] dark:bg-[#0f2231] text-[#0078d4] dark:text-[#04a4ec] uppercase tracking-wider">
+                  {higherProgramsList.length} Programmes
+                </span>
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                Applications and enrolment are per Programme. Apply directly to a programme below.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {higherProgramsList.map((item) => {
+              const progStatus = getProgramRequestStatus(item.program.id);
+              const matchedProgramCourse = visibleCatalogCourses.find(
+                (c) => c.higherProgramId === item.program.id,
+              );
+              const isProgClosed = item.program.admissionStatus === "closed";
+
+              return (
+                <div
+                  key={item.program.id}
+                  className="bg-slate-50/70 dark:bg-slate-900/50 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-white dark:bg-slate-800 text-[#0078d4] dark:text-[#04a4ec] border border-slate-200 dark:border-slate-700">
+                        <GraduationCap className="w-3 h-3 mr-1" />
+                        {item.program.degreeAward || "Programme"}
+                      </span>
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        {item.program.durationYears} yrs · {item.program.graduationMinCredits} cr
+                      </span>
+                    </div>
+                    <h3 className="text-base font-extrabold text-slate-900 dark:text-white font-heading leading-snug">
+                      {item.displayTitle}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {item.department.name} · {item.faculty.name}
+                    </p>
+                    {(item.program.requirements?.length || 0) > 0 && (
+                      <div className="text-[11px] text-slate-600 dark:text-slate-300 pt-1">
+                        <span className="font-bold block text-slate-700 dark:text-slate-200 mb-0.5">
+                          Entry Requirements:
+                        </span>
+                        <ul className="list-disc pl-4 space-y-0.5">
+                          {item.program.requirements!.slice(0, 3).map((reqText, idx) => (
+                            <li key={idx} className="truncate">
+                              {reqText}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2">
+                    {progStatus === "approved" ? (
+                      <span className="w-full text-center px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 text-xs font-bold">
+                        Admitted to Programme
+                      </span>
+                    ) : progStatus === "pending" ? (
+                      <span className="w-full text-center px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800 text-xs font-bold">
+                        Application Under Review
+                      </span>
+                    ) : currentUser?.role === "organization" || currentUser?.role === "instructor" ? (
+                      <span className="text-[11px] text-slate-400 font-medium">
+                        {item.program.courses.length} catalogue course(s)
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isProgClosed}
+                        onClick={() => {
+                          if (!currentUser) {
+                            navigate(buildLoginRedirectUrl());
+                            return;
+                          }
+                          const syntheticProgramCourse: Course = matchedProgramCourse || {
+                            id: `prog_${item.program.id}`,
+                            orgId: orgData.id || orgData.ownerId,
+                            title: item.displayTitle,
+                            description: `${item.displayTitle} — ${item.department.name} (${item.faculty.name})`,
+                            price: 0,
+                            currency: orgData.baseCurrency || "NGN",
+                            modules: [],
+                            higherFacultyId: item.faculty.id,
+                            higherFacultyName: item.faculty.name,
+                            higherDepartmentId: item.department.id,
+                            higherDepartmentName: item.department.name,
+                            higherProgramId: item.program.id,
+                            higherProgramName: item.displayTitle,
+                            requirements: (item.program.requirements || []).join("\n"),
+                            requiredDocuments: item.program.requiredDocuments || [],
+                            activeSessionName:
+                              orgData.higherEducationConfig?.sessions?.[0]?.name ||
+                              "Current Academic Session",
+                          };
+                          setEnrollHigherProgramOverride({
+                            higherFacultyId: item.faculty.id,
+                            higherFacultyName: item.faculty.name,
+                            higherDepartmentId: item.department.id,
+                            higherDepartmentName: item.department.name,
+                            higherProgramId: item.program.id,
+                            higherProgramName: item.displayTitle,
+                            higherDegreeAward: item.program.degreeAward,
+                            higherEntryLevel: item.program.levels?.[0] || "100L",
+                          });
+                          setEnrollModalCourse(syntheticProgramCourse);
+                        }}
+                        className="w-full px-4 py-2.5 rounded-xl text-xs font-bold text-white transition shadow-xs cursor-pointer disabled:opacity-50"
+                        style={{ backgroundColor: activeTheme.primary }}
+                      >
+                        {isProgClosed ? "Admissions Closed" : "Apply for Programme"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <div className="bg-white dark:bg-slate-800/90 rounded-2xl sm:rounded-3xl p-6 sm:p-8 border border-slate-200 dark:border-slate-700 shadow-xs space-y-6 mt-2">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-700">
           <div>
             <h2 className="text-xl sm:text-2xl font-bold font-heading text-slate-900 dark:text-white flex items-center">
-              Program Catalog
+              {orgData.orgType === "higher" ? "Course Catalogue" : "Programme Catalogue"}
               <span className="ml-3 px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                 {visibleCatalogCourses.length} Available
               </span>
@@ -623,7 +817,7 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
-                placeholder="Search catalog..."
+                placeholder="Search catalogue..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="pl-9 pr-4 py-2.5 rounded-xl text-sm bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30 focus:border-[#0078d4] text-slate-900 dark:text-white font-body shadow-2xs min-w-[200px]"
@@ -636,11 +830,14 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
               className="px-3.5 py-2.5 rounded-xl text-sm bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30 focus:border-[#0078d4] font-body shadow-2xs appearance-none cursor-pointer"
             >
               <option value="all">All Qualifications</option>
-              <option value="bachelors">Bachelors Degree</option>
-              <option value="masters">Masters Degree</option>
-              <option value="diploma">Diploma</option>
-              <option value="certificate">Certificate</option>
-              <option value="professional">Professional</option>
+              {getQualificationTypeOptions({
+                orgType: orgData?.orgType || "vocational",
+                institutionPhase: orgData?.institutionPhase,
+              }).map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.shortLabel}
+                </option>
+              ))}
             </select>
           </div>
         </div>
@@ -650,11 +847,11 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
           <div className="py-16 text-center bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700">
             <BookOpen className="w-10 h-10 text-slate-400 mx-auto mb-3" />
             <h3 className="text-base font-bold text-slate-900 dark:text-white mb-1 font-heading">
-              {visibleCatalogCourses.length === 0 ? "No Programs Available" : "No Matching Programs Found"}
+              {visibleCatalogCourses.length === 0 ? "No Programmes Available" : "No Matching Programmes Found"}
             </h3>
             <p className="text-sm text-slate-500 dark:text-slate-400 max-w-sm mx-auto font-body">
               {visibleCatalogCourses.length === 0 
-                ? "This institution has not yet listed active programs in its public catalog."
+                ? "This institution has not yet listed active programmes in its public catalogue."
                 : "Try adjusting your search terms or qualification filter."}
             </p>
           </div>
@@ -693,7 +890,7 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
                         ) : course.qualificationType ? (
                           <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider font-heading bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
                             <GraduationCap className="w-3 h-3 mr-1" />
-                            {course.qualificationType}
+                            {getQualificationTypeLabel(course.qualificationType)}
                           </span>
                         ) : null}
 
@@ -754,7 +951,7 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
                       </div>
                       {course.paymentTermsAllowed === 'installment' || course.paymentTermsAllowed === 'both' ? (
                         <div className="text-[10px] uppercase font-bold tracking-wider text-slate-500 mt-0.5 font-heading">
-                          Installments Available
+                          Instalments Available
                         </div>
                       ) : null}
                     </div>
@@ -809,14 +1006,14 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
                           <button
                             onClick={() => {
                               if (!currentUser) {
-                                navigate('/login');
+                                navigate(buildLoginRedirectUrl());
                                 return;
                               }
                               if (currentUser.role === 'instructor') {
                                 setAlertConfig({
                                   isOpen: true,
                                   title: "Instructor Account Restriction",
-                                  message: "Instructor accounts cannot apply or enroll in courses to learn. Switch to a Student account if eligible.",
+                                  message: "Instructor accounts cannot apply or enrol in courses to learn. Switch to a Student account if eligible.",
                                   type: "info",
                                 });
                                 return;
@@ -824,8 +1021,8 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
                               if (currentUser.role === 'organization') {
                                 setAlertConfig({
                                   isOpen: true,
-                                  title: "Organization Account Restriction",
-                                  message: "Organization accounts cannot apply or enroll in courses as students.",
+                                  title: "Organisation Account Restriction",
+                                  message: "Organisation accounts cannot apply or enrol in courses as students.",
                                   type: "info",
                                 });
                                 return;
@@ -854,14 +1051,14 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
                         <button
                           onClick={() => {
                             if (!currentUser) {
-                              navigate('/login');
+                              navigate(buildLoginRedirectUrl());
                               return;
                             }
                             if (currentUser.role === 'instructor') {
                               setAlertConfig({
                                 isOpen: true,
                                 title: "Instructor Account Restriction",
-                                message: "Instructor accounts cannot apply or enroll in courses to learn. Switch to a Student account if eligible.",
+                                message: "Instructor accounts cannot apply or enrol in courses to learn. Switch to a Student account if eligible.",
                                 type: "info",
                               });
                               return;
@@ -869,8 +1066,8 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
                             if (currentUser.role === 'organization') {
                               setAlertConfig({
                                 isOpen: true,
-                                title: "Organization Account Restriction",
-                                message: "Organization accounts cannot apply or enroll in courses as students.",
+                                title: "Organisation Account Restriction",
+                                message: "Organisation accounts cannot apply or enrol in courses as students.",
                                 type: "info",
                               });
                               return;
@@ -910,7 +1107,15 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
               <span>{orgData.location}</span>
             </>
           )}
-          {orgData.isAccredited && (
+          {isOrgRegistrationVerified(orgData) && (
+            <>
+              <span className="text-slate-300 dark:text-slate-600">•</span>
+              <span className="text-emerald-600 dark:text-emerald-400">
+                Registered Institution
+              </span>
+            </>
+          )}
+          {isOrgAccreditationVerified(orgData) && (
             <>
               <span className="text-slate-300 dark:text-slate-600">•</span>
               <span className="text-emerald-600 dark:text-emerald-400">
@@ -920,7 +1125,8 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
           )}
         </div>
         <p className="text-[11px] text-slate-400 max-w-xl mx-auto">
-          Powered by Backpack Pan-African Educational Infrastructure. Verified organization credentials.
+          Powered by Backpack Educational Infrastructure.
+          {hasAnyOrgKycVerified(orgData) ? " Verified institutional KYC credentials." : ""}
         </p>
       </footer>
 
@@ -940,8 +1146,8 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
                   <Palette className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-lg font-bold text-slate-900 dark:text-white font-heading">Customize Brand Profile</h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Configure your public institutional colors, motto & highlights</p>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white font-heading">Customise Brand Profile</h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Configure your public institutional colours, motto & highlights</p>
                 </div>
               </div>
               <button 
@@ -957,7 +1163,7 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
               {/* Color Theme Selector */}
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2 font-heading">
-                  Select Brand Color Theme
+                  Select Brand Colour Theme
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   {PRESET_THEMES.map((theme) => {
@@ -1107,8 +1313,24 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
       {enrollModalCourse && (
         <EnrollmentModal 
           course={enrollModalCourse} 
-          onClose={() => setEnrollModalCourse(null)} 
-          onEnroll={(paymentMethod, documents) => handleEnroll(enrollModalCourse.id, enrollModalCourse.title, paymentMethod, documents)} 
+          higherProgramOverride={enrollHigherProgramOverride}
+          onClose={() => {
+            setEnrollModalCourse(null);
+            setEnrollHigherProgramOverride(undefined);
+          }} 
+          onEnroll={(paymentMethod, documents, additionalDocs, studentNotes, sessionId, sessionName, _accommodations, higherProgramMeta) =>
+            handleEnroll(
+              enrollModalCourse.id,
+              enrollModalCourse.title,
+              paymentMethod,
+              documents,
+              additionalDocs,
+              studentNotes,
+              sessionId,
+              sessionName,
+              higherProgramMeta,
+            )
+          } 
         />
       )}
 

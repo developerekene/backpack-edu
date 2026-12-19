@@ -5,6 +5,7 @@ import {
   useParams,
   useSearchParams,
 } from "react-router-dom";
+import { buildLoginRedirectUrl } from "../../lib/authRedirect";
 import {
   ArrowLeft,
   ArrowRight,
@@ -44,17 +45,21 @@ import {
 import { EMAIL_REGEX, useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import { useEventContext } from "../../store/EventContext";
+import type { AttendanceRecord } from "../../types";
 import { normalizeLiveRoomName } from "../../lib/liveClass";
+import { resolveAttendanceSessionState } from "../../lib/attendanceSessionStatus";
 import {
   admitServerWaitingRoom,
   fetchServerWaitingRoom,
   markWebRtcRoomActive,
   rejectServerWaitingRoom,
+  requestServerWaitingRoom,
 } from "../../lib/webrtcSignaling";
 import type { EventWaitingParticipant } from "../../types";
 import {
   courseTypeLabel,
   EVENT_FORMAT_LABELS,
+  getEventBannerClasses,
   getEventDetailsUrl,
   normaliseEventFormat,
   normaliseEventType,
@@ -290,9 +295,7 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
       })
       .then((data) => {
         if (!active || !data) return;
-        setServerRoomActive(
-          data.status === "active" && data.hostPresent !== false,
-        );
+        setServerRoomActive(data.status === "active");
         setServerRoomEnded(data.status === "ended");
       })
       .catch(() => {});
@@ -330,9 +333,7 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
             all?: boolean;
           };
           if (msg.type === "init") {
-            setServerRoomActive(
-              msg.roomStatus === "active" && msg.hostPresent !== false,
-            );
+            setServerRoomActive(msg.roomStatus === "active");
             setServerRoomEnded(msg.roomStatus === "ended");
             if (Array.isArray(msg.waiting)) {
               setServerWaitingList(
@@ -353,9 +354,7 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
               );
             }
           } else if (msg.type === "room-status") {
-            setServerRoomActive(
-              msg.status === "active" && msg.hostPresent !== false,
-            );
+            setServerRoomActive(msg.status === "active");
             setServerRoomEnded(msg.status === "ended");
           } else if (msg.type === "room-ended") {
             setServerRoomActive(false);
@@ -552,7 +551,7 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
             Event Not Found
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
-            This event link may have expired, been removed by its organizer, or
+            This event link may have expired, been removed by its organiser, or
             is no longer available.
           </p>
           <div className="pt-2">
@@ -687,7 +686,7 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
       ? "Open Access (Waiting Room)"
       : event.courseTitle ||
         (event.privateAudience === "org_affiliates"
-          ? `All Organization Affiliates (${event.orgName || event.createdBy?.name || "Organization"})`
+          ? `All Organisation Affiliates (${event.orgName || event.createdBy?.name || "Organisation"})`
           : event.courseType
             ? `${courseTypeLabel(event.courseType)} members`
             : "Anyone Invited (Direct Invite or Invite Link)");
@@ -716,13 +715,23 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
     navigate(`/live/${roomSlug}?${params.toString()}`);
   };
 
+  const navigateToWaitingRoomScreen = () => {
+    const params = new URLSearchParams();
+    params.set("eventId", event.id);
+    params.set("name", displayName);
+    if (event.courseId) {
+      params.set("courseId", event.courseId);
+    }
+    navigate(`/live/${roomSlug}?${params.toString()}`);
+  };
+
   const handleJoinWaitingRoom = async (forceOverride = false) => {
     if (!availability.canJoinOrStart) return;
     if (eventType !== "go_live") return;
     if (!isHostUser && !isLiveSessionActive) return;
 
     if (!currentUser) {
-      navigate("/login");
+      navigate(buildLoginRedirectUrl());
       return;
     }
 
@@ -733,6 +742,23 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
     setIsBusy(true);
     setServerAdmittedLocally(false);
     setServerRejectedLocally(false);
+    const waitingRole =
+      currentUser.role === "instructor" ||
+      currentUser.role === "org_admin" ||
+      currentUser.role === "organization"
+        ? "instructor"
+        : "student";
+    void requestServerWaitingRoom(
+      roomSlug,
+      {
+        userId: currentUser.id,
+        name: currentUser.name,
+        email: currentUser.email,
+        role: waitingRole,
+        forceRequest: shouldForce,
+      },
+      { eventId: event.id, courseId: event.courseId },
+    );
     await requestJoinEvent(
       event.id,
       {
@@ -744,6 +770,7 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
       { forceRequest: shouldForce },
     );
     setIsBusy(false);
+    navigateToWaitingRoomScreen();
   };
 
   const handleLeave = async () => {
@@ -920,10 +947,18 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const handleExportEventAttendanceCsv = () => {
+  const handleExportEventAttendanceCsv = (
+    targetSessions?: AttendanceRecord[],
+    filenameSuffix?: string,
+  ) => {
+    const sessionsToExport =
+      targetSessions && targetSessions.length > 0
+        ? targetSessions
+        : eventAttendanceSessions;
     const escapeCsv = (val: unknown) => {
-      const s = String(val ?? "");
-      return `"${s.replace(/"/g, '""')}"`;
+      const raw = String(val ?? "");
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
     };
     const headers = [
       "Event Title",
@@ -939,7 +974,14 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
       "Duration (mins)",
     ];
     const rows: string[] = [headers.map(escapeCsv).join(",")];
-    eventAttendanceSessions.forEach((sess) => {
+    sessionsToExport.forEach((sess, sIdx) => {
+      const idxInAll = eventAttendanceSessions.findIndex((x) => x.id === sess.id);
+      const resolvedIdx = idxInAll >= 0 ? idxInAll : sIdx;
+      const resolvedState = resolveAttendanceSessionState(sess, {
+        isRoomCurrentlyLive: isLiveSessionActive,
+        hasNewerSession: resolvedIdx > 0,
+        fallbackEndIso: resolvedIdx === 0 ? event.liveEndedAt : undefined,
+      });
       const entries = sess.entries || [];
       if (entries.length === 0) {
         rows.push(
@@ -947,13 +989,13 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
             event.title,
             sess.date,
             sess.sessionTitle || event.title,
-            sess.sessionStatus || "ended",
+            resolvedState.effectiveStatus,
             "—",
             "—",
             "—",
             "—",
             sess.startTime || "—",
-            sess.endTime || "—",
+            resolvedState.resolvedEndTime || sess.endTime || "—",
             0,
           ]
             .map(escapeCsv)
@@ -966,13 +1008,16 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
               event.title,
               sess.date,
               sess.sessionTitle || event.title,
-              sess.sessionStatus || "ended",
+              resolvedState.effectiveStatus,
               entry.userName,
               entry.userEmail || "—",
               entry.participantRoleLabel || entry.role,
               entry.status,
               entry.checkInTime || "—",
-              entry.checkOutTime || (entry.activeInClass ? "In Call" : "—"),
+              entry.checkOutTime ||
+                (resolvedState.isLive && entry.activeInClass
+                  ? "In Call"
+                  : resolvedState.resolvedEndTime || "—"),
               entry.durationMinutes || 0,
             ]
               .map(escapeCsv)
@@ -987,7 +1032,10 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `${roomSlug || event.id}_attendance.csv`;
+    const suffixPart = filenameSuffix
+      ? `_${filenameSuffix.replace(/[^a-zA-Z0-9_-]+/g, "_")}`
+      : "";
+    link.download = `${roomSlug || event.id}${suffixPart}_attendance.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -1082,17 +1130,27 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
           }`}
         />
 
-        {event.bannerUrl && !bannerFailed && (
-          <div className="relative h-52 sm:h-72 w-full overflow-hidden bg-slate-900 border-b border-slate-200 dark:border-slate-800">
-            <img
-              src={event.bannerUrl}
-              alt={event.title}
-              referrerPolicy="no-referrer"
-              onError={() => setBannerFailed(true)}
-              className="w-full h-full object-cover"
-            />
-          </div>
-        )}
+        {event.bannerUrl &&
+          !bannerFailed &&
+          (() => {
+            const bannerStyle = getEventBannerClasses(
+              event.bannerSize,
+              "detail",
+            );
+            return (
+              <div
+                className={`relative w-full overflow-hidden bg-slate-900 border-b border-slate-200 dark:border-slate-800 ${bannerStyle.container}`}
+              >
+                <img
+                  src={event.bannerUrl}
+                  alt={event.title}
+                  referrerPolicy="no-referrer"
+                  onError={() => setBannerFailed(true)}
+                  className={bannerStyle.image}
+                />
+              </div>
+            );
+          })()}
 
         <div className="p-6 sm:p-8 flex flex-col md:flex-row md:items-start justify-between gap-6">
           <div className="flex items-start gap-4 min-w-0 flex-1">
@@ -1234,7 +1292,7 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
             />
             <DetailRow
               icon={Building2}
-              label="Host / Organizer"
+              label="Host / Organiser"
               value={event.orgName || event.createdBy?.name || "Organization"}
             />
             {event.facilitatorName && (
@@ -1627,11 +1685,11 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
                 {eventAttendanceSessions.length > 0 && (
                   <button
                     type="button"
-                    onClick={handleExportEventAttendanceCsv}
+                    onClick={() => handleExportEventAttendanceCsv()}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5 text-[#0078d4] dark:text-[#04a4ec]" />
-                    <span>Export CSV</span>
+                    <span>Export All CSV</span>
                   </button>
                 )}
               </div>
@@ -1650,7 +1708,13 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
                       expandedSessionId !== null
                         ? expandedSessionId === sessKey
                         : idx === 0;
-                    const isLive = sess.sessionStatus === "live";
+                    const resolvedState = resolveAttendanceSessionState(sess, {
+                      isRoomCurrentlyLive: isLiveSessionActive,
+                      hasNewerSession: idx > 0,
+                      fallbackEndIso: idx === 0 ? event.liveEndedAt : undefined,
+                    });
+                    const isLive = resolvedState.isLive;
+                    const displayEndTime = resolvedState.resolvedEndTime;
 
                     return (
                       <div
@@ -1678,7 +1742,9 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
                               </span>
                               <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                                 {sess.startTime || "—"}
-                                {sess.endTime ? ` – ${sess.endTime}` : ""}
+                                {!isLive && displayEndTime
+                                  ? ` – ${displayEndTime}`
+                                  : ""}
                               </span>
                               <span
                                 className={`text-[11px] font-semibold ${
@@ -1698,6 +1764,21 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
                           </div>
 
                           <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              title="Export this session's attendance CSV"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleExportEventAttendanceCsv(
+                                  [sess],
+                                  `${sess.date}_session_${idx + 1}`,
+                                );
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+                            >
+                              <Download className="w-3 h-3 text-[#0078d4] dark:text-[#04a4ec]" />
+                              <span>Export CSV</span>
+                            </button>
                             {sess.id && (
                               <button
                                 type="button"
@@ -1773,9 +1854,13 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
                                           <span className="text-slate-600 dark:text-slate-300">
                                             {entry.checkOutTime}
                                           </span>
-                                        ) : entry.activeInClass ? (
+                                        ) : isLive && entry.activeInClass ? (
                                           <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
                                             In Call
+                                          </span>
+                                        ) : displayEndTime ? (
+                                          <span className="text-slate-500 dark:text-slate-400">
+                                            {displayEndTime}
                                           </span>
                                         ) : (
                                           <span className="text-slate-400">
@@ -2343,27 +2428,11 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
             {/* Participant Status Banners */}
             {!isOrganizer &&
               eventType === "go_live" &&
-              waitingStatus === "waiting" && (
-                <div className="flex items-start gap-3 rounded-2xl border border-amber-300 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 p-3.5 text-amber-800 dark:text-amber-300">
-                  <Hourglass className="w-4 h-4 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="text-xs font-bold">
-                      You are in the Waiting Room
-                    </p>
-                    <p className="text-[11px] mt-0.5 leading-relaxed">
-                      Please stay on this page. As soon as the organizer accepts you, your live entry button will unlock automatically.
-                    </p>
-                  </div>
-                </div>
-              )}
-
-            {!isOrganizer &&
-              eventType === "go_live" &&
               waitingStatus === "rejected" && (
                 <div className="flex items-start gap-3 rounded-2xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 p-3.5 text-red-700 dark:text-red-300">
                   <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   <p className="text-xs font-semibold">
-                    Your request to join this session was declined by the organizer.
+                    Your request to join this session was declined by the organiser.
                   </p>
                 </div>
               )}
@@ -2470,7 +2539,7 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
                 !currentUser ? (
                   <button
                     type="button"
-                    onClick={() => navigate("/login")}
+                    onClick={() => navigate(buildLoginRedirectUrl())}
                     className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-sm font-semibold transition shadow-sm cursor-pointer"
                   >
                     <Lock className="w-4 h-4" />
@@ -2506,15 +2575,25 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
                     </button>
                   </>
                 ) : waitingStatus === "waiting" ? (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => void handleLeave()}
-                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 text-sm font-semibold transition cursor-pointer"
-                  >
-                    <Hourglass className="w-4 h-4" />
-                    <span>Waiting for Organizer Acceptance (Leave Queue)</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={navigateToWaitingRoomScreen}
+                      className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-sm font-semibold transition shadow-sm cursor-pointer"
+                    >
+                      <Hourglass className="w-4 h-4" />
+                      <span>Return to Waiting Room</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleLeave()}
+                      className="w-full inline-flex items-center justify-center gap-1 px-4 py-2.5 rounded-xl border border-amber-300 dark:border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 text-xs font-semibold transition cursor-pointer"
+                    >
+                      Leave Waiting Room
+                    </button>
+                  </>
                 ) : waitingStatus === "rejected" ? (
                   <button
                     type="button"

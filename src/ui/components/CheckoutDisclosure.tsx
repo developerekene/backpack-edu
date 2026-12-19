@@ -132,7 +132,7 @@ export const CheckoutDisclosure: React.FC<CheckoutDisclosureProps> = ({
             {transactionType === "payroll"
               ? `${providerName ? `${providerName} Payroll via ` : ""}Backpack Verified Salary Settlement.`
               : `${providerName ? `${providerName} via ` : ""}Backpack Digital Educational Services.`}{" "}
-            Billing is a transparent one-time transaction; no recurring subscriptions or unauthorized debits will occur.
+            Billing is a transparent one-time transaction; no recurring subscriptions or unauthorised debits will occur.
           </span>
         </div>
         <div className="flex items-start space-x-2">
@@ -182,16 +182,16 @@ export const CheckoutDisclosure: React.FC<CheckoutDisclosureProps> = ({
             </p>
             <ul className="list-disc pl-4 space-y-1">
               <li>
-                <strong>Accurate Pricing Guarantee:</strong> Complete display of total price and any applicable service additions before payment is authorized. Zero surprise additions or undisclosed recurring debits.
+                <strong>Accurate Pricing Guarantee:</strong> Complete display of total price and any applicable service additions before payment is authorised. Zero surprise additions or undisclosed recurring debits.
               </li>
               <li>
-                <strong>Clear Merchant & Service Identification:</strong> Immediate visibility of the school or organization providing the curriculum and course execution.
+                <strong>Clear Merchant & Service Identification:</strong> Immediate visibility of the school or organisation providing the curriculum and course execution.
               </li>
               <li>
-                <strong>Fair Cancellation & Dispute Handling:</strong> Prompt, equitable dispute resolution and refund procedures if a program cannot be delivered as published.
+                <strong>Fair Cancellation & Dispute Handling:</strong> Prompt, equitable dispute resolution and refund procedures if a programme cannot be delivered as published.
               </li>
               <li>
-                <strong>Instant Digital Provisioning:</strong> Immediate confirmation and enrollment / sponsorship activation upon electronic payment verification.
+                <strong>Instant Digital Provisioning:</strong> Immediate confirmation and enrolment / sponsorship activation upon electronic payment verification.
               </li>
             </ul>
             <div className="pt-1 flex items-center justify-between border-t border-slate-100 dark:border-slate-800">

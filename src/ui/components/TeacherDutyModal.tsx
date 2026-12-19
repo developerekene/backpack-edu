@@ -1,6 +1,11 @@
 import React, { useState } from "react";
 import { useAppContext } from "../../store/AppContext";
 import { useAuth } from "../../store/AuthContext";
+import {
+  doesOrgMatchId,
+  getUserAdminOrgs,
+  isOrgMemberAdmin,
+} from "../../lib/orgPermissions";
 import { TeacherDutyType } from "../../types";
 import {
   Clock,
@@ -13,7 +18,16 @@ import {
   MapPin,
   AlertCircle,
   Timer,
+  QrCode,
 } from "lucide-react";
+import {
+  QrIdScannerModal,
+  type QrScanOutcome,
+} from "./QrIdScannerModal";
+import {
+  buildMemberIdCode,
+  type ParsedMemberScan,
+} from "../../lib/memberIdQr";
 
 interface TeacherDutyModalProps {
   isOpen: boolean;
@@ -38,6 +52,7 @@ export const TeacherDutyModal: React.FC<TeacherDutyModalProps> = ({
     orgMembers,
     courses,
     organizations,
+    allUsers,
   } = useAppContext();
 
   const [activeTab, setActiveTab] = useState<"checkin" | "checkout" | "history">("checkin");
@@ -57,42 +72,102 @@ export const TeacherDutyModal: React.FC<TeacherDutyModalProps> = ({
   // Check-Out Form State
   const [checkOutDutyId, setCheckOutDutyId] = useState<string>("");
   const [checkOutNotes, setCheckOutNotes] = useState<string>("");
+  const [showQrScanner, setShowQrScanner] = useState<boolean>(false);
 
   if (!isOpen) return null;
 
   // Resolve organization ID
-  const userOrg = organizations.find(
-    (o) =>
-      o.ownerId === currentUser?.id ||
-      o.id === currentUser?.id ||
-      (o.adminUserIds && currentUser?.id && o.adminUserIds.includes(currentUser.id))
-  );
+  const adminOrgs = getUserAdminOrgs(currentUser, organizations, orgMembers);
+  const userOrg =
+    adminOrgs[0] ||
+    organizations.find(
+      (o) =>
+        o.ownerId === currentUser?.id ||
+        o.id === currentUser?.id ||
+        (o.adminUserIds && currentUser?.id && o.adminUserIds.includes(currentUser.id))
+    );
   const resolvedOrgId = userOrg?.id || currentUser?.id || "org_default";
 
-  // List of teachers available
+  // List of teachers and Institution Admins available to clock in / clock out
   const availableTeachers = (() => {
     const list: Array<{ id: string; name: string; email?: string }> = [];
-    if (currentUser?.role === "instructor") {
-      list.push({ id: currentUser.id, name: currentUser.name, email: currentUser.email });
-    }
-    orgMembers
-      .filter((m) => m.role === "instructor" && (m.orgId === resolvedOrgId || !m.orgId))
-      .forEach((inst) => {
-        if (!list.some((t) => t.id === inst.userId || t.id === inst.id)) {
-          list.push({
-            id: inst.userId || inst.id,
-            name: inst.name,
-            email: inst.email,
-          });
-        }
+    const addUnique = (entry: { id: string; name: string; email?: string }) => {
+      const normEmail = entry.email?.trim().toLowerCase();
+      if (
+        list.some(
+          (t) =>
+            t.id === entry.id ||
+            (normEmail && t.email?.trim().toLowerCase() === normEmail),
+        )
+      ) {
+        return;
+      }
+      list.push(entry);
+    };
+
+    if (
+      currentUser &&
+      (currentUser.role === "instructor" ||
+        currentUser.role === "org_admin" ||
+        adminOrgs.length > 0)
+    ) {
+      addUnique({
+        id: currentUser.id,
+        name: currentUser.name,
+        email: currentUser.email,
       });
+    }
+
+    orgMembers
+      .filter(
+        (m) =>
+          (m.role === "instructor" || isOrgMemberAdmin(m)) &&
+          m.status !== "removed" &&
+          m.status !== "ended" &&
+          (userOrg
+            ? doesOrgMatchId(userOrg, m.orgId) || !m.orgId
+            : m.orgId === resolvedOrgId || !m.orgId),
+      )
+      .forEach((inst) => {
+        const emailLower = inst.email?.trim().toLowerCase();
+        const matchedUser = allUsers.find(
+          (u) =>
+            (inst.userId && u.id === inst.userId) ||
+            (emailLower && u.email?.trim().toLowerCase() === emailLower),
+        );
+        addUnique({
+          id: matchedUser?.id || inst.userId || inst.id,
+          name: matchedUser?.name || inst.name,
+          email: matchedUser?.email || inst.email,
+        });
+      });
+
+    (userOrg?.admins || []).forEach((admin) => {
+      const emailLower = admin.email?.trim().toLowerCase();
+      const matchedUser = allUsers.find(
+        (u) =>
+          (admin.userId && u.id === admin.userId) ||
+          (emailLower && u.email?.trim().toLowerCase() === emailLower),
+      );
+      addUnique({
+        id: matchedUser?.id || admin.userId || admin.id,
+        name: matchedUser?.name || admin.name || admin.email || "Organisation Admin",
+        email: matchedUser?.email || admin.email,
+      });
+    });
+
     courses.forEach((c) => {
-      if (c.instructorId && c.instructorName && !list.some((t) => t.id === c.instructorId)) {
-        list.push({ id: c.instructorId, name: c.instructorName });
+      if (c.instructorId && c.instructorName) {
+        addUnique({ id: c.instructorId, name: c.instructorName });
       }
     });
+
     if (list.length === 0 && currentUser) {
-      list.push({ id: currentUser.id, name: currentUser.name, email: currentUser.email });
+      addUnique({
+        id: currentUser.id,
+        name: currentUser.name,
+        email: currentUser.email,
+      });
     }
     return list;
   })();
@@ -185,12 +260,22 @@ export const TeacherDutyModal: React.FC<TeacherDutyModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowQrScanner(true)}
+              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition whitespace-nowrap"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>Scan Staff ID QR</span>
+            </button>
+            <button
+              onClick={onClose}
+              className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Tab Navigation */}
@@ -562,6 +647,106 @@ export const TeacherDutyModal: React.FC<TeacherDutyModalProps> = ({
           </button>
         </div>
       </div>
+
+      <QrIdScannerModal
+        isOpen={showQrScanner}
+        onClose={() => setShowQrScanner(false)}
+        title="Scan Staff QR ID Card"
+        subtitle="Scan an instructor or staff Backpack QR ID card to automatically clock in or conclude their active duty shift."
+        onScanPerson={async (parsed: ParsedMemberScan): Promise<QrScanOutcome> => {
+          const emailLower = parsed.email?.trim().toLowerCase();
+          const codeUpper = parsed.memberCode?.trim().toUpperCase();
+          const matchedTeacher = availableTeachers.find(
+            (t) =>
+              (parsed.userId && t.id === parsed.userId) ||
+              (emailLower && t.email?.trim().toLowerCase() === emailLower) ||
+              (codeUpper &&
+                (buildMemberIdCode(t.id, "instructor").toUpperCase() === codeUpper ||
+                  buildMemberIdCode(t.id, "org_admin").toUpperCase() === codeUpper ||
+                  t.id.toUpperCase() === codeUpper)),
+          );
+
+          const fallbackName =
+            matchedTeacher?.name ||
+            (parsed.role === "instructor" || parsed.role === "org_admin"
+              ? parsed.name
+              : undefined);
+          const resolvedTeacherId = matchedTeacher?.id || parsed.userId;
+          const resolvedEmail = matchedTeacher?.email || parsed.email;
+
+          if (!resolvedTeacherId || !fallbackName) {
+            return {
+              success: false,
+              message: "Scanned ID card does not match an instructor or staff member in this organisation.",
+            };
+          }
+
+          const activeShift = activeDutyRecords.find(
+            (r) =>
+              r.teacherId === resolvedTeacherId ||
+              (resolvedEmail &&
+                r.teacherEmail?.trim().toLowerCase() === resolvedEmail.trim().toLowerCase()),
+          );
+
+          if (activeShift) {
+            try {
+              await checkOutTeacherDuty(activeShift.id, "Clocked out via QR ID scan");
+              setNotification({
+                type: "success",
+                message: `${fallbackName} clocked OUT of duty via QR ID scan.`,
+              });
+              setTimeout(() => setNotification(null), 4000);
+              return {
+                success: true,
+                personName: fallbackName,
+                actionLabel: "Duty Clocked OUT",
+                message: `${fallbackName}'s active duty shift has been concluded.`,
+              };
+            } catch {
+              return {
+                success: false,
+                personName: fallbackName,
+                message: "Could not complete duty clock-out. Please try scanning again.",
+              };
+            }
+          }
+
+          const courseObj = courses.find((c) => c.id === selectedCourseId);
+          try {
+            await checkInTeacherDuty({
+              teacherId: resolvedTeacherId,
+              teacherName: fallbackName,
+              teacherEmail: resolvedEmail,
+              orgId: resolvedOrgId,
+              mode: dutyMode,
+              location:
+                location.trim() ||
+                (dutyMode === "online" ? "Virtual Academic Station" : "Main Campus Station"),
+              dutyType,
+              workNotes: workNotes.trim() || "Clocked in via QR ID scan",
+              courseId: selectedCourseId || undefined,
+              courseTitle: courseObj?.title || preselectedCourseTitle || undefined,
+            });
+            setNotification({
+              type: "success",
+              message: `${fallbackName} clocked IN for duty via QR ID scan.`,
+            });
+            setTimeout(() => setNotification(null), 4000);
+            return {
+              success: true,
+              personName: fallbackName,
+              actionLabel: "Duty Clocked IN",
+              message: `${fallbackName} is now clocked IN for ${dutyMode === "physical" ? "Campus" : "Online"} duty.`,
+            };
+          } catch {
+            return {
+              success: false,
+              personName: fallbackName,
+              message: "Could not record duty clock-in. Please try scanning again.",
+            };
+          }
+        }}
+      />
     </div>
   );
 };

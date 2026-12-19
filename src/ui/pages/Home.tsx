@@ -1,6 +1,15 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { collection, doc, onSnapshot, setDoc } from "firebase/firestore";
+import {
+  db,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaError,
+  triggerFirestoreQuotaCooldown,
+} from "../../lib/firebase";
+import { buildLoginRedirectUrl } from "../../lib/authRedirect";
+import { getQualificationTypeLabel } from "../../lib/qualifications";
 import {
   Globe,
   ShieldCheck,
@@ -52,6 +61,7 @@ import { CourseDonationModal } from "../components/CourseDonationModal";
 import { Pagination } from "../components/Pagination";
 import {
   EVENT_FORMAT_LABELS,
+  getEventBannerClasses,
   getEventDetailsPath,
   normaliseEventFormat,
   normaliseEventType,
@@ -72,18 +82,35 @@ import {
   isSuperAdminUser,
 } from "../../lib/approval";
 import { getEffectivePrice, formatPriceWithDecimals } from "../../lib/price";
+import { normalizeLiveRoomName } from "../../lib/liveClass";
+import { requestServerWaitingRoom } from "../../lib/webrtcSignaling";
 import Footer from "../components/Footer";
 
 const HOME_ITEMS_PER_PAGE = 10;
 
 interface TestimonialItem {
   id: string;
+  userId?: string;
   name: string;
   role: string;
   rating: number;
   message: string;
   createdAt?: string;
+  createdAtIso?: string;
 }
+
+const TESTIMONIALS_CACHE_KEY = "bp_testimonials";
+
+const formatTestimonialDate = (iso?: string, fallback?: string): string => {
+  if (!iso) return fallback || "";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return fallback || "";
+  return parsed.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+};
 
 const DEFAULT_TESTIMONIALS: TestimonialItem[] = [
   {
@@ -91,7 +118,7 @@ const DEFAULT_TESTIMONIALS: TestimonialItem[] = [
     name: "Amaka Okafor",
     role: "Instructor · Lagos Tech Academy",
     rating: 5,
-    message: "Backpack makes organizing courses and tracking cohorts straightforward. Having attendance telemetry and live rooms in one platform saves our school hours.",
+    message: "Backpack makes organising courses and tracking cohorts straightforward. Having attendance records and live rooms in one platform saves our school hours.",
   },
   {
     id: "t2",
@@ -113,8 +140,13 @@ const Home: React.FC = () => {
   const navigate = useNavigate();
   const { courses, organizations } = useAppContext();
   const { currentUser } = useAuth();
-  const { events, addEvent, getWaitingParticipants, getRegistrationCount } =
-    useEventContext();
+  const {
+    events,
+    addEvent,
+    getWaitingParticipants,
+    getRegistrationCount,
+    requestJoinEvent,
+  } = useEventContext();
   const [donatingCourse, setDonatingCourse] = useState<Course | null>(null);
 
   // Courses & Events pagination state (10 per page)
@@ -145,51 +177,125 @@ const Home: React.FC = () => {
   const [preRegisteredPlay, setPreRegisteredPlay] = useState(false);
   const [showPlayToast, setShowPlayToast] = useState(false);
 
-  // Testimonials state
+  // Testimonials state (persisted globally in Firestore with local cache fallback)
   const [showTestimonialModal, setShowTestimonialModal] = useState(false);
   const [newRating, setNewRating] = useState(5);
   const [newMessage, setNewMessage] = useState("");
   const [newRoleTitle, setNewRoleTitle] = useState("");
   const [testimonialSuccess, setTestimonialSuccess] = useState(false);
+  const [isSavingTestimonial, setIsSavingTestimonial] = useState(false);
+  const [testimonialError, setTestimonialError] = useState<string | null>(null);
 
   const [userTestimonials, setUserTestimonials] = useState<TestimonialItem[]>(() => {
     try {
-      const saved = localStorage.getItem("bp_testimonials");
+      const saved = localStorage.getItem(TESTIMONIALS_CACHE_KEY);
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
     }
   });
 
-  const handleAddTestimonial = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newMessage.trim() || !currentUser) return;
+  useEffect(() => {
+    if (isFirestoreQuotaCooldownActive()) return;
+    const colRef = collection(db, "backpack", "platform_testimonials", "entries");
+    const unsubscribe = onSnapshot(
+      colRef,
+      (snapshot) => {
+        const fetched: TestimonialItem[] = snapshot.docs
+          .map((d) => {
+            const data = d.data() as Partial<TestimonialItem>;
+            return {
+              id: data.id || d.id,
+              userId: data.userId,
+              name: data.name || "Backpack User",
+              role: data.role || "Community Member",
+              rating: typeof data.rating === "number" ? data.rating : 5,
+              message: data.message || "",
+              createdAtIso: data.createdAtIso,
+              createdAt: formatTestimonialDate(data.createdAtIso, data.createdAt),
+            };
+          })
+          .filter((item) => item.message.trim().length > 0)
+          .sort((a, b) => {
+            const ta = a.createdAtIso ? new Date(a.createdAtIso).getTime() : 0;
+            const tb = b.createdAtIso ? new Date(b.createdAtIso).getTime() : 0;
+            return tb - ta;
+          });
 
+        setUserTestimonials(fetched);
+        try {
+          localStorage.setItem(TESTIMONIALS_CACHE_KEY, JSON.stringify(fetched));
+        } catch {
+          /* ignore */
+        }
+      },
+      (err) => {
+        if (isFirestoreQuotaError(err)) {
+          triggerFirestoreQuotaCooldown();
+        }
+      },
+    );
+    return () => unsubscribe();
+  }, []);
+
+  const handleAddTestimonial = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newMessage.trim() || !currentUser || isSavingTestimonial) return;
+
+    setIsSavingTestimonial(true);
+    setTestimonialError(null);
+
+    const nowIso = new Date().toISOString();
     const testimonial: TestimonialItem = {
       id: `t_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      userId: currentUser.id,
       name: currentUser.name || "Backpack User",
-      role: newRoleTitle.trim() || (currentUser.role === "student" ? "Student" : currentUser.role === "instructor" ? "Instructor" : "Academy Administrator"),
+      role:
+        newRoleTitle.trim() ||
+        (currentUser.role === "student"
+          ? "Student"
+          : currentUser.role === "instructor"
+            ? "Instructor"
+            : "School Administrator"),
       rating: newRating,
       message: newMessage.trim(),
-      createdAt: "Recently",
+      createdAtIso: nowIso,
+      createdAt: formatTestimonialDate(nowIso, "Just now"),
     };
 
-    const updated = [testimonial, ...userTestimonials];
-    setUserTestimonials(updated);
     try {
-      localStorage.setItem("bp_testimonials", JSON.stringify(updated));
-    } catch {
-      /* ignore */
-    }
+      await setDoc(
+        doc(db, "backpack", "platform_testimonials", "entries", testimonial.id),
+        testimonial,
+      );
 
-    setTestimonialSuccess(true);
-    setTimeout(() => {
-      setTestimonialSuccess(false);
-      setShowTestimonialModal(false);
-      setNewMessage("");
-      setNewRoleTitle("");
-      setNewRating(5);
-    }, 1200);
+      setUserTestimonials((prev) => {
+        if (prev.some((t) => t.id === testimonial.id)) return prev;
+        const updated = [testimonial, ...prev];
+        try {
+          localStorage.setItem(TESTIMONIALS_CACHE_KEY, JSON.stringify(updated));
+        } catch {
+          /* ignore */
+        }
+        return updated;
+      });
+
+      setTestimonialSuccess(true);
+      setTimeout(() => {
+        setTestimonialSuccess(false);
+        setShowTestimonialModal(false);
+        setNewMessage("");
+        setNewRoleTitle("");
+        setNewRating(5);
+      }, 1200);
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        triggerFirestoreQuotaCooldown();
+      }
+      setTestimonialError("Could not publish your testimonial right now. Please try again.");
+    } finally {
+      setIsSavingTestimonial(false);
+    }
   };
 
   // Secondary school tracking suite interactive tab
@@ -294,18 +400,18 @@ const Home: React.FC = () => {
       step: "01",
       title: "Discover Accredited Courses",
       description:
-        "Browse verified programs across STEM, software engineering, business, and vocational trades. Filter by syllabus, regional currency, and partner academy.",
+        "Browse verified programmes across STEM, software engineering, business, and vocational trades. Filter by syllabus, regional currency, and partner academy.",
       feature: "Search & Institution Filters",
       icon: Search,
       to: "/explore",
-      actionText: "Browse catalog",
+      actionText: "Browse catalogue",
     },
     {
       step: "02",
-      title: "Enroll with Flexible Payments",
+      title: "Enrol with Flexible Payments",
       description:
-        "Access sponsored vocational courses with 100% tuition waivers, or pay securely with one-time or split installment options in NGN, GHS, or KES.",
-      feature: "Split Checkout",
+        "Access sponsored vocational courses with 100% tuition waivers, or pay securely with one-time or instalment options in NGN, GHS, or KES.",
+      feature: "Flexible Checkout",
       icon: CreditCard,
       to: "/explore",
       actionText: "Payment options",
@@ -413,7 +519,7 @@ const Home: React.FC = () => {
                 to="/explore"
                 className="w-full sm:w-auto px-6 py-3 bg-[#0078d4] hover:bg-[#006cbd] text-white font-semibold rounded-xl transition-all shadow-sm hover:shadow-md flex items-center justify-center gap-2 cursor-pointer"
               >
-                <span>Explore Catalog</span>
+                <span>Explore Catalogue</span>
                 <ArrowRight className="w-4 h-4" />
               </Link>
               <Link
@@ -512,7 +618,7 @@ const Home: React.FC = () => {
               Pan-African Reach
             </h3>
             <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed font-body">
-              Empower students across Nigeria, Ghana, Kenya, and beyond with localized pricing, direct bank settlements, and seamless cross-border course delivery.
+              Empower students across Nigeria, Ghana, Kenya, and beyond with localised pricing, direct bank settlements, and seamless cross-border course delivery.
             </p>
             <div className="pt-2 text-xs font-semibold text-[#0078d4] flex items-center gap-1 font-heading">
               <span>Multi-currency support</span>
@@ -528,7 +634,7 @@ const Home: React.FC = () => {
               Live HD Classrooms
             </h3>
             <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed font-body">
-              Deliver immersive video lectures powered by LiveKit HD. Screen sharing, real-time chat, collaborative workspaces, and automatic 24/7 cloud recording.
+              Deliver immersive HD video lectures directly in the browser. Screen sharing, real-time chat, collaborative workspaces, and automatic cloud recording.
             </p>
             <div className="pt-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1 font-heading">
               <span>Interactive real-time rooms</span>
@@ -541,7 +647,7 @@ const Home: React.FC = () => {
               <GraduationCap className="w-6 h-6" />
             </div>
             <h3 className="text-xl font-bold font-heading text-slate-900 dark:text-white">
-              Academic Telemetry
+              Academic Progress &amp; Records
             </h3>
             <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed font-body">
               Track student mastery with continuous assessment gradebooks, attendance check-ins, early remediation flags, and verifiable digital completion certificates.
@@ -569,7 +675,7 @@ const Home: React.FC = () => {
           </h2>
 
           <p className="text-slate-600 dark:text-slate-300 text-sm sm:text-base leading-relaxed font-body">
-            Whether you run a high school, a software coding academy, or a vocational training center, Backpack provides everything needed to host live classes, organize syllabuses, manage student rosters, and receive 100% direct bank settlements.
+            Whether you run a high school, a software coding academy, or a vocational training centre, Backpack provides everything needed to host live classes, organise syllabuses, manage student rosters, and receive 100% direct bank settlements.
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-sm text-slate-700 dark:text-slate-200 font-body">
@@ -579,7 +685,7 @@ const Home: React.FC = () => {
             </div>
             <div className="flex items-center gap-2.5">
               <Check className="w-4 h-4 text-emerald-600 shrink-0 font-bold" />
-              <span>Multi-Currency Tuition & Split Payouts</span>
+              <span>Multi-Currency Tuition &amp; Direct Payouts</span>
             </div>
             <div className="flex items-center gap-2.5">
               <Check className="w-4 h-4 text-emerald-600 shrink-0 font-bold" />
@@ -603,7 +709,7 @@ const Home: React.FC = () => {
               to="/explore"
               className="w-full sm:w-auto px-7 py-3 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-xl font-semibold text-sm transition shadow-xs flex items-center justify-center cursor-pointer"
             >
-              Explore Programs
+              Explore Programmes
             </Link>
           </div>
         </div>
@@ -730,7 +836,7 @@ const Home: React.FC = () => {
                     Backpack Online Classroom
                   </h3>
                   <p className="text-xs sm:text-sm text-[#0078d4] dark:text-[#04a4ec] font-medium font-body">
-                    Live HD video rooms, 24/7 cloud recordings, instant automated telemetry, and connected guardians.
+                    Live HD video rooms, 24/7 cloud recordings, instant attendance tracking, and connected guardians.
                   </p>
                 </div>
                 <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#0078d4] text-white flex items-center justify-center shrink-0 shadow-sm">
@@ -743,7 +849,7 @@ const Home: React.FC = () => {
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 font-semibold font-heading text-[#0078d4] uppercase tracking-wider text-[10px] sm:text-[11px]">
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-                    <span className="truncate">Live Virtual Room · LiveKit HD</span>
+                    <span className="truncate">Live Virtual Classroom · HD</span>
                   </span>
                   <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold shrink-0">128 Students Active</span>
                 </div>
@@ -782,7 +888,7 @@ const Home: React.FC = () => {
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                   <div>
                     <strong className="text-slate-900 dark:text-white block font-semibold font-heading">
-                      Automated Sign-In Telemetry & Timestamps
+                      Automated Sign-In &amp; Timestamps
                     </strong>
                     <span className="text-slate-600 dark:text-slate-400 text-xs leading-relaxed">
                       Instant verified check-in records. Punctuality, attendance rates, and cohort logs generated automatically.
@@ -854,7 +960,7 @@ const Home: React.FC = () => {
               Complete Student, Gradebook & Guardian Management
             </h2>
             <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed font-body">
-              Backpack gives school leaders, teachers, and parents unified control over student attendance, continuous assessment gradebooks, and performance telemetry.
+              Backpack gives school leaders, teachers, and parents unified control over student attendance, continuous assessment gradebooks, and performance reports.
             </p>
           </div>
 
@@ -1301,7 +1407,7 @@ const Home: React.FC = () => {
                   </div>
                   <div className="flex items-start gap-2">
                     <CreditCard className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                    <span><strong>Transparent Fee Management:</strong> View term tuition and pay with installment options.</span>
+                    <span><strong>Transparent Fee Management:</strong> View term tuition and pay with instalment options.</span>
                   </div>
                 </div>
               </div>
@@ -1464,7 +1570,7 @@ const Home: React.FC = () => {
             </h3>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 max-w-xl font-body">
               {activeStepTab === "students"
-                ? "Explore accredited programs from verified universities, tech academies, and vocational leaders."
+                ? "Explore accredited programmes from verified universities, tech academies, and vocational leaders."
                 : "Set up your workspace, publish courses, and receive automated tuition settlements directly to your bank account."}
             </p>
           </div>
@@ -1473,7 +1579,7 @@ const Home: React.FC = () => {
             to={activeStepTab === "students" ? "/explore" : "/onboard"}
             className="w-full sm:w-auto px-6 py-3 bg-[#0078d4] hover:bg-[#006cbd] text-white font-semibold font-heading text-sm rounded-xl transition shadow-xs flex items-center justify-center gap-2 shrink-0 cursor-pointer"
           >
-            <span>{activeStepTab === "students" ? "Explore Catalog" : "Register Academy"}</span>
+            <span>{activeStepTab === "students" ? "Explore Catalogue" : "Register Academy"}</span>
             <ArrowRight className="w-4 h-4" />
           </Link>
         </div>
@@ -1587,7 +1693,9 @@ const Home: React.FC = () => {
                           </span>
                         ) : (
                           <span className="text-slate-500 shrink-0">
-                            {(course as any).category || course.qualificationType || "Academic"}
+                            {(course as any).category ||
+                              getQualificationTypeLabel(course.qualificationType) ||
+                              "Academic"}
                           </span>
                         )}
                       </div>
@@ -1616,13 +1724,13 @@ const Home: React.FC = () => {
                             ? "Sponsored by Donors"
                             : course.price > 0
                               ? `${course.currency || "NGN"} ${formatPriceWithDecimals(getEffectivePrice(course.price))}`
-                              : "Free Enrollment"}
+                              : "Free Enrolment"}
                         </span>
                         <Link
                           to={`/course/${course.id}`}
                           className="font-bold font-heading text-[#0078d4] hover:underline inline-flex items-center gap-1 shrink-0"
                         >
-                          <span>{canDonate ? "View Course" : "Enroll Now"}</span>
+                          <span>{canDonate ? "View Course" : "Enrol Now"}</span>
                           <ArrowRight className="w-3.5 h-3.5" />
                         </Link>
                       </div>
@@ -1672,7 +1780,7 @@ const Home: React.FC = () => {
               All Events &amp; Live Sessions
             </h2>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 font-body">
-              Join open Go Live webinars, conferences, meetings, summits, and workshops via the organizer Waiting Room.
+              Join open Go Live webinars, conferences, meetings, summits, and workshops via the organiser Waiting Room.
             </p>
           </div>
 
@@ -1707,22 +1815,31 @@ const Home: React.FC = () => {
                       availability.isExpired ? "opacity-80" : ""
                     }`}
                   >
-                    {evt.bannerUrl && (
-                      <div
-                        onClick={() => navigate(getEventDetailsPath(evt.id))}
-                        className="h-36 w-full overflow-hidden bg-slate-900 border-b border-slate-200 dark:border-slate-700 cursor-pointer"
-                      >
-                        <img
-                          src={evt.bannerUrl}
-                          alt={evt.title}
-                          referrerPolicy="no-referrer"
-                          onError={(e) => {
-                            (e.currentTarget.parentElement as HTMLElement).style.display = "none";
-                          }}
-                          className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
-                        />
-                      </div>
-                    )}
+                    {evt.bannerUrl &&
+                      (() => {
+                        const bannerStyle = getEventBannerClasses(
+                          evt.bannerSize,
+                          "home",
+                        );
+                        return (
+                          <div
+                            onClick={() => navigate(getEventDetailsPath(evt.id))}
+                            className={`w-full overflow-hidden bg-slate-900 border-b border-slate-200 dark:border-slate-700 cursor-pointer ${bannerStyle.container}`}
+                          >
+                            <img
+                              src={evt.bannerUrl}
+                              alt={evt.title}
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                (
+                                  e.currentTarget.parentElement as HTMLElement
+                                ).style.display = "none";
+                              }}
+                              className={bannerStyle.image}
+                            />
+                          </div>
+                        );
+                      })()}
 
                     <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
                       <div className="space-y-3">
@@ -1742,7 +1859,7 @@ const Home: React.FC = () => {
                             )}
                           </div>
                           <span className="text-[11px] font-medium text-slate-500 truncate max-w-[140px]">
-                            {evt.orgName || evt.createdBy?.name || "Verified Organization"}
+                            {evt.orgName || evt.createdBy?.name || "Verified Organisation"}
                           </span>
                         </div>
 
@@ -1818,15 +1935,52 @@ const Home: React.FC = () => {
                         </span>
                         <button
                           type="button"
-                          onClick={() =>
-                            navigate(
-                              !availability.isExpired &&
-                                !organizer &&
-                                registrationWindow.isOpen
-                                ? getEventDetailsPath(evt.id, { register: true })
-                                : getEventDetailsPath(evt.id)
-                            )
-                          }
+                          onClick={async () => {
+                            if (availability.isExpired || organizer) {
+                              navigate(getEventDetailsPath(evt.id));
+                              return;
+                            }
+                            if (registrationWindow.isOpen) {
+                              navigate(getEventDetailsPath(evt.id, { register: true }));
+                              return;
+                            }
+                            if (!currentUser) {
+                              navigate(buildLoginRedirectUrl(getEventDetailsPath(evt.id)));
+                              return;
+                            }
+                            const roomSlug = normalizeLiveRoomName(
+                              evt.roomName || `evt-${evt.id}`,
+                            );
+                            const waitingRole =
+                              currentUser.role === "instructor" ||
+                              currentUser.role === "org_admin" ||
+                              currentUser.role === "organization"
+                                ? "instructor"
+                                : "student";
+                            void requestServerWaitingRoom(
+                              roomSlug,
+                              {
+                                userId: currentUser.id,
+                                name: currentUser.name,
+                                email: currentUser.email,
+                                role: waitingRole,
+                              },
+                              { eventId: evt.id, courseId: evt.courseId },
+                            );
+                            await requestJoinEvent(evt.id, {
+                              id: currentUser.id,
+                              name: currentUser.name,
+                              email: currentUser.email,
+                              role: currentUser.role,
+                            });
+                            const params = new URLSearchParams();
+                            params.set("eventId", evt.id);
+                            params.set("name", currentUser.name);
+                            if (evt.courseId) {
+                              params.set("courseId", evt.courseId);
+                            }
+                            navigate(`/live/${roomSlug}?${params.toString()}`);
+                          }}
                           className={`inline-flex items-center gap-1 text-xs font-bold cursor-pointer shrink-0 ${
                             availability.isExpired
                               ? "text-slate-400 hover:underline"
@@ -1868,14 +2022,14 @@ const Home: React.FC = () => {
               No Public Go Live Events Scheduled Right Now
             </h4>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-              Check back soon for upcoming public Go Live webinars, meetings, summits, and workshops, or visit the Events Hub for private organization sessions.
+              Check back soon for upcoming public Go Live webinars, meetings, summits, and workshops, or visit the Events Hub for private organisation sessions.
             </p>
             <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
               <Link
                 to="/explore"
                 className="px-4 py-2 bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold rounded-xl transition shadow-xs"
               >
-                Browse Course Catalog
+                Browse Course Catalogue
               </Link>
               <Link
                 to="/events"
@@ -1908,7 +2062,7 @@ const Home: React.FC = () => {
               </h2>
 
               <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 font-body leading-relaxed max-w-xl">
-                Instructors and educational organizations will soon be able to launch interactive live video broadcasts directly from the browser. Anyone on the platform will be able to discover active sessions and participate with questions and screen sharing.
+                Instructors and educational organisations will soon be able to launch interactive live video broadcasts directly from the browser. Anyone on the platform will be able to discover active sessions and participate with questions and screen sharing.
               </p>
 
               {/* Action Button */}
@@ -1916,7 +2070,7 @@ const Home: React.FC = () => {
                 <button
                   onClick={() => {
                     if (!currentUser) {
-                      navigate("/login");
+                      navigate(buildLoginRedirectUrl("/"));
                       return;
                     }
                     if (
@@ -2037,7 +2191,7 @@ const Home: React.FC = () => {
                   </div>
                   <div className="space-y-1.5 text-[11px]">
                     <p className="text-slate-300">
-                      <strong className="text-sky-400">Chinedu Nwosu:</strong> Could you demonstrate how the split payment gateway reconciles?
+                      <strong className="text-sky-400">Chinedu Nwosu:</strong> Could you demonstrate how direct bank tuition payouts reconcile?
                     </p>
                     <p className="text-slate-400">
                       <strong className="text-emerald-400">Amaka Okafor:</strong> The audio and screen latency is super fast today!
@@ -2285,7 +2439,7 @@ const Home: React.FC = () => {
                         Dr. Adaora Eze · University of Ibadan
                       </p>
                       <div className="pt-1 flex items-center justify-between">
-                        <span className="text-[9px] text-emerald-400">Low-data optimized</span>
+                        <span className="text-[9px] text-emerald-400">Low-data optimised</span>
                         <span className="px-2 py-0.5 rounded bg-[#0078d4] text-white text-[10px] font-bold">
                           Enter Room
                         </span>
@@ -2339,7 +2493,7 @@ const Home: React.FC = () => {
       {/* ======================================================== */}
       {/* 8. TESTIMONIALS (Community Stories)                      */}
       {/* ======================================================== */}
-      <section className="space-y-8 py-6 border-t border-slate-200 dark:border-slate-800">
+      <section id="testimonials" className="space-y-8 py-6 border-t border-slate-200 dark:border-slate-800">
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="text-center sm:text-left space-y-1">
             <span className="text-xs font-bold text-[#0078d4] uppercase tracking-wider block font-heading">
@@ -2349,7 +2503,7 @@ const Home: React.FC = () => {
               Trusted by Educators & Students
             </h2>
             <p className="text-slate-600 dark:text-slate-400 text-xs sm:text-sm font-body">
-              See how educational communities across Africa are utilizing Backpack.
+              See how educational communities across Africa are utilising Backpack.
             </p>
           </div>
 
@@ -2363,7 +2517,7 @@ const Home: React.FC = () => {
             </button>
           ) : (
             <Link
-              to="/login"
+              to={buildLoginRedirectUrl("/#testimonials")}
               className="px-4 py-2.5 bg-[#f0f7fd] dark:bg-[#132838] hover:bg-[#e2f0fb] dark:hover:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec] border border-[#d6e9f8] dark:border-[#1e3a52] rounded-xl text-xs sm:text-sm font-bold font-heading transition flex items-center gap-2 shrink-0 cursor-pointer"
             >
               <MessageSquarePlus className="w-4 h-4" />
@@ -2520,20 +2674,28 @@ const Home: React.FC = () => {
                   />
                 </div>
 
+                {testimonialError && (
+                  <p className="text-xs text-red-600 dark:text-red-400 font-medium">
+                    {testimonialError}
+                  </p>
+                )}
+
                 <div className="flex gap-2 pt-2">
                   <button
                     type="button"
+                    disabled={isSavingTestimonial}
                     onClick={() => setShowTestimonialModal(false)}
-                    className="flex-1 py-2.5 bg-[#e2f0fb] dark:bg-[#1a384f] hover:bg-[#d6e9f8] text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition font-heading cursor-pointer"
+                    className="flex-1 py-2.5 bg-[#e2f0fb] dark:bg-[#1a384f] hover:bg-[#d6e9f8] text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition font-heading cursor-pointer disabled:opacity-50"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="flex-1 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1 font-heading shadow-xs cursor-pointer"
+                    disabled={isSavingTestimonial}
+                    className="flex-1 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1 font-heading shadow-xs cursor-pointer disabled:opacity-60"
                   >
                     <Send className="w-3.5 h-3.5 mr-1" />
-                    <span>Submit Review</span>
+                    <span>{isSavingTestimonial ? "Publishing..." : "Submit Review"}</span>
                   </button>
                 </div>
               </form>

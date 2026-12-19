@@ -413,6 +413,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
         scheduleType: input.scheduleType || "fixed",
         recurringDays: input.recurringDays,
         bannerUrl: input.bannerUrl,
+        bannerSize: input.bannerSize,
         location: input.location,
         link: input.link,
         roomName,
@@ -470,7 +471,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
       if (approvalStatus === "pending") {
         notifySuperAdmins({
           title: "Event Awaiting Super Admin Approval",
-          message: `"${newEvent.title}" submitted by ${newEvent.orgName || newEvent.createdBy?.name || "an organization"} needs approval before appearing publicly.`,
+          message: `"${newEvent.title}" submitted by ${newEvent.orgName || newEvent.createdBy?.name || "an organisation"} needs approval before appearing publicly.`,
           type: "info",
           notificationCategory: "approval_request",
           senderId: currentUser?.id || newEvent.createdBy?.id,

@@ -5,10 +5,12 @@ export interface OrganizationAdmin {
   email: string;
   name?: string;
   role: "admin" | "staff";
-  permissions: string[]; // e.g. ["attendance_edit", "course_edit", "member_manage", "domain_manage"]
+  adminTitle?: string;
+  permissions: string[]; // e.g. ["profile_edit", "admissions_manage", "course_create", "course_edit", "attendance_edit", "member_manage", "payroll_manage", "events_manage", "domain_manage"]
   orgId: string;
   password?: string; // For mock local auth if needed, though we prefer linking to a user
   userId?: string;
+  addedAt?: string;
 }
 
 export interface PaystackSubaccount {
@@ -238,6 +240,8 @@ export interface User {
   headline?: string;
   cvUrl?: string;
   kycVerified?: boolean;
+  registrationVerified?: boolean;
+  accreditationVerified?: boolean;
   kycDocumentUrl?: string;
   userDocuments?: UserDocument[];
   paystackSubaccount?: PaystackSubaccount;
@@ -252,8 +256,15 @@ export interface User {
   // Organization attributes stored directly in personalInformation map
   description?: string;
   location?: string;
+  country?: string;
   baseCurrency?: string;
   orgType?: "basic" | "higher" | "vocational";
+  institutionPhase?: string;
+  basicEducationConfig?: BasicEducationConfig;
+  higherEducationConfig?: HigherEducationConfig;
+  academicSetupCompleted?: boolean;
+  academicSetupCompletedAt?: string;
+  academicSetupSkippedAt?: string;
   address?: string;
   registrationId?: string;
   isAccredited?: boolean;
@@ -268,12 +279,9 @@ export interface User {
   themeColor?: string;
   academicHighlights?: string[];
   isDeleted?: boolean;
-  plan?: OrgPlanTier;
   enrolledCourseIds?: string[];
   courseIds?: string[];
 }
-
-export type OrgPlanTier = "free" | "paid";
 
 export interface Organization {
   id: string;
@@ -283,8 +291,17 @@ export interface Organization {
   ownerId: string;
   baseCurrency: string;
   location?: string;
+  country?: string;
   orgType?: "basic" | "higher" | "vocational";
+  institutionPhase?: string;
+  basicEducationConfig?: BasicEducationConfig;
+  higherEducationConfig?: HigherEducationConfig;
+  academicSetupCompleted?: boolean;
+  academicSetupCompletedAt?: string;
+  academicSetupSkippedAt?: string;
   kycVerified?: boolean;
+  registrationVerified?: boolean;
+  accreditationVerified?: boolean;
   kycDocumentUrl?: string;
   address?: string;
   registrationId?: string;
@@ -299,7 +316,6 @@ export interface Organization {
   academicHighlights?: string[];
   isDeleted?: boolean;
   paystackSubaccount?: PaystackSubaccount;
-  plan?: OrgPlanTier;
   // Domain Verification
   domain?: string; // e.g. "academy.edu"
   isDomainVerified?: boolean;
@@ -314,13 +330,16 @@ export interface AdmissionSession {
   id: string;
   name: string; // e.g. "2026/2027 Session", "Fall 2026 Cohort", "Batch A - 2026"
   status: "open" | "closed";
-  startDate?: string;
+  admissionPolicy?: "fixed_session" | "rolling";
+  admissionOpenDate?: string; // YYYY-MM-DD
+  startDate?: string; // Session start date (for Basic Ed, starts once admission closes)
   endDate?: string;
-  applicationDeadline?: string;
+  applicationDeadline?: string; // YYYY-MM-DD (required for Basic Education)
   academicYear?: string;
   notes?: string;
   createdAt: string;
   closedAt?: string;
+  sessionStartedAt?: string;
 }
 
 export interface CourseReview {
@@ -405,15 +424,66 @@ export interface Course {
   paymentTermsAllowed?: "one-time" | "installment" | "both";
   installmentInterval?: "weekly" | "monthly" | "custom";
   customMilestonesText?: string;
+  // Basic Education Placement & Billing (Basic Schools ONLY)
+  basicTuitionBilling?: "per_term" | "per_session";
+  basicSessionId?: string;
+  basicSessionName?: string;
+  basicClassId?: string;
+  basicClassName?: string;
+  basicArmId?: string;
+  basicArmName?: string;
+  basicTermId?: string;
+  basicTermName?: string;
+  basicSubjectName?: string;
+  basicTermSyllabi?: BasicTermSyllabus[];
+  // Higher Education Placement (Higher Ed Institutions ONLY)
+  higherSessionId?: string;
+  higherSessionName?: string;
+  higherFacultyId?: string;
+  higherFacultyName?: string;
+  higherDepartmentId?: string;
+  higherDepartmentName?: string;
+  higherProgramId?: string;
+  higherProgramName?: string;
+  higherLevel?: string;
+  higherPeriodId?: string;
+  higherPeriodName?: string;
+  higherCatalogCourseId?: string;
+  higherCourseCode?: string;
+  higherCreditUnits?: number;
+  higherCourseCategory?: HigherCourseCategory;
+  examAttendanceGateEnabled?: boolean;
+  minAttendanceForExamPercent?: number;
   qualificationTitle?: string;
   qualificationType?:
     | "bachelors"
+    | "honours"
+    | "medical_degree"
+    | "postgraduate_diploma"
     | "masters"
+    | "mphil"
     | "doctorate"
+    | "early_years_completion"
+    | "primary_leaving"
+    | "junior_secondary_cert"
+    | "senior_secondary_cert"
+    | "basic_promotion_cert"
+    | "foundation_diploma"
+    | "associate"
+    | "nd"
+    | "hnd"
+    | "nce"
     | "diploma"
+    | "advanced_diploma"
     | "certificate"
+    | "professional_certificate"
+    | "vocational_trade_cert"
+    | "apprenticeship_cert"
     | "professional"
-    | "other";
+    | "micro_credential"
+    | "fellowship"
+    | "other"
+    | string;
   instructorName?: string;
   instructorId?: string;
   instructor?: string;
@@ -516,11 +586,19 @@ export interface CourseSection {
   lectures?: CourseModuleItem[];
 }
 
+export interface BasicTermSyllabus {
+  termId: string;
+  termName: string;
+  overview?: string;
+}
+
 export interface CourseModule {
   id: string;
   title: string;
   description?: string;
   learningGoals?: string;
+  termId?: string;
+  termName?: string;
   sections?: CourseSection[];
   items?: CourseModuleItem[];
 
@@ -582,6 +660,28 @@ export interface EnrollmentRequest {
   paymentReference?: string;
   paidAt?: string;
   accommodations?: SpecialNeedsAccommodations;
+  basicClassId?: string;
+  basicClassName?: string;
+  basicArmId?: string;
+  basicArmName?: string;
+  // Higher Education Program-Level Application & Alternate Program Suggestion
+  higherFacultyId?: string;
+  higherFacultyName?: string;
+  higherDepartmentId?: string;
+  higherDepartmentName?: string;
+  higherProgramId?: string;
+  higherProgramName?: string;
+  higherDegreeAward?: string;
+  higherEntryLevel?: string;
+  suggestedProgramId?: string;
+  suggestedProgramName?: string;
+  suggestedDepartmentId?: string;
+  suggestedDepartmentName?: string;
+  suggestedFacultyId?: string;
+  suggestedFacultyName?: string;
+  suggestedProgramNote?: string;
+  suggestedProgramStatus?: "pending_student" | "accepted" | "declined";
+  suggestedAt?: string;
 }
 
 export interface CourseDonation {
@@ -819,6 +919,8 @@ export interface OrgMember {
   name: string;
   email: string;
   role: "instructor" | "student" | "org_admin" | "admin";
+  isOrgAdmin?: boolean;
+  adminTitle?: string;
   department?: string;
   courseIds?: string[];
   assignedCourses?: string[];
@@ -828,6 +930,10 @@ export interface OrgMember {
   requiresDocuments?: boolean;
   requiredDocNames?: string[];
   inviteNote?: string;
+  basicClassId?: string;
+  basicClassName?: string;
+  basicArmId?: string;
+  basicArmName?: string;
 }
 
 export interface ChatMessage {
@@ -1085,6 +1191,8 @@ export type EventScheduleType =
   | "continuous_anytime"
   | "continuous_weekly";
 
+export type EventBannerSize = "standard" | "full";
+
 export interface EventCreator {
   id: string;
   name: string;
@@ -1146,6 +1254,7 @@ export interface AppEvent {
   scheduleType?: EventScheduleType;
   recurringDays?: number[];
   bannerUrl?: string;
+  bannerSize?: EventBannerSize;
   location: string;
   link?: string;
   roomName?: string;
@@ -1199,6 +1308,7 @@ export interface BlogMediaItem {
   url: string;
   caption?: string;
   name?: string;
+  displaySize?: EventBannerSize;
 }
 
 export interface BlogComment {
@@ -1225,6 +1335,7 @@ export interface BlogPost {
   title?: string;
   subtitle?: string;
   coverImage?: string;
+  coverImageSize?: EventBannerSize;
   isFeatured?: boolean;
   content: string;
   category?: string;
@@ -1251,5 +1362,763 @@ export interface BlogPost {
   rejectionReason?: string;
   createdAt: string;
   updatedAt?: string;
+  adminEditedAt?: string;
+  coverImageCustomized?: boolean;
+}
+
+// =========================================================================
+// BASIC EDUCATION SYSTEM (Country Preset + Institution Phase,
+// Session -> Classes -> Class Arms -> Terms -> Courses/Subjects,
+// Per-Term / Per-Session Tuition, Broadsheets & Custom PDF Report Cards)
+// =========================================================================
+
+export interface BasicGradingBand {
+  grade: string;
+  minScore: number;
+  maxScore: number;
+  remark: string;
+}
+
+export interface BasicTermDefinition {
+  id: string;
+  name: string; // e.g. "First Term", "Second Term", "Third Term"
+  order: number;
+  nextTermBegins?: string;
+  isCurrent?: boolean;
+}
+
+export interface BasicAcademicSession {
+  id: string;
+  name: string; // e.g. "2026/2027 Academic Session"
+  isCurrent?: boolean;
+  admissionOpenDate?: string; // YYYY-MM-DD
+  admissionDeadline?: string; // YYYY-MM-DD (required close/deadline date)
+  sessionStartDate?: string; // YYYY-MM-DD (starts once admission closes)
+  admissionStatus?: "open" | "closed";
+  terms: BasicTermDefinition[];
+}
+
+export type BasicPromotionDecision =
+  | "promoted"
+  | "administratively_promoted"
+  | "repeated";
+
+export type BasicArmAssignmentStrategy =
+  | "same_arm"
+  | "random"
+  | "performance_streamed"
+  | "balanced_ability"
+  | "alphabetical"
+  | "gender_balanced"
+  | "track_based"
+  | "manual";
+
+export type BasicGradingMode =
+  | "numeric_components"
+  | "out_of_20_weighted"
+  | "rubric_competency"
+  | "standards_based"
+  | "effort_attainment"
+  | "narrative_milestone";
+
+export type BasicResultWorkflowStatus =
+  | "draft"
+  | "submitted_by_teacher"
+  | "reviewed_by_form_teacher"
+  | "approved_published";
+
+export interface BasicAssessmentComponent {
+  id: string;
+  label: string;
+  maxScore: number;
+  sourceCategory?:
+    | "ca"
+    | "assignment"
+    | "quiz"
+    | "project"
+    | "exam"
+    | "attendance"
+    | "previous_terms"
+    | "manual";
+}
+
+export interface BasicRubricLevel {
+  code: string;
+  label: string;
+  description?: string;
+  numericEquivalent?: number;
+  color?: string;
+}
+
+export interface BasicArmStudent {
+  id: string;
+  name: string;
+  email?: string;
+  admissionNo?: string;
+  gender?: "M" | "F" | string;
+  passportPhotoUrl?: string;
+  guardianName?: string;
+  guardianPhone?: string;
+  guardianEmail?: string;
+  track?: string; // e.g., "Science", "Arts", "Commercial", "General"
+  enrolledSubjectIds?: string[]; // explicit elective/subject overrides; empty = core + track match
+  feeCleared?: boolean;
+  lastPromotionDecision?: BasicPromotionDecision;
+  lastPromotionNote?: string;
+}
+
+export interface BasicClassArm {
+  id: string;
+  name: string; // e.g. "A", "B", "Gold", "Science"
+  formTeacherName?: string;
+  formTeacherUserId?: string;
+  formTeacherEmail?: string;
+  track?: string; // optional arm specialization e.g. "Science", "Arts"
+  students: BasicArmStudent[];
+}
+
+export interface BasicClassSubject {
+  id: string;
+  name: string; // e.g. "Mathematics", "English Studies"
+  code?: string;
+  instructorName?: string;
+  teacherUserId?: string;
+  teacherEmail?: string;
+  linkedCourseId?: string;
+  isElective?: boolean;
+  track?: string; // e.g., "Science", "Arts", "Commercial"
+  coefficient?: number; // used in out_of_20_weighted (e.g., 1..6)
+  assessmentWeights?: {
+    ca1Label: string;
+    ca1Max: number;
+    ca2Label: string;
+    ca2Max: number;
+    examLabel: string;
+    examMax: number;
+  };
+  promotionPassMark?: number;
+}
+
+export interface BasicClassLevel {
+  id: string;
+  name: string; // e.g. "Nursery 1", "Primary 4", "JSS 2", "SS 3"
+  stage: "Early Years" | "Primary" | "Junior Secondary" | "Senior Secondary" | string;
+  order: number;
+  arms: BasicClassArm[];
+  subjects: BasicClassSubject[];
+  tuitionPerTerm?: number;
+  tuitionPerSession?: number;
+  requirements?: string[];
+  requiredDocuments?: string[];
+  isMilestoneClass?: boolean;
+  awardedQualificationType?: string;
+  qualificationTitle?: string;
+  certificationDetails?: string;
+  refundPolicy?: string;
+}
+
+export interface BasicTuitionConfig {
+  billingCadence: "per_term" | "per_session";
+  currency: string;
+  paymentTermsAllowed: "one-time" | "installment" | "both";
+  installmentInterval: "weekly" | "monthly" | "custom";
+  customMilestonesText?: string;
+}
+
+export interface BasicSubjectScoreEntry {
+  // Legacy numeric fields kept for full backwards compatibility
+  ca1?: number;
+  ca2?: number;
+  exam?: number;
+  // Flexible N-component scores (keyed by BasicAssessmentComponent.id)
+  components?: Record<string, number>;
+  // Out-of-20 weighted mode
+  scoreOutOf20?: number;
+  // Rubric / Competency / Standards-based mode (e.g., "EE", "ME", "4", "3")
+  rubricCode?: string;
+  // Effort & Attainment mode
+  attainmentGrade?: string;
+  effortGrade?: string;
+  // Narrative / Early Years developmental milestone mode
+  milestoneStatus?: string;
+  narrativeComment?: string;
+  // Subject Teacher brief remark for this student in this subject
+  subjectRemark?: string;
+  // Auto-sync provenance
+  autoSyncedAt?: string;
+  syncedSourceSummary?: string;
+}
+
+export interface BasicStudentTermRecord {
+  id: string; // `${sessionId}_${termId}_${classId}_${armId}_${studentId}`
+  sessionId: string;
+  termId: string;
+  classId: string;
+  armId: string;
+  studentId: string;
+  studentName: string;
+  subjectScores: Record<string, BasicSubjectScoreEntry>; // keyed by subjectId or normalized subject name
+  daysOpened?: number;
+  daysPresent?: number;
+  teacherRemark?: string;
+  principalRemark?: string;
+  affectiveRatings?: Record<string, number>; // 1..5 per trait
+  psychomotorRatings?: Record<string, number>; // 1..5 per psychomotor skill
+  updatedAt?: string;
+}
+
+export interface BasicSubjectSubmissionStatus {
+  status: "draft" | "submitted";
+  submittedBy?: string;
+  submittedByUserId?: string;
+  submittedAt?: string;
+}
+
+export interface BasicArmWorkflowState {
+  sessionId: string;
+  termId: string;
+  classId: string;
+  armId: string;
+  armStatus: BasicResultWorkflowStatus;
+  subjectStatuses: Record<string, BasicSubjectSubmissionStatus>;
+  formTeacherReviewedBy?: string;
+  formTeacherReviewedAt?: string;
+  principalApprovedBy?: string;
+  principalApprovedAt?: string;
+  publishedAt?: string;
+  requireFeeClearance?: boolean;
+  feeClearedStudentIds?: Record<string, boolean>;
+  verificationSalt?: string;
+}
+
+export interface BasicTermArmResultDoc {
+  id: string; // `${sessionId}__${termId}__${classId}__${armId}`
+  orgId: string;
+  orgOwnerId: string;
+  sessionId: string;
+  termId: string;
+  classId: string;
+  armId: string;
+  schoolName?: string;
+  sessionName?: string;
+  termName?: string;
+  className?: string;
+  armName?: string;
+  gradingMode?: BasicGradingMode;
+  records: BasicStudentTermRecord[];
+  workflow: BasicArmWorkflowState;
+  updatedAt: string;
+}
+
+export type BasicReportCardLayout =
+  | "classic"
+  | "modern"
+  | "minimal"
+  | "elegant"
+  | "royal";
+
+export interface BasicAutoCommentBand {
+  id: string;
+  minScore: number;
+  maxScore: number;
+  teacherComment: string;
+  principalComment: string;
+}
+
+export interface BasicPromotionRules {
+  minAnnualAverage: number; // e.g., 50
+  requiredSubjectNames: string[]; // e.g., ["English", "Mathematics"]
+  requiredSubjectPassMark: number; // e.g., 50
+  minSubjectsPassed?: number;
+  fallbackDecision: "repeated" | "administratively_promoted";
+}
+
+export interface BasicReportCardConfig {
+  enabled: boolean;
+  reportTitle: string;
+  broadsheetTitle: string;
+  schoolName?: string;
+  schoolMotto?: string;
+  schoolAddress?: string;
+  logoUrl?: string;
+  principalName?: string;
+  principalSignatureUrl?: string;
+  formTeacherSignatureUrl?: string;
+  authorizedSealUrl?: string;
+  themeColor: string;
+  textColor: string;
+  layout: BasicReportCardLayout;
+  showClassPosition: boolean;
+  showSubjectPosition?: boolean;
+  showStudentPhoto?: boolean;
+  showAffectiveDomains: boolean;
+  showPsychomotorDomains?: boolean;
+  showAttendanceSummary: boolean;
+  showGradingKey: boolean;
+  showClassStats: boolean;
+  showNextTermAndFees?: boolean;
+  showSubjectRemarks?: boolean;
+  showSignaturesAndStamp?: boolean;
+  showQrVerification?: boolean;
+  broadsheetPaperSize?: "a4" | "a3";
+  nextTermResumptionDate?: string;
+  nextTermFeesSummary?: string;
+  affectiveTraits: string[];
+  psychomotorTraits?: string[];
+  autoCommentTemplates?: BasicAutoCommentBand[];
+}
+
+export interface BasicGraduatedStudent {
+  id: string;
+  name: string;
+  email?: string;
+  admissionNo?: string;
+  gender?: "M" | "F" | string;
+  graduatedFromClass: string;
+  graduatedFromArm: string;
+  sessionName: string;
+  graduatedAt: string;
+}
+
+export interface BasicPromotionLog {
+  id: string;
+  scope: "arm" | "school";
+  fromLabel: string;
+  toLabel: string;
+  promotedCount: number;
+  administrativelyPromotedCount?: number;
+  repeatedCount: number;
+  graduatedCount: number;
+  armAssignmentStrategy?: BasicArmAssignmentStrategy;
+  passMarkUsed?: number;
+  fromSessionName: string;
+  toSessionName?: string;
+  promotedAt: string;
+  performedBy?: string;
+}
+
+export interface BasicEducationConfig {
+  countryCode: string; // ISO-2 e.g. "NG", "GH", "KE", "ZA", "GB", "US", etc.
+  countryName: string;
+  institutionPhase?: string;
+  systemName: string;
+  curriculumMode: "preset" | "british" | "american" | "custom";
+  activeSessionId: string;
+  activeTermId: string;
+  sessions: BasicAcademicSession[];
+  classes: BasicClassLevel[];
+  gradingMode?: BasicGradingMode;
+  assessmentComponents?: BasicAssessmentComponent[];
+  rubricLevels?: BasicRubricLevel[];
+  requireFeeClearanceDefault?: boolean;
+  tracks?: string[];
+  promotionRules?: BasicPromotionRules;
+  assessmentWeights: {
+    ca1Label: string;
+    ca1Max: number;
+    ca2Label: string;
+    ca2Max: number;
+    examLabel: string;
+    examMax: number;
+  };
+  gradingScale: BasicGradingBand[];
+  promotionPassMark?: number;
+  sessionsPerYear?: number; // e.g. 1 (every Sept like Nigeria) or 2, 3, etc. as fixed by school
+  intakeScheduleLabel?: string;
+  tuitionConfig: BasicTuitionConfig;
+  reportCardConfig: BasicReportCardConfig;
+  termRecords: BasicStudentTermRecord[];
+  graduatedStudents?: BasicGraduatedStudent[];
+  promotionHistory?: BasicPromotionLog[];
+  milestoneCertificateConfig?: MilestoneCertificateConfig;
+  updatedAt?: string;
+}
+
+export interface MilestoneCertificateConfig {
+  enabled: boolean;
+  milestoneRule?: string;
+  milestoneLabel?: string;
+  qualificationTitle?: string;
+  orgName?: string;
+  gradeLevel?: string;
+  customText?: string;
+  citationText?: string;
+  logoUrl?: string;
+  signatureUrl?: string;
+  authorizedSealUrl?: string;
+  themeColor?: string;
+  textColor?: string;
+  layout?: "classic" | "modern" | "minimal" | "elegant" | "creative";
+  perTargetConfigs?: Record<string, Omit<MilestoneCertificateConfig, "perTargetConfigs">>;
+  updatedAt?: string;
+}
+
+// =========================================================================
+// HIGHER EDUCATION INSTITUTIONS WORLDWIDE
+// (Universities, Polytechnics, Colleges of Education, Graduate Schools, etc.)
+// =========================================================================
+
+export type HigherInstitutionPhase =
+  | "university"
+  | "polytechnic"
+  | "college_of_education"
+  | "graduate_research"
+  | "medical_law"
+  | "professional_college";
+
+export type HigherPeriodCadence = "semester" | "trimester" | "quarter";
+
+export type HigherGradingScaleId =
+  | "gpa_5"
+  | "gpa_4"
+  | "uk_honours"
+  | "ects"
+  | "custom";
+
+export type HigherCourseCategory = "core" | "elective" | "gst";
+
+export type HigherAcademicStanding =
+  | "Good Standing"
+  | "Academic Probation"
+  | "Advice to Withdraw"
+  | "Graduating List";
+
+export type HigherRegistrationStatus =
+  | "draft"
+  | "submitted"
+  | "approved"
+  | "rejected";
+
+export type HigherResultApprovalStatus =
+  | "draft"
+  | "submitted_by_lecturer"
+  | "hod_reviewed"
+  | "faculty_board_reviewed"
+  | "senate_approved";
+
+export interface HigherHierarchyLabels {
+  facultyLabel: string; // e.g., "Faculty", "School", "College"
+  departmentLabel: string; // e.g., "Department", "Academic Unit"
+  programLabel: string; // e.g., "Degree / Program"
+  levelLabel: string; // e.g., "Level", "Year", "Classification"
+  periodLabel: string; // e.g., "Semester", "Trimester", "Quarter"
+  creditUnitLabel: string; // e.g., "Credit Units", "Credit Hours", "ECTS", "CATS"
+  matricLabel: string; // e.g., "Matric No.", "Student ID", "Reg. No."
+}
+
+export interface HigherGradeBand {
+  grade: string; // e.g., "A", "B+", "First", "A (ECTS)"
+  minScore: number;
+  maxScore: number;
+  gradePoint: number; // e.g., 5.0, 4.0, 3.7, etc.
+  remark: string; // e.g., "Excellent", "Distinction", "Fail"
+  isPassing: boolean;
+}
+
+export interface HigherHonoursBand {
+  label: string; // e.g., "First Class Honours", "Summa Cum Laude", "Distinction"
+  minGpaOrPercent: number;
+  maxGpaOrPercent: number;
+}
+
+export interface HigherGradingScaleConfig {
+  scaleId: HigherGradingScaleId;
+  name: string;
+  maxGpa: number; // 5.0, 4.0, or 100 (for percentage honours)
+  usePercentageHonours?: boolean; // true for UK Honours / ZA percentage
+  passMark: number; // e.g., 45 or 40 or 50
+  probationThreshold: number; // e.g., 1.50 on 5.0, 2.00 on 4.0, 40 on UK %
+  withdrawalThreshold: number; // e.g., 1.00 on 5.0, 1.50 on 4.0, 35 on UK %
+  caWeight: number; // e.g., 30 or 40
+  examWeight: number; // e.g., 70 or 60
+  bands: HigherGradeBand[];
+  honoursBands: HigherHonoursBand[];
+}
+
+export interface HigherPeriodDefinition {
+  id: string;
+  name: string; // e.g., "First Semester", "Fall Semester", "Trimester 1"
+  index: number; // 1, 2, 3, 4
+  startDate?: string;
+  endDate?: string;
+  registrationDeadline?: string;
+  lateRegistrationEndDate?: string;
+}
+
+export interface HigherAcademicSession {
+  id: string;
+  name: string; // e.g., "2025/2026 Academic Session"
+  startDate?: string;
+  endDate?: string;
+  periods: HigherPeriodDefinition[];
+}
+
+export interface HigherCatalogCourse {
+  id: string;
+  code: string; // e.g., "CSC 201"
+  title: string; // e.g., "Data Structures & Algorithms"
+  creditUnits: number; // e.g., 3
+  category: HigherCourseCategory; // "core" | "elective" | "gst"
+  level: string; // e.g., "200L", "Sophomore", "Year 2"
+  periodIndex: number; // 1 = First Semester / Fall, 2 = Second Semester / Spring
+  prerequisiteCodes: string[]; // e.g., ["CSC 101"]
+  lecturerName?: string;
+  lecturerEmail?: string;
+  lecturerUserId?: string;
+  linkedCourseId?: string; // Backpack Course.id
+  examAttendanceGateEnabled?: boolean;
+  minAttendanceForExamPercent?: number;
+}
+
+export interface HigherProgram {
+  id: string;
+  name: string; // e.g., "Computer Science"
+  degreeAward: string; // e.g., "B.Sc", "B.Eng", "HND", "ND", "NCE", "MBBS", "LL.B", "M.Sc", "MBA", "PhD"
+  durationYears: number;
+  levels: string[]; // e.g., ["100L", "200L", "300L", "400L"]
+  minCreditsPerPeriod: number; // e.g., 15
+  maxCreditsPerPeriod: number; // e.g., 24
+  graduationMinCredits: number; // e.g., 120
+  courses: HigherCatalogCourse[];
+  requirements?: string[];
+  requiredDocuments?: string[];
+  admissionStatus?: "open" | "closed";
+  applicationInstructions?: string;
+  levelMilestones?: HigherLevelMilestone[];
+  certificationDetails?: string;
+  refundPolicy?: string;
+}
+
+export interface HigherLevelMilestone {
+  level: string; // e.g., "400L", "500L", "ND 2", "HND 2"
+  awardedQualificationType: string;
+  qualificationTitle: string;
+  requireZeroCarryovers: boolean;
+}
+
+export interface HigherDepartment {
+  id: string;
+  name: string; // e.g., "Department of Computer Science"
+  code?: string; // e.g., "CSC"
+  hodName?: string;
+  hodEmail?: string;
+  hodUserId?: string;
+  courseAdviserName?: string;
+  courseAdviserEmail?: string;
+  programs: HigherProgram[];
+}
+
+export interface HigherFaculty {
+  id: string;
+  name: string; // e.g., "Faculty of Science", "School of Engineering", "College of Medicine"
+  unitType?: "Faculty" | "School" | "College" | string;
+  deanName?: string;
+  deanEmail?: string;
+  departments: HigherDepartment[];
+}
+
+export interface HigherFeeItem {
+  id: string;
+  name: string; // e.g., "Tuition Fee", "Acceptance Fee", "Faculty/Departmental Dues", "Lab/Studio Fee", "ICT/Library Levy", "Accommodation/Hostel", "Transcript/Convocation Fee"
+  category:
+    | "acceptance"
+    | "tuition"
+    | "faculty_dept_dues"
+    | "lab_studio"
+    | "ict_library"
+    | "hostel"
+    | "transcript_convocation"
+    | "late_registration"
+    | "other";
+  amount: number;
+  cadence: "per_session" | "per_semester" | "one_time";
+  requiredForRegistration: boolean;
+  requiredForExamClearance: boolean;
+  paystackSubaccountCode?: string; // e.g., "ACCT_bursary_01"
+  paystackAccountLabel?: string; // e.g., "University Bursary", "Faculty Dues Account", "Hostel Account"
+  optional?: boolean;
+}
+
+export interface HigherTuitionConfig {
+  billingCadence: "per_semester" | "per_session";
+  currency: string;
+  allowInstallments: boolean;
+  maxInstallments: number; // e.g., 2 or 3
+  minPercentForExamClearance: number; // e.g., 100 or 70
+  holdExamDocketUntilCleared: boolean;
+  holdResultsUntilCleared: boolean;
+  lateRegistrationEnabled: boolean;
+  lateRegistrationPenaltyAmount: number;
+  feeItems: HigherFeeItem[];
+}
+
+export interface HigherStudentRecord {
+  id: string;
+  userId?: string;
+  name: string;
+  email?: string;
+  matricNo: string; // e.g., "UNI/2024/CSC/001"
+  gender?: "M" | "F" | string;
+  passportPhotoUrl?: string;
+  facultyId: string;
+  departmentId: string;
+  programId: string;
+  currentLevel: string; // e.g., "200L"
+  admissionSession?: string;
+  entryMode?: "UTME" | "Direct Entry" | "Transfer" | "Postgraduate" | string;
+  status?: "active" | "probation" | "graduated" | "withdrawn";
+}
+
+export interface HigherDocumentBranding {
+  institutionName?: string;
+  motto?: string;
+  address?: string;
+  logoUrl?: string;
+  registrarName?: string;
+  registrarSignatureUrl?: string;
+  vcOrRectorName?: string;
+  vcOrRectorTitle?: string; // "Vice-Chancellor", "Rector", "Provost", "President"
+  vcSignatureUrl?: string;
+  officialSealUrl?: string;
+  themeColor: string;
+}
+
+export interface HigherEducationConfig {
+  countryCode: string;
+  countryName: string;
+  presetId: string; // e.g., "NG_NUC", "NG_NBTE", "UK_QAA", "US_SEM", "EU_ECTS", "GH_GTEC", "KE_CUE", "ZA_CHE", "CUSTOM"
+  systemName: string;
+  institutionPhase: HigherInstitutionPhase | string;
+  periodCadence: HigherPeriodCadence;
+  labels: HigherHierarchyLabels;
+  activeSessionId: string;
+  activePeriodId: string;
+  sessions: HigherAcademicSession[];
+  faculties: HigherFaculty[];
+  gradingScale: HigherGradingScaleConfig;
+  examAttendanceGateEnabled?: boolean;
+  minAttendanceForExamPercent?: number;
+  tuitionConfig: HigherTuitionConfig;
+  students: HigherStudentRecord[];
+  branding: HigherDocumentBranding;
+  milestoneCertificateConfig?: MilestoneCertificateConfig;
+  updatedAt?: string;
+}
+
+// Scalable Subcollection Documents (stored under /backpack/{orgOwnerId}/higherSemesterResults & higherRegistrations)
+
+export interface HigherRegisteredCourseItem {
+  courseId: string;
+  code: string;
+  title: string;
+  creditUnits: number;
+  category: HigherCourseCategory;
+  isCarryover?: boolean;
+  originalFailedSession?: string;
+}
+
+export interface HigherCourseRegistrationDoc {
+  id: string; // `${sessionId}__${periodId}__${studentId}`
+  orgId: string;
+  orgOwnerId: string;
+  sessionId: string;
+  sessionName: string;
+  periodId: string;
+  periodName: string;
+  facultyId: string;
+  departmentId: string;
+  programId: string;
+  level: string;
+  studentId: string;
+  studentName: string;
+  matricNo: string;
+  courses: HigherRegisteredCourseItem[];
+  totalUnits: number;
+  status: HigherRegistrationStatus;
+  submittedAt?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  adviserRemark?: string;
+  isLateRegistration?: boolean;
+  updatedAt: string;
+}
+
+export interface HigherStudentCourseScore {
+  courseId: string;
+  code: string;
+  title: string;
+  creditUnits: number;
+  category: HigherCourseCategory;
+  isCarryover?: boolean;
+  caScore?: number;
+  examScore?: number;
+  totalScore?: number;
+  grade?: string;
+  gradePoint?: number;
+  qualityPoints?: number;
+  isPassed?: boolean;
+  lecturerRemark?: string;
+  autoSyncedAt?: string;
+}
+
+export interface HigherCourseSubmissionStatus {
+  status: "draft" | "submitted";
+  submittedBy?: string;
+  submittedAt?: string;
+}
+
+export interface HigherStudentFeeLedger {
+  studentId: string;
+  paidItemIds: string[]; // feeItem.id fully paid
+  paidAmountsByItemId: Record<string, number>; // supports partial installments
+  lateFeeApplied?: boolean;
+  lateFeePaid?: boolean;
+  manuallyClearedByBursar?: boolean;
+  bursarNote?: string;
+  examDocketCode?: string;
+  clearedAt?: string;
+  paymentHistory: Array<{
+    id: string;
+    feeItemId: string;
+    feeItemName: string;
+    amount: number;
+    subaccountCode?: string;
+    subaccountLabel?: string;
+    reference: string;
+    paidAt: string;
+  }>;
+}
+
+export interface HigherSemesterResultDoc {
+  id: string; // `${sessionId}__${periodId}__${programId}__${level}`
+  orgId: string;
+  orgOwnerId: string;
+  sessionId: string;
+  sessionName: string;
+  periodId: string;
+  periodName: string;
+  facultyId: string;
+  facultyName: string;
+  departmentId: string;
+  departmentName: string;
+  programId: string;
+  programName: string;
+  degreeAward: string;
+  level: string;
+  institutionName?: string;
+  workflowStatus: HigherResultApprovalStatus;
+  courseStatuses: Record<string, HigherCourseSubmissionStatus>;
+  hodReviewedBy?: string;
+  hodReviewedAt?: string;
+  facultyBoardReviewedBy?: string;
+  facultyBoardReviewedAt?: string;
+  senateApprovedBy?: string;
+  senateApprovedAt?: string;
+  verificationSalt?: string;
+  // keyed by studentId -> keyed by courseId
+  scoresByStudent: Record<string, Record<string, HigherStudentCourseScore>>;
+  // keyed by studentId -> fee ledger for this session/semester
+  feeLedgersByStudent: Record<string, HigherStudentFeeLedger>;
+  updatedAt: string;
 }
 

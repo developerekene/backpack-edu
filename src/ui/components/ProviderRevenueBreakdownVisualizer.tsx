@@ -95,7 +95,7 @@ export const ProviderRevenueBreakdownVisualizer: React.FC<
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-slate-100 dark:border-slate-800 pb-3">
         <div>
           <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100">
-            Revenue Split & Payout Breakdown
+            Tuition Payout &amp; Fee Breakdown
           </h4>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
             You receive 100% of your listed tuition. A 15% platform fee is added
@@ -116,7 +116,7 @@ export const ProviderRevenueBreakdownVisualizer: React.FC<
           >
             <span className="flex items-center space-x-1">
               <Calculator className="w-3 h-3" />
-              <span>Split Details</span>
+              <span>Payout Details</span>
             </span>
           </button>
           <button

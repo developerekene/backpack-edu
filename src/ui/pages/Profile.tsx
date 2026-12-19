@@ -1,5 +1,6 @@
 import React from 'react';
 import { useAuth } from '../../store/AuthContext';
+import { useAppContext } from '../../store/AppContext';
 import { Link, useNavigate } from 'react-router-dom';
 import { 
     FileText, 
@@ -21,10 +22,17 @@ import {
 } from 'lucide-react';
 import { getNotificationPermission } from '../../lib/pushNotifications';
 import { useAccessibility } from '../../store/AccessibilityContext';
+import {
+    hasAnyOrgKycVerified,
+    isOrgAccreditationVerified,
+    isOrgRegistrationVerified,
+} from '../../lib/orgVerification';
+import { MemberIdCard } from '../components/MemberIdCard';
 
 export const Profile = () => {
     const navigate = useNavigate();
     const { currentUser } = useAuth();
+    const { organizations, orgMembers, courses, enrollmentRequests } = useAppContext();
     const { openAccessibilityModal, examTimeMultiplier, dyslexicFont, colorFilter, ttsEnabled } = useAccessibility();
     const pushPermission = getNotificationPermission();
 
@@ -58,8 +66,19 @@ export const Profile = () => {
                         <div className="space-y-1">
                             <div className="flex items-center space-x-2">
                                 <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">{currentUser.name}</h1>
-                                {currentUser.kycVerified && (
-                                    <span className="p-1 rounded-full bg-emerald-500/10 text-emerald-500 border border-emerald-500/20" title="Identity Verified">
+                                {(isOrg ? hasAnyOrgKycVerified(currentUser) : Boolean(currentUser.kycVerified)) && (
+                                    <span
+                                        className="p-1 rounded-full bg-emerald-500/10 text-emerald-500 border border-emerald-500/20"
+                                        title={
+                                            isOrg
+                                                ? isOrgRegistrationVerified(currentUser) && isOrgAccreditationVerified(currentUser)
+                                                    ? "Registration & Accreditation Verified by Super Admin"
+                                                    : isOrgAccreditationVerified(currentUser)
+                                                        ? "Accreditation Verified by Super Admin"
+                                                        : "Legal Registration Verified by Super Admin"
+                                                : "Identity Verified"
+                                        }
+                                    >
                                         <ShieldCheck className="w-5 h-5" />
                                     </span>
                                 )}
@@ -76,7 +95,7 @@ export const Profile = () => {
                                         : 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
                                 }`}>
                                     {isOrg ? <Building className="w-3.5 h-3.5 mr-1" /> : isInstructor ? <Briefcase className="w-3.5 h-3.5 mr-1" /> : <GraduationCap className="w-3.5 h-3.5 mr-1" />}
-                                    {currentUser.role} Account
+                                    {isOrg ? 'Organisation' : currentUser.role} Account
                                 </span>
 
                                 <span className={`px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider ${
@@ -102,11 +121,11 @@ export const Profile = () => {
                         )}
                         {isOrg ? (
                             <Link
-                                to="/onboard"
+                                to="/settings"
                                 className="w-full sm:w-auto px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition flex items-center justify-center space-x-2 shadow-sm"
                             >
                                 <Building className="w-4 h-4" />
-                                <span>Manage Organization Settings</span>
+                                <span>Manage Organisation Settings</span>
                             </Link>
                         ) : (
                             <Link
@@ -140,12 +159,12 @@ export const Profile = () => {
                             <Building className="w-6 h-6" />
                         </div>
                         <div>
-                            <h2 className="text-xl font-bold text-slate-900 dark:text-white">Organization Account</h2>
-                            <p className="text-xs text-slate-500 dark:text-slate-400">Personal settings are hidden for organization profiles.</p>
+                            <h2 className="text-xl font-bold text-slate-900 dark:text-white">Organisation Account</h2>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">Personal settings are hidden for organisation profiles.</p>
                         </div>
                     </div>
                     <p className="text-sm text-slate-600 dark:text-slate-300">
-                        To manage your institutional profile, location, base currency, registration ID, and institutional KYC document, access Organization Settings or preview your live public webpage profile.
+                        To manage your organisation profile, location, base currency, registration ID, and KYC document, access Organisation Settings or preview your live public webpage profile.
                     </p>
                     <div className="flex flex-wrap items-center gap-3">
                         <Link
@@ -155,10 +174,10 @@ export const Profile = () => {
                             <Eye className="w-3.5 h-3.5 mr-2" /> View Public Webpage Profile
                         </Link>
                         <Link
-                            to="/onboard"
+                            to="/settings"
                             className="inline-flex items-center px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-200 rounded-lg text-xs font-bold transition shadow-sm"
                         >
-                            Go to Organization Settings <ExternalLink className="w-3.5 h-3.5 ml-2" />
+                            Go to Organisation Settings <ExternalLink className="w-3.5 h-3.5 ml-2" />
                         </Link>
                     </div>
                 </div>
@@ -167,6 +186,15 @@ export const Profile = () => {
             {/* Students & Instructors Profile Credentials & Documents */}
             {!isOrg && (
                 <div className="space-y-6">
+                    {/* Personal Printable ID Card with Scannable QR Code */}
+                    <MemberIdCard
+                        user={currentUser}
+                        organizations={organizations}
+                        orgMembers={orgMembers}
+                        courses={courses}
+                        enrollmentRequests={enrollmentRequests}
+                    />
+
                     {/* Master CV / Resume */}
                     <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 space-y-4 shadow-sm">
                         <div className="flex items-center justify-between">
@@ -227,7 +255,7 @@ export const Profile = () => {
                                 </div>
                                 <div>
                                     <h2 className="text-lg font-bold text-slate-900 dark:text-white">Accessibility & Health Accommodations</h2>
-                                    <p className="text-xs text-slate-500 dark:text-slate-400">Universal reading ruler, dyslexia font, color filters, and exam multipliers.</p>
+                                    <p className="text-xs text-slate-500 dark:text-slate-400">Universal reading ruler, dyslexia font, colour filters, and exam multipliers.</p>
                                 </div>
                             </div>
                             <button

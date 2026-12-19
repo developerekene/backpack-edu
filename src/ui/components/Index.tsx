@@ -1,5 +1,5 @@
-import React from "react";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import React, { useEffect } from "react";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import Dashboard from "../pages/Dashboard";
 import ExploreOrgs from "../pages/ExploreOrgs";
 import Events from "../pages/Events";
@@ -29,6 +29,8 @@ import { UniversalAccessibilityModal } from "./accessibility/UniversalAccessibil
 import AboutUs from "../pages/AboutUs";
 import FeatureDetailsPage from "../pages/FeatureDetailsPage";
 import Policy from "../pages/Policy";
+import TermsOfService from "../pages/TermsOfService";
+import Contact from "../pages/Contact";
 import Blog from "../pages/Blog";
 import BlogEditorPage from "../pages/BlogEditorPage";
 import BlogManagePage from "../pages/BlogManagePage";
@@ -42,12 +44,83 @@ import ScrollToTop from "./ScrollToTop";
 import { Notifications } from "../pages/Notifications";
 import { AttendancePage } from "../pages/AttendancePage";
 import { PayrollPage } from "../pages/PayrollPage";
+import { BasicResultsHubPage } from "../pages/BasicResultsHubPage";
+import { HigherEducationHubPage } from "../pages/HigherEducationHubPage";
+import { VerifyReportCardPage } from "../pages/VerifyReportCardPage";
+import NotFound from "../pages/NotFound";
+import { buildLoginRedirectUrl } from "../../lib/authRedirect";
 
 import { SuspendedAccountScreen } from "./SuspendedAccountScreen";
 import { isSuperAdminUser } from "../../lib/approval";
+import {
+  ADSENSE_CLIENT_ID,
+  getRouteSeoMeta,
+  isPublicAdSenseEligiblePath,
+} from "../../lib/publicSeoAndAdsense";
+
+const PublicSeoAndAdSenseManager: React.FC = () => {
+  const location = useLocation();
+  const { currentUser } = useAuth();
+
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof window === "undefined") return;
+    const origin = window.location.origin;
+    const meta = getRouteSeoMeta(location.pathname, origin);
+
+    document.title = meta.title;
+
+    const upsertMeta = (attr: "name" | "property", key: string, content: string) => {
+      let el = document.head.querySelector<HTMLMetaElement>(`meta[${attr}="${key}"]`);
+      if (!el) {
+        el = document.createElement("meta");
+        el.setAttribute(attr, key);
+        document.head.appendChild(el);
+      }
+      el.setAttribute("content", content);
+    };
+
+    upsertMeta("name", "description", meta.description);
+    upsertMeta("name", "robots", meta.robots);
+    upsertMeta("property", "og:title", meta.title);
+    upsertMeta("property", "og:description", meta.description);
+    upsertMeta("property", "og:url", meta.canonicalUrl);
+    upsertMeta("property", "og:type", meta.ogType);
+
+    let canonical = document.head.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!canonical) {
+      canonical = document.createElement("link");
+      canonical.setAttribute("rel", "canonical");
+      document.head.appendChild(canonical);
+    }
+    canonical.setAttribute("href", meta.canonicalUrl);
+
+    const allowAdSense = isPublicAdSenseEligiblePath(location.pathname) && !currentUser;
+    const adMetaSelector = 'meta[name="google-adsense-account"]';
+    const adScriptSelector = 'script[src*="pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"]';
+
+    if (allowAdSense) {
+      upsertMeta("name", "google-adsense-account", ADSENSE_CLIENT_ID);
+      if (!document.head.querySelector(adScriptSelector)) {
+        const script = document.createElement("script");
+        script.async = true;
+        script.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${ADSENSE_CLIENT_ID}`;
+        script.crossOrigin = "anonymous";
+        script.setAttribute("data-backpack-adsense", "true");
+        document.head.appendChild(script);
+      }
+    } else {
+      document.head.querySelectorAll(adMetaSelector).forEach((el) => el.remove());
+      document.head.querySelectorAll(adScriptSelector).forEach((el) => el.remove());
+      document.querySelectorAll(".google-auto-placed, ins.adsbygoogle").forEach((el) => el.remove());
+    }
+  }, [location.pathname, currentUser]);
+
+  return null;
+};
 
 const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
   const { currentUser, firebaseUser, loading } = useAuth();
+  const location = useLocation();
 
   if (loading && !currentUser) {
     return (
@@ -57,8 +130,10 @@ const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
     );
   }
 
-  if (!currentUser && !firebaseUser && !loading)
-    return <Navigate to="/login" replace />;
+  if (!currentUser && !firebaseUser && !loading) {
+    const target = `${location.pathname}${location.search}${location.hash}`;
+    return <Navigate to={buildLoginRedirectUrl(target)} replace />;
+  }
 
   return <>{children}</>;
 };
@@ -81,6 +156,7 @@ const AppShell: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#f8fafd] dark:bg-[#0a1824] text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200">
+      <PublicSeoAndAdSenseManager />
       <Navbar />
       <IncomingLiveClassCallModal />
       <EventReminderWatcher />
@@ -97,6 +173,10 @@ const AppShell: React.FC = () => {
           <Route path="/donate/:courseId" element={<Navigate to="/explore" replace />} />
 
           <Route path="/privacy" element={<PageWrapper><Policy /></PageWrapper>} />
+          <Route path="/terms" element={<PageWrapper><TermsOfService /></PageWrapper>} />
+          <Route path="/terms-of-service" element={<Navigate to="/terms" replace />} />
+          <Route path="/contact" element={<PageWrapper><Contact /></PageWrapper>} />
+          <Route path="/contact-us" element={<Navigate to="/contact" replace />} />
           <Route path="/g/:shortCode" element={<PageWrapper><ShortLiveRedirectPage mode="speaker" /></PageWrapper>} />
           <Route path="/j/:shortCode" element={<PageWrapper><ShortLiveRedirectPage mode="attendee" /></PageWrapper>} />
           <Route path="/live" element={<PageWrapper><LiveRoomPage /></PageWrapper>} />
@@ -143,6 +223,26 @@ const AppShell: React.FC = () => {
                 <PageWrapper><PayrollPage /></PageWrapper>
               </ProtectedRoute>
             }
+          />
+          <Route
+            path="/report-cards"
+            element={
+              <ProtectedRoute>
+                <PageWrapper><BasicResultsHubPage /></PageWrapper>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/higher-ed"
+            element={
+              <ProtectedRoute>
+                <PageWrapper><HigherEducationHubPage /></PageWrapper>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/verify-report"
+            element={<PageWrapper><VerifyReportCardPage /></PageWrapper>}
           />
           <Route
             path="/onboard"
@@ -207,9 +307,9 @@ const AppShell: React.FC = () => {
           <Route path="/events" element={<PageWrapper><Events /></PageWrapper>} />
           <Route path="/events/:eventId" element={<PageWrapper><EventDetailsPage /></PageWrapper>} />
           <Route path="/events/:eventId/register" element={<PageWrapper><EventDetailsPage autoOpenRegister /></PageWrapper>} />
-          <Route path="/blog" element={<PageWrapper><Blog /></PageWrapper>} />
+          <Route path="/journal" element={<PageWrapper><Blog /></PageWrapper>} />
           <Route
-            path="/blog/manage"
+            path="/journal/manage"
             element={
               <ProtectedRoute>
                 <PageWrapper><BlogManagePage /></PageWrapper>
@@ -217,13 +317,26 @@ const AppShell: React.FC = () => {
             }
           />
           <Route
-            path="/blog/create"
+            path="/journal/create"
             element={
               <ProtectedRoute>
                 <PageWrapper><BlogEditorPage /></PageWrapper>
               </ProtectedRoute>
             }
           />
+          <Route
+            path="/journal/edit/:postId"
+            element={
+              <ProtectedRoute>
+                <PageWrapper><BlogEditorPage /></PageWrapper>
+              </ProtectedRoute>
+            }
+          />
+          <Route path="/journal/:postId" element={<PageWrapper><Blog /></PageWrapper>} />
+          {/* Backwards-compatible legacy /blog routes */}
+          <Route path="/blog" element={<Navigate to="/journal" replace />} />
+          <Route path="/blog/manage" element={<Navigate to="/journal/manage" replace />} />
+          <Route path="/blog/create" element={<Navigate to="/journal/create" replace />} />
           <Route
             path="/blog/edit/:postId"
             element={
@@ -233,6 +346,7 @@ const AppShell: React.FC = () => {
             }
           />
           <Route path="/blog/:postId" element={<PageWrapper><Blog /></PageWrapper>} />
+          <Route path="*" element={<PageWrapper><NotFound /></PageWrapper>} />
         </Routes>
       </main>
     </div>

@@ -35,7 +35,16 @@ import {
   Globe,
   Upload,
   Download,
+  QrCode,
 } from "lucide-react";
+import {
+  QrIdScannerModal,
+  type QrScanOutcome,
+} from "./QrIdScannerModal";
+import {
+  buildMemberIdCode,
+  type ParsedMemberScan,
+} from "../../lib/memberIdQr";
 
 interface ClassRollCallModalProps {
   isOpen: boolean;
@@ -184,6 +193,7 @@ export const ClassRollCallModal: React.FC<ClassRollCallModalProps> = ({
 
   // Terminal mode PIN entry & feedback state
   const [terminalPinInput, setTerminalPinInput] = useState("");
+  const [showQrScanner, setShowQrScanner] = useState(false);
   const [terminalFeedback, setTerminalFeedback] = useState<{
     userName: string;
     action: "in" | "out" | "pin_verified" | "ended";
@@ -1218,8 +1228,18 @@ export const ClassRollCallModal: React.FC<ClassRollCallModalProps> = ({
             </div>
           </div>
 
-          {/* Mode Switcher Tabs */}
+          {/* Mode Switcher Tabs + QR Scan */}
           <div className="flex items-center space-x-2 shrink-0">
+            {targetCourse && (
+              <button
+                type="button"
+                onClick={() => setShowQrScanner(true)}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center space-x-1.5 transition whitespace-nowrap cursor-pointer shadow-xs"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                <span>Scan ID QR</span>
+              </button>
+            )}
             <div className="flex items-center space-x-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
               <button
                 type="button"
@@ -1729,7 +1749,7 @@ export const ClassRollCallModal: React.FC<ClassRollCallModalProps> = ({
                     No students in this course register yet.
                   </p>
                   <p className="text-slate-400 text-[11px]">
-                    Online learners enroll automatically, or click{" "}
+                    Online learners enrol automatically, or click{" "}
                     <strong className="text-[#0078d4]">
                       Add Offline Student
                     </strong>{" "}
@@ -1998,7 +2018,7 @@ export const ClassRollCallModal: React.FC<ClassRollCallModalProps> = ({
 
               {filteredStudents.length === 0 ? (
                 <div className="p-6 text-center text-xs text-slate-500 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700">
-                  No enrolled students yet. Switch to Class Roster View to add offline students or enroll learners.
+                  No enrolled students yet. Switch to Class Roster View to add offline students or enrol learners.
                 </div>
               ) : (
                 filteredStudents.map((s) => {
@@ -2195,6 +2215,56 @@ export const ClassRollCallModal: React.FC<ClassRollCallModalProps> = ({
           </>
         )}
       </div>
+
+      <QrIdScannerModal
+        isOpen={showQrScanner}
+        onClose={() => setShowQrScanner(false)}
+        title="Scan Student QR ID Card"
+        subtitle={
+          targetCourse
+            ? `Scan a student's Backpack QR ID card for automatic check-in / check-out in ${targetCourse.title}.`
+            : "Scan a student's Backpack QR ID card for automatic class roll call."
+        }
+        onScanPerson={(parsed: ParsedMemberScan): QrScanOutcome => {
+          const emailLower = parsed.email?.trim().toLowerCase();
+          const codeUpper = parsed.memberCode?.trim().toUpperCase();
+          const matched = courseStudents.find(
+            (s) =>
+              (parsed.userId && s.id === parsed.userId) ||
+              (emailLower && s.email?.trim().toLowerCase() === emailLower) ||
+              (codeUpper &&
+                (buildMemberIdCode(s.id, "student").toUpperCase() === codeUpper ||
+                  s.id.toUpperCase() === codeUpper)),
+          );
+
+          if (!matched) {
+            return {
+              success: false,
+              personName: parsed.name,
+              message: `${parsed.name || parsed.memberCode || "This ID"} is not enrolled on this class roster.`,
+            };
+          }
+
+          const isActive = Boolean(attendanceMap[matched.id]?.activeInClass);
+          if (isActive) {
+            handleTerminalClock(matched, "out");
+            return {
+              success: true,
+              personName: matched.name,
+              actionLabel: "Checked OUT",
+              message: `${matched.name} checked OUT of ${targetCourse?.title || "class"}.`,
+            };
+          }
+
+          handleTerminalClock(matched, "in");
+          return {
+            success: true,
+            personName: matched.name,
+            actionLabel: "Checked IN",
+            message: `${matched.name} checked IN to ${targetCourse?.title || "class"}.`,
+          };
+        }}
+      />
     </div>
   );
 };

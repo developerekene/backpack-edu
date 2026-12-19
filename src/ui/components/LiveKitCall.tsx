@@ -30,6 +30,7 @@ import {
   RoomEvent,
   Track,
   VideoPresets,
+  AudioPresets,
   createLocalAudioTrack,
   createLocalVideoTrack,
   LocalAudioTrack,
@@ -37,7 +38,9 @@ import {
   RemoteParticipant,
   DisconnectReason,
   ConnectionState,
+  ConnectionQuality,
   ConnectionError,
+  type RemoteTrackPublication,
   type TranscriptionSegment,
   type Participant,
 } from 'livekit-client';
@@ -78,9 +81,42 @@ import {
   FileText,
   RectangleHorizontal,
   RectangleVertical,
+  Shield,
+  ShieldCheck,
+  LayoutGrid,
+  Wifi,
+  WifiOff,
+  Smile,
+  Sparkles,
+  Keyboard,
 } from 'lucide-react';
 import { LiveClassRecorder, type LiveClassRecorderHandle } from './LiveClassRecorder';
 import { LiveClassTranscript, type TranscriptEntry } from './LiveClassTranscript';
+import { BreakoutRoomView, type ActiveBreakoutSession } from './BreakoutRoomView';
+import { BreakoutRoomsPanel, BreakoutParticipantPrompt } from './BreakoutRoomsPanel';
+import {
+  assignBreakoutParticipant,
+  checkBreakoutLateJoin,
+  closeBreakoutRooms,
+  computeBreakoutParticipantKey,
+  createEmptyBreakoutState,
+  fetchBreakoutState,
+  findBreakoutRoomForKeys,
+  findMatchingBreakoutManager,
+  getBreakoutCandidateKeys,
+  leaveBreakoutRoomServer,
+  requestBreakoutRoomToken,
+  saveBreakoutPreAssignments,
+  sendBreakoutBroadcast,
+  startBreakoutRound,
+  updateBreakoutManager,
+  type BreakoutAssignmentMode,
+  type BreakoutBroadcastBanner,
+  type BreakoutCallerContext,
+  type BreakoutManagerPersistence,
+  type BreakoutParticipantMeta,
+  type BreakoutSessionState,
+} from '../../lib/breakoutRooms';
 import {
   endLiveClassSessionApi,
   normalizeLiveRoomName,
@@ -106,8 +142,12 @@ import {
   fetchServerWaitingRoom,
   admitServerWaitingRoom,
   rejectServerWaitingRoom,
+  fetchRoomModerators,
+  updateRoomModerator,
+  MAX_LIVE_MODERATORS,
   WEBRTC_ICE_SERVERS,
   type PersistedRoomChatMessage,
+  type RoomModeratorEntry,
 } from '../../lib/webrtcSignaling';
 import {
   TRANSLATION_LANGUAGES,
@@ -136,6 +176,8 @@ import type { EventWaitingParticipant } from '../../types';
 interface LiveKitCallProps {
   roomName: string;
   participantName?: string;
+  participantEmail?: string;
+  participantUserId?: string;
   userRole?: string;
   isHost?: boolean;
   courseId?: string;
@@ -303,7 +345,8 @@ const OrientedParticipantTile: React.FC<{
 const ResponsiveVideoConference: React.FC<{
   cameraOrientation: CameraOrientation;
   syncedProfiles: Record<string, LiveKitSyncedProfile>;
-}> = ({ cameraOrientation, syncedProfiles }) => {
+  layoutMode?: 'auto' | 'grid' | 'spotlight';
+}> = ({ cameraOrientation, syncedProfiles, layoutMode = 'auto' }) => {
   const lastAutoFocusedScreenShareTrack = useRef<TrackReferenceOrPlaceholder | null>(null);
   const tracks = useTracks(
     [
@@ -316,7 +359,26 @@ const ResponsiveVideoConference: React.FC<{
   const screenShareTracks = tracks
     .filter(isTrackReference)
     .filter((track) => track.publication.source === Track.Source.ScreenShare);
-  const focusTrack = usePinnedTracks(layoutContext)?.[0];
+  const pinnedFocusTrack = usePinnedTracks(layoutContext)?.[0];
+  const activeSpeakerTrack = useMemo(() => {
+    const speaking = tracks.find(
+      (t) => t.source === Track.Source.Camera && t.participant.isSpeaking
+    );
+    if (speaking) return speaking;
+    const remoteCam = tracks.find(
+      (t) => t.source === Track.Source.Camera && !t.participant.isLocal
+    );
+    return remoteCam || tracks[0];
+  }, [tracks]);
+  const focusTrack = useMemo(() => {
+    if (layoutMode === 'grid') {
+      return pinnedFocusTrack?.source === Track.Source.ScreenShare ? pinnedFocusTrack : undefined;
+    }
+    if (layoutMode === 'spotlight') {
+      return pinnedFocusTrack || screenShareTracks[0] || activeSpeakerTrack;
+    }
+    return pinnedFocusTrack;
+  }, [layoutMode, pinnedFocusTrack, screenShareTracks, activeSpeakerTrack]);
   const carouselTracks = tracks.filter((track) => !isSameTrackRef(track, focusTrack));
   const focusTrackOrientation = resolveTrackTileOrientation(
     focusTrack,
@@ -351,18 +413,18 @@ const ResponsiveVideoConference: React.FC<{
       lastAutoFocusedScreenShareTrack.current = null;
     }
 
-    if (focusTrack && !isTrackReference(focusTrack)) {
+    if (pinnedFocusTrack && !isTrackReference(pinnedFocusTrack)) {
       const updated = tracks.find(
         (tr) =>
-          tr.participant.identity === focusTrack.participant.identity &&
-          tr.source === focusTrack.source
+          tr.participant.identity === pinnedFocusTrack.participant.identity &&
+          tr.source === pinnedFocusTrack.source
       );
-      if (updated && updated !== focusTrack && isTrackReference(updated)) {
+      if (updated && updated !== pinnedFocusTrack && isTrackReference(updated)) {
         layoutContext.pin.dispatch?.({ msg: 'set_pin', trackReference: updated });
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [screenShareKey, focusTrack?.publication?.trackSid, tracks]);
+  }, [screenShareKey, pinnedFocusTrack?.publication?.trackSid, tracks]);
 
   return (
     <div className="lk-video-conference">
@@ -923,11 +985,11 @@ const LiveKitDomPortalController: React.FC<{
             <button
               type="button"
               onClick={onLeave}
-              className="lk-button !bg-slate-700 hover:!bg-slate-600 !text-white !border !border-slate-600 !rounded-lg !w-8 !p-0 flex items-center justify-center cursor-pointer shrink-0"
-              data-bp-tip="Leave Call"
-              aria-label="Leave call"
+              className="lk-button !bg-amber-500/20 hover:!bg-amber-500/30 !text-red-500 !border !border-amber-400/50 !rounded-lg !w-8 !p-0 flex items-center justify-center cursor-pointer shrink-0"
+              data-bp-tip="Leave Room"
+              aria-label="Leave room"
             >
-              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              <LogOut className="w-3.5 h-3.5 shrink-0 text-red-500" />
             </button>
 
             {canEndCallForEveryone && (
@@ -961,6 +1023,64 @@ interface LiveKitSyncedProfile {
  * Displays all active participants, dynamically updating as people join and leave,
  * showing speaking state, raised hands, mic/cam statuses, and role tags.
  */
+const matchesModeratorEntry = (
+  moderators: RoomModeratorEntry[],
+  ...candidateIds: Array<string | undefined | null>
+): boolean => {
+  if (!moderators.length) return false;
+  const cleanedCandidates = candidateIds
+    .filter((v): v is string => Boolean(v && String(v).trim()))
+    .map((v) => String(v).trim());
+  if (!cleanedCandidates.length) return false;
+  const stripKey = (val: string) =>
+    val.replace(/\s+-\s+[a-z0-9]{4,9}$/i, '').trim().toLowerCase();
+  return moderators.some((mod) => {
+    const modIdLower = mod.id.toLowerCase();
+    const modUserLower = (mod.userId || '').toLowerCase();
+    const modStripped = stripKey(mod.id);
+    return cleanedCandidates.some((cand) => {
+      const candLower = cand.toLowerCase();
+      const candStripped = stripKey(cand);
+      return (
+        candLower === modIdLower ||
+        (Boolean(modUserLower) && candLower === modUserLower) ||
+        (Boolean(modStripped) && Boolean(candStripped) && modStripped === candStripped)
+      );
+    });
+  });
+};
+
+const enforceLiveKitLocalMicMuted = async (room: Room): Promise<void> => {
+  try {
+    await room.localParticipant.setMicrophoneEnabled(false);
+  } catch {
+    /* continue to hard-silence all local mic tracks */
+  }
+  const micPubs = Array.from(room.localParticipant.audioTrackPublications.values()).filter(
+    (pub) => pub.source !== Track.Source.ScreenShareAudio
+  );
+  for (const pub of micPubs) {
+    try {
+      if (pub.track?.mediaStreamTrack) {
+        pub.track.mediaStreamTrack.enabled = false;
+      }
+      if (!pub.isMuted) {
+        await pub.mute();
+      }
+      if (pub.track) {
+        try {
+          pub.track.mediaStreamTrack?.stop();
+        } catch {
+          /* ignore */
+        }
+        await room.localParticipant.unpublishTrack(pub.track, true);
+      }
+    } catch {
+      /* ignore individual track errors */
+    }
+  }
+};
+
 const LiveKitParticipantsPanel: React.FC<{
   isOpen: boolean;
   onClose: () => void;
@@ -971,12 +1091,18 @@ const LiveKitParticipantsPanel: React.FC<{
   handRaisedMap?: Record<string, boolean>;
   isEventCall?: boolean;
   canManageParticipants?: boolean;
+  canAssignModerators?: boolean;
+  canManageScreenShare?: boolean;
+  isLocalModerator?: boolean;
+  moderators?: RoomModeratorEntry[];
+  maxModerators?: number;
   authorizedScreenSharers?: string[];
   waitingParticipants?: EventWaitingParticipant[];
   onAcceptWaitingUser?: (userId: string) => Promise<void> | void;
   onRejectWaitingUser?: (userId: string) => Promise<void> | void;
   onAcceptAllWaiting?: () => Promise<void> | void;
   onToggleScreenShareAuth?: (identity: string, allow: boolean) => void;
+  onToggleModerator?: (identity: string, displayName: string, grant: boolean) => void;
   onMuteParticipant?: (identity: string) => void;
   onVideoOffParticipant?: (identity: string) => void;
   onMuteAllParticipants?: () => void;
@@ -991,12 +1117,18 @@ const LiveKitParticipantsPanel: React.FC<{
   handRaisedMap = {},
   isEventCall = false,
   canManageParticipants = false,
+  canAssignModerators = false,
+  canManageScreenShare = false,
+  isLocalModerator = false,
+  moderators = [],
+  maxModerators = MAX_LIVE_MODERATORS,
   authorizedScreenSharers = [],
   waitingParticipants = [],
   onAcceptWaitingUser,
   onRejectWaitingUser,
   onAcceptAllWaiting,
   onToggleScreenShareAuth,
+  onToggleModerator,
   onMuteParticipant,
   onVideoOffParticipant,
   onMuteAllParticipants,
@@ -1123,25 +1255,36 @@ const LiveKitParticipantsPanel: React.FC<{
       )}
 
       {canManageParticipants && remoteCount > 0 && (
-        <div className="px-3 py-2.5 border-b border-slate-800 bg-slate-950/70 flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onMuteAllParticipants}
-            className="flex-1 px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-[11px] font-bold flex items-center justify-center space-x-1 transition cursor-pointer"
-            title="Mute all participants' microphones"
-          >
-            <MicOff className="w-3.5 h-3.5 shrink-0" />
-            <span>Mute All</span>
-          </button>
-          <button
-            type="button"
-            onClick={onVideoOffAllParticipants}
-            className="flex-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[11px] font-bold flex items-center justify-center space-x-1 transition cursor-pointer"
-            title="Turn off all participants' cameras"
-          >
-            <VideoOff className="w-3.5 h-3.5 shrink-0" />
-            <span>Videos Off</span>
-          </button>
+        <div className="px-3 py-2.5 border-b border-slate-800 bg-slate-950/70 space-y-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onMuteAllParticipants}
+              className="flex-1 px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-[11px] font-bold flex items-center justify-center space-x-1 transition cursor-pointer"
+              title="Mute all participants' microphones"
+            >
+              <MicOff className="w-3.5 h-3.5 shrink-0" />
+              <span>Mute All</span>
+            </button>
+            <button
+              type="button"
+              onClick={onVideoOffAllParticipants}
+              className="flex-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[11px] font-bold flex items-center justify-center space-x-1 transition cursor-pointer"
+              title="Turn off all participants' cameras"
+            >
+              <VideoOff className="w-3.5 h-3.5 shrink-0" />
+              <span>Videos Off</span>
+            </button>
+          </div>
+          {canAssignModerators && (
+            <div className="flex items-center justify-between text-[10px] text-slate-400 px-0.5">
+              <span className="inline-flex items-center gap-1 text-sky-300 font-semibold">
+                <ShieldCheck className="w-3 h-3" />
+                <span>Moderators: {moderators.length}/{maxModerators}</span>
+              </span>
+              <span>Tap shield on a participant</span>
+            </div>
+          )}
         </div>
       )}
 
@@ -1204,6 +1347,12 @@ const LiveKitParticipantsPanel: React.FC<{
 
           const isAuthorizedSharer = authorizedScreenSharers.includes(p.identity);
           const participantHasDefaultShare = isSpeaker || isLead;
+          const isParticipantMod =
+            !isLead &&
+            (p.isLocal ? isLocalModerator : matchesModeratorEntry(moderators, p.identity, p.name));
+          const canMuteThisParticipant =
+            canManageParticipants && !p.isLocal && (canAssignModerators || !isLead);
+          const moderatorLimitReached = !isParticipantMod && moderators.length >= maxModerators;
           const isHandRaised = p.isLocal ? localHandRaised : Boolean(handRaisedMap[p.identity]);
           const isSpeakingNow = Boolean(p.isSpeaking);
 
@@ -1226,6 +1375,8 @@ const LiveKitParticipantsPanel: React.FC<{
                       ? 'bg-purple-600 text-white shadow-xs'
                       : isLead
                       ? 'bg-blue-600 text-white shadow-xs'
+                      : isParticipantMod
+                      ? 'bg-sky-600 text-white shadow-xs'
                       : isGuest
                       ? 'bg-emerald-600 text-white shadow-xs'
                       : 'bg-slate-700 text-slate-200'
@@ -1264,6 +1415,12 @@ const LiveKitParticipantsPanel: React.FC<{
                         {isEventCall ? 'Attendee' : 'Learner'}
                       </span>
                     )}
+                    {isParticipantMod && (
+                      <span className="px-1.5 py-0.2 bg-sky-500/20 text-sky-300 border border-sky-500/40 rounded text-[9px] font-bold inline-flex items-center gap-0.5">
+                        <ShieldCheck className="w-2.5 h-2.5" />
+                        <span>Moderator</span>
+                      </span>
+                    )}
                     {!participantHasDefaultShare && isAuthorizedSharer && (
                       <span className="px-1.5 py-0.2 bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 rounded text-[9px] font-bold">
                         Presenter
@@ -1280,9 +1437,32 @@ const LiveKitParticipantsPanel: React.FC<{
               </div>
 
               <div className="flex items-center space-x-1 shrink-0">
-                {canManageParticipants && !p.isLocal ? (
+                {canMuteThisParticipant ? (
                   <>
-                    {!participantHasDefaultShare && onToggleScreenShareAuth && (
+                    {canAssignModerators && !isLead && onToggleModerator && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleModerator(p.identity, nameToDisplay, !isParticipantMod)}
+                        disabled={moderatorLimitReached}
+                        title={
+                          isParticipantMod
+                            ? `Remove Moderator access from ${nameToDisplay}`
+                            : moderatorLimitReached
+                            ? `Maximum ${maxModerators} moderators reached`
+                            : `Make ${nameToDisplay} a Moderator (waiting room + mute/video controls)`
+                        }
+                        className={`p-1.5 rounded-lg border transition ${
+                          isParticipantMod
+                            ? 'bg-sky-500/25 hover:bg-red-500/20 border-sky-400/60 hover:border-red-500/40 text-sky-300 hover:text-red-300 cursor-pointer'
+                            : moderatorLimitReached
+                            ? 'bg-slate-900 border-slate-800 text-slate-600 cursor-not-allowed'
+                            : 'bg-slate-900 hover:bg-sky-500/20 border-slate-800 hover:border-sky-500/40 text-slate-400 hover:text-sky-300 cursor-pointer'
+                        }`}
+                      >
+                        {isParticipantMod ? <ShieldCheck className="w-3.5 h-3.5" /> : <Shield className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
+                    {canManageScreenShare && !participantHasDefaultShare && onToggleScreenShareAuth && (
                       <button
                         type="button"
                         onClick={() => onToggleScreenShareAuth(p.identity, !isAuthorizedSharer)}
@@ -1551,6 +1731,15 @@ const InvitePeopleModal: React.FC<{
  * Automatically calls `room.startAudio()` on any touch/pointer/key gesture and shows
  * a prominent tap-to-enable audio banner whenever `canPlaybackAudio` is blocked.
  */
+const isHostModeratorMediaOffNotice = (msg: string | null): boolean => {
+  if (!msg) return false;
+  const lower = msg.toLowerCase();
+  return (
+    (lower.startsWith('the host ') || lower.startsWith('a moderator ')) &&
+    (lower.includes('muted your microphone') || lower.includes('turned off your camera'))
+  );
+};
+
 const MobileAudioPlaybackGuard: React.FC<{
   mediaWarning: string | null;
   onDismissMediaWarning: () => void;
@@ -1647,8 +1836,21 @@ const MobileAudioPlaybackGuard: React.FC<{
   if (canPlayAudio && !mediaWarning) return null;
 
   const lowerWarning = (mediaWarning || '').toLowerCase();
-  const showMicAllowBtn = lowerWarning.includes('microphone') || lowerWarning.includes('mic');
-  const showCamAllowBtn = lowerWarning.includes('camera');
+  const isHostModNotice = isHostModeratorMediaOffNotice(mediaWarning);
+  const isPermissionOrDeviceIssue =
+    lowerWarning.includes('permission') ||
+    lowerWarning.includes('blocked') ||
+    lowerWarning.includes('allow mic') ||
+    lowerWarning.includes('allow camera') ||
+    lowerWarning.includes('listen-only') ||
+    lowerWarning.includes('not detected') ||
+    lowerWarning.includes('denied');
+  const showMicAllowBtn =
+    !isHostModNotice &&
+    isPermissionOrDeviceIssue &&
+    (lowerWarning.includes('microphone') || lowerWarning.includes('mic'));
+  const showCamAllowBtn =
+    !isHostModNotice && isPermissionOrDeviceIssue && lowerWarning.includes('camera');
 
   return (
     <div className="absolute top-3 inset-x-3 z-40 flex flex-col items-center gap-2 pointer-events-none">
@@ -1750,6 +1952,7 @@ const LARGE_CALL_RESERVE_THRESHOLD = 50;
 const LiveKitRoomController: React.FC<{
   initialAudioEnabled: boolean;
   initialVideoEnabled: boolean;
+  isMutedRef: React.MutableRefObject<boolean>;
   preCapturedAudioTrackRef: React.MutableRefObject<LocalAudioTrack | null>;
   preCapturedVideoTrackRef: React.MutableRefObject<LocalVideoTrack | null>;
   preCaptureAudioPromiseRef: React.MutableRefObject<Promise<LocalAudioTrack | null> | null>;
@@ -1758,6 +1961,8 @@ const LiveKitRoomController: React.FC<{
   localProfile: LiveKitSyncedProfile;
   localHandRaised: boolean;
   canManageParticipants: boolean;
+  canAssignModerators: boolean;
+  roomModerators: RoomModeratorEntry[];
   isSpeakerRole: boolean;
   canShareScreen: boolean;
   authorizedScreenSharers: string[];
@@ -1769,6 +1974,7 @@ const LiveKitRoomController: React.FC<{
     targetIdentity?: string | null;
     allowed?: boolean;
   }) => void;
+  onModeratorsReceived?: (moderators: RoomModeratorEntry[]) => void;
   onCaptionReceived?: (caption: {
     id?: string;
     identity: string;
@@ -1780,12 +1986,17 @@ const LiveKitRoomController: React.FC<{
     fromLiveKitStt?: boolean;
   }) => void;
   onChatReceived?: (msg: ChatMessage) => void;
+  onReactionReceived?: (reaction: { id: string; emoji: string; senderName: string }) => void;
+  onConnectionQualityChanged?: (quality: ConnectionQuality) => void;
+  onReconnectingStateChange?: (isReconnecting: boolean) => void;
+  audioOnlyMode?: boolean;
   onRoomEndedSignal: () => void;
   onMediaWarning: (warning: string) => void;
   onLocalMediaStateChange?: (state: { isMuted: boolean; isVideoOff: boolean; isScreenSharing?: boolean }) => void;
 }> = ({
   initialAudioEnabled,
   initialVideoEnabled,
+  isMutedRef,
   preCapturedAudioTrackRef,
   preCapturedVideoTrackRef,
   preCaptureAudioPromiseRef,
@@ -1794,6 +2005,8 @@ const LiveKitRoomController: React.FC<{
   localProfile,
   localHandRaised,
   canManageParticipants,
+  canAssignModerators,
+  roomModerators,
   isSpeakerRole,
   canShareScreen,
   authorizedScreenSharers,
@@ -1801,8 +2014,13 @@ const LiveKitRoomController: React.FC<{
   onHandStateReceived,
   onParticipantLeft,
   onScreenShareAuthReceived,
+  onModeratorsReceived,
   onCaptionReceived,
   onChatReceived,
+  onReactionReceived,
+  onConnectionQualityChanged,
+  onReconnectingStateChange,
+  audioOnlyMode = false,
   onRoomEndedSignal,
   onMediaWarning,
   onLocalMediaStateChange,
@@ -1816,14 +2034,21 @@ const LiveKitRoomController: React.FC<{
   const onHandStateReceivedRef = useRef(onHandStateReceived);
   const onParticipantLeftRef = useRef(onParticipantLeft);
   const onScreenShareAuthReceivedRef = useRef(onScreenShareAuthReceived);
+  const onModeratorsReceivedRef = useRef(onModeratorsReceived);
   const onCaptionReceivedRef = useRef(onCaptionReceived);
   const onChatReceivedRef = useRef(onChatReceived);
+  const onReactionReceivedRef = useRef(onReactionReceived);
+  const onConnectionQualityChangedRef = useRef(onConnectionQualityChanged);
+  const onReconnectingStateChangeRef = useRef(onReconnectingStateChange);
+  const audioOnlyModeRef = useRef(audioOnlyMode);
   const onRoomEndedSignalRef = useRef(onRoomEndedSignal);
   const onMediaWarningRef = useRef(onMediaWarning);
   const onLocalMediaStateChangeRef = useRef(onLocalMediaStateChange);
   const localProfileRef = useRef(localProfile);
   const localHandRaisedRef = useRef(localHandRaised);
   const canManageParticipantsRef = useRef(canManageParticipants);
+  const canAssignModeratorsRef = useRef(canAssignModerators);
+  const roomModeratorsRef = useRef(roomModerators);
   const isSpeakerRoleRef = useRef(isSpeakerRole);
   const canShareScreenRef = useRef(canShareScreen);
   const authorizedScreenSharersRef = useRef(authorizedScreenSharers);
@@ -1833,14 +2058,21 @@ const LiveKitRoomController: React.FC<{
     onHandStateReceivedRef.current = onHandStateReceived;
     onParticipantLeftRef.current = onParticipantLeft;
     onScreenShareAuthReceivedRef.current = onScreenShareAuthReceived;
+    onModeratorsReceivedRef.current = onModeratorsReceived;
     onCaptionReceivedRef.current = onCaptionReceived;
     onChatReceivedRef.current = onChatReceived;
+    onReactionReceivedRef.current = onReactionReceived;
+    onConnectionQualityChangedRef.current = onConnectionQualityChanged;
+    onReconnectingStateChangeRef.current = onReconnectingStateChange;
+    audioOnlyModeRef.current = audioOnlyMode;
     onRoomEndedSignalRef.current = onRoomEndedSignal;
     onMediaWarningRef.current = onMediaWarning;
     onLocalMediaStateChangeRef.current = onLocalMediaStateChange;
     localProfileRef.current = localProfile;
     localHandRaisedRef.current = localHandRaised;
     canManageParticipantsRef.current = canManageParticipants;
+    canAssignModeratorsRef.current = canAssignModerators;
+    roomModeratorsRef.current = roomModerators;
     isSpeakerRoleRef.current = isSpeakerRole;
     canShareScreenRef.current = canShareScreen;
     authorizedScreenSharersRef.current = authorizedScreenSharers;
@@ -1849,18 +2081,41 @@ const LiveKitRoomController: React.FC<{
     onHandStateReceived,
     onParticipantLeft,
     onScreenShareAuthReceived,
+    onModeratorsReceived,
     onCaptionReceived,
     onChatReceived,
+    onReactionReceived,
+    onConnectionQualityChanged,
+    onReconnectingStateChange,
+    audioOnlyMode,
     onRoomEndedSignal,
     onMediaWarning,
     onLocalMediaStateChange,
     localProfile,
     localHandRaised,
     canManageParticipants,
+    canAssignModerators,
+    roomModerators,
     isSpeakerRole,
     canShareScreen,
     authorizedScreenSharers,
   ]);
+
+  // Apply Audio-Only Data Saver mode to remote camera subscriptions without touching audio or screen shares
+  useEffect(() => {
+    if (!room || room.state !== ConnectionState.Connected) return;
+    for (const remote of room.remoteParticipants.values()) {
+      for (const pub of remote.videoTrackPublications.values()) {
+        if (pub.source === Track.Source.Camera) {
+          try {
+            pub.setSubscribed(!audioOnlyMode);
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    }
+  }, [room, audioOnlyMode]);
 
   useEffect(() => {
     if (!room || room.state !== ConnectionState.Connected) return;
@@ -2037,8 +2292,17 @@ const LiveKitRoomController: React.FC<{
         disposed ||
         room.state !== ConnectionState.Connected ||
         initialAudioEnabled === false ||
+        isMutedRef.current ||
         hasPublishedAudioRef.current
       ) {
+        if (isMutedRef.current) {
+          if (preCapturedAudioTrackRef.current) {
+            preCapturedAudioTrackRef.current.stop();
+            preCapturedAudioTrackRef.current = null;
+          }
+          preCaptureAudioPromiseRef.current?.then((t) => t?.stop()).catch(() => {});
+          preCaptureAudioPromiseRef.current = null;
+        }
         return;
       }
       const existingMic = room.localParticipant.getTrackPublication(Track.Source.Microphone);
@@ -2060,7 +2324,7 @@ const LiveKitRoomController: React.FC<{
         track?.stop();
         return;
       }
-      if (disposed || room.state !== ConnectionState.Connected) {
+      if (disposed || room.state !== ConnectionState.Connected || isMutedRef.current) {
         track.stop();
         return;
       }
@@ -2070,6 +2334,9 @@ const LiveKitRoomController: React.FC<{
           source: Track.Source.Microphone,
         });
         hasPublishedAudioRef.current = true;
+        if (isMutedRef.current) {
+          await enforceLiveKitLocalMicMuted(room);
+        }
       } catch (err) {
         track.stop();
         if (!disposed && room.state === ConnectionState.Connected && !(err instanceof ConnectionError)) {
@@ -2130,7 +2397,8 @@ const LiveKitRoomController: React.FC<{
         !hasAppliedLargeCallReserveRef.current
       ) {
         hasAppliedLargeCallReserveRef.current = true;
-        room.localParticipant.setMicrophoneEnabled(false).catch(() => {});
+        isMutedRef.current = true;
+        void enforceLiveKitLocalMicMuted(room);
         room.localParticipant.setCameraEnabled(false).catch(() => {});
         onMediaWarningRef.current(
           'Large call mode active: your microphone and camera are turned off by default. You can turn them back on anytime.'
@@ -2220,7 +2488,7 @@ const LiveKitRoomController: React.FC<{
       }
       broadcastLocalHandState();
       if (
-        canManageParticipantsRef.current &&
+        canAssignModeratorsRef.current &&
         authorizedScreenSharersRef.current.length > 0 &&
         room.state === ConnectionState.Connected
       ) {
@@ -2231,6 +2499,23 @@ const LiveKitRoomController: React.FC<{
           });
           room.localParticipant
             .publishData(new TextEncoder().encode(authPacket), { reliable: true })
+            .catch(() => {});
+        } catch {
+          /* ignore */
+        }
+      }
+      if (
+        canAssignModeratorsRef.current &&
+        roomModeratorsRef.current.length > 0 &&
+        room.state === ConnectionState.Connected
+      ) {
+        try {
+          const modPacket = JSON.stringify({
+            kind: 'bp-moderators-sync',
+            moderators: roomModeratorsRef.current,
+          });
+          room.localParticipant
+            .publishData(new TextEncoder().encode(modPacket), { reliable: true })
             .catch(() => {});
         } catch {
           /* ignore */
@@ -2249,12 +2534,54 @@ const LiveKitRoomController: React.FC<{
       unlockAudioElements();
     };
 
+    const handleTrackPublished = (pub: RemoteTrackPublication) => {
+      if (audioOnlyModeRef.current && pub.source === Track.Source.Camera) {
+        try {
+          pub.setSubscribed(false);
+        } catch {
+          /* ignore */
+        }
+      }
+    };
+
+    const handleConnectionQualityChanged = (quality: ConnectionQuality, participant: Participant) => {
+      if (disposed) return;
+      if (participant === room.localParticipant || participant?.isLocal) {
+        onConnectionQualityChangedRef.current?.(quality);
+      }
+    };
+
+    const handleReconnecting = () => {
+      if (disposed) return;
+      onReconnectingStateChangeRef.current?.(true);
+    };
+
+    const handleReconnected = () => {
+      if (disposed) return;
+      onReconnectingStateChangeRef.current?.(false);
+      onConnectionQualityChangedRef.current?.(room.localParticipant.connectionQuality);
+    };
+
     const handleLocalMediaEvent = (_pub?: unknown, participant?: unknown) => {
       if (participant && participant !== room.localParticipant) {
         return;
       }
       if (!canShareScreenRef.current && room.localParticipant.isScreenShareEnabled) {
         room.localParticipant.setScreenShareEnabled(false).then(syncLocalMediaState).catch(() => {});
+      }
+      // Whenever the local mic is reported muted/disabled, hard-disable & stop any lingering mic MediaStreamTrack
+      if (!room.localParticipant.isMicrophoneEnabled) {
+        for (const pub of room.localParticipant.audioTrackPublications.values()) {
+          if (pub.source === Track.Source.ScreenShareAudio) continue;
+          if (pub.track?.mediaStreamTrack && pub.track.mediaStreamTrack.readyState === 'live') {
+            pub.track.mediaStreamTrack.enabled = false;
+            try {
+              pub.track.mediaStreamTrack.stop();
+            } catch {
+              /* ignore */
+            }
+          }
+        }
       }
       syncLocalMediaState();
     };
@@ -2332,9 +2659,29 @@ const LiveKitRoomController: React.FC<{
           isGuestSpeaker?: boolean;
           isGuest?: boolean;
           cameraOrientation?: CameraOrientation;
+          moderators?: RoomModeratorEntry[];
+          senderIsHost?: boolean;
+          senderRole?: string;
+          emoji?: string;
+          senderName?: string;
         };
         if (parsed.kind === 'bp-room-ended') {
           onRoomEndedSignalRef.current();
+          return;
+        }
+        if (parsed.kind === 'bp-reaction' && parsed.emoji) {
+          onReactionReceivedRef.current?.({
+            id: parsed.id || `rx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            emoji: String(parsed.emoji).slice(0, 8),
+            senderName:
+              parsed.senderName ||
+              stripParticipantIdentitySuffix(participant?.name || participant?.identity || 'Participant') ||
+              'Participant',
+          });
+          return;
+        }
+        if (parsed.kind === 'bp-moderators-sync' && Array.isArray(parsed.moderators)) {
+          onModeratorsReceivedRef.current?.(parsed.moderators);
           return;
         }
         if (parsed.kind === 'bp-screenshare-auth') {
@@ -2346,27 +2693,36 @@ const LiveKitRoomController: React.FC<{
           return;
         }
         if (parsed.kind === 'bp-host-media-control') {
-          if (
-            !canManageParticipantsRef.current &&
-            (parsed.applyToAll || parsed.targetIdentity === room.localParticipant.identity)
-          ) {
+          const isTargetMe = parsed.applyToAll || parsed.targetIdentity === room.localParticipant.identity;
+          const isExemptFromSender =
+            canAssignModeratorsRef.current ||
+            (!parsed.senderIsHost && canManageParticipantsRef.current && parsed.applyToAll);
+          if (!isExemptFromSender && isTargetMe) {
+            const actorLabel = parsed.senderRole === 'Moderator' ? 'A moderator' : 'The host';
             if (parsed.muteAudio) {
-              room.localParticipant.setMicrophoneEnabled(false).then(syncLocalMediaState).catch(() => {});
+              isMutedRef.current = true;
+              if (preCapturedAudioTrackRef.current) {
+                preCapturedAudioTrackRef.current.stop();
+                preCapturedAudioTrackRef.current = null;
+              }
+              preCaptureAudioPromiseRef.current?.then((t) => t?.stop()).catch(() => {});
+              preCaptureAudioPromiseRef.current = null;
+              enforceLiveKitLocalMicMuted(room).then(syncLocalMediaState).catch(() => {});
             }
             if (parsed.turnOffVideo) {
               room.localParticipant.setCameraEnabled(false).then(syncLocalMediaState).catch(() => {});
             }
             if (parsed.muteAudio && parsed.turnOffVideo) {
               onMediaWarningRef.current(
-                'The host muted your microphone and turned off your camera. You can turn them back on anytime.'
+                `${actorLabel} muted your microphone and turned off your camera. You can turn them back on anytime.`
               );
             } else if (parsed.muteAudio) {
               onMediaWarningRef.current(
-                'The host muted your microphone. You can turn it back on anytime.'
+                `${actorLabel} muted your microphone. You can turn it back on anytime.`
               );
             } else if (parsed.turnOffVideo) {
               onMediaWarningRef.current(
-                'The host turned off your camera. You can turn it back on anytime.'
+                `${actorLabel} turned off your camera. You can turn it back on anytime.`
               );
             }
           }
@@ -2442,6 +2798,10 @@ const LiveKitRoomController: React.FC<{
     room.on(RoomEvent.ParticipantConnected, handleParticipantConnected);
     room.on(RoomEvent.ParticipantDisconnected, handleParticipantDisconnected);
     room.on(RoomEvent.TrackSubscribed, handleTrackSubscribed);
+    room.on(RoomEvent.TrackPublished, handleTrackPublished);
+    room.on(RoomEvent.ConnectionQualityChanged, handleConnectionQualityChanged);
+    room.on(RoomEvent.Reconnecting, handleReconnecting);
+    room.on(RoomEvent.Reconnected, handleReconnected);
     room.on(RoomEvent.DataReceived, handleDataReceived);
     room.on(RoomEvent.TranscriptionReceived, handleTranscriptionReceived);
     room.on(RoomEvent.TrackMuted, handleLocalMediaEvent);
@@ -2451,6 +2811,7 @@ const LiveKitRoomController: React.FC<{
 
     if (room.state === ConnectionState.Connected) {
       handleConnected();
+      onConnectionQualityChangedRef.current?.(room.localParticipant.connectionQuality);
     }
 
     return () => {
@@ -2461,6 +2822,10 @@ const LiveKitRoomController: React.FC<{
       room.off(RoomEvent.ParticipantConnected, handleParticipantConnected);
       room.off(RoomEvent.ParticipantDisconnected, handleParticipantDisconnected);
       room.off(RoomEvent.TrackSubscribed, handleTrackSubscribed);
+      room.off(RoomEvent.TrackPublished, handleTrackPublished);
+      room.off(RoomEvent.ConnectionQualityChanged, handleConnectionQualityChanged);
+      room.off(RoomEvent.Reconnecting, handleReconnecting);
+      room.off(RoomEvent.Reconnected, handleReconnected);
       room.off(RoomEvent.DataReceived, handleDataReceived);
       room.off(RoomEvent.TranscriptionReceived, handleTranscriptionReceived);
       room.off(RoomEvent.TrackMuted, handleLocalMediaEvent);
@@ -2472,6 +2837,7 @@ const LiveKitRoomController: React.FC<{
     room,
     initialAudioEnabled,
     initialVideoEnabled,
+    isMutedRef,
     preCapturedAudioTrackRef,
     preCapturedVideoTrackRef,
     preCaptureAudioPromiseRef,
@@ -2816,6 +3182,8 @@ const RemoteVideoTile: React.FC<{
 export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   roomName,
   participantName = 'Guest Learner',
+  participantEmail,
+  participantUserId,
   userRole = 'student',
   isHost = false,
   courseId,
@@ -2824,8 +3192,8 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   eventTitle,
   onClose,
   onLeaveOnly,
-  initialVideoEnabled = true,
-  initialAudioEnabled = true,
+  initialVideoEnabled = false,
+  initialAudioEnabled = false,
   isGuestSpeaker = false,
   waitingParticipants = [],
   onAcceptWaitingUser,
@@ -2840,13 +3208,16 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const [resolvedWsUrl, setResolvedWsUrl] = useState<string | null>(null);
   const [useLiveKitRoom, setUseLiveKitRoom] = useState<boolean>(true);
   const [sessionAccessError, setSessionAccessError] = useState<string | null>(null);
+  const [isDuplicateJoinBlocked, setIsDuplicateJoinBlocked] = useState<boolean>(false);
+  const [callIssue, setCallIssue] = useState<{
+    title: string;
+    message: string;
+    fixHint: string;
+  } | null>(null);
   const [callEndedByHostNotice, setCallEndedByHostNotice] = useState<boolean>(false);
-  const [callEndedReason, setCallEndedReason] = useState<'host' | 'schedule_expired'>('host');
-  const [callEndedRedirectSeconds, setCallEndedRedirectSeconds] = useState<number>(60);
   const [scheduleWarningSecondsLeft, setScheduleWarningSecondsLeft] = useState<number | null>(null);
   const hasPlayedScheduleWarningBeepRef = useRef<boolean>(false);
   const hasTriggeredScheduleEndRef = useRef<boolean>(false);
-  const scheduleEndClassForEveryoneRef = useRef<() => Promise<void>>(async () => {});
   const onCloseRef = useRef(onClose);
   const onLeaveOnlyRef = useRef(onLeaveOnly);
   const onHostEndedCallRef = useRef(onHostEndedCall);
@@ -2860,6 +3231,14 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     onHostEndedCallRef.current = onHostEndedCall;
   }, [onHostEndedCall]);
   const [mediaDeviceWarning, setMediaDeviceWarning] = useState<string | null>(null);
+  const [mediaWarningNonce, setMediaWarningNonce] = useState<number>(0);
+  useEffect(() => {
+    if (!isHostModeratorMediaOffNotice(mediaDeviceWarning)) return;
+    const timer = window.setTimeout(() => {
+      setMediaDeviceWarning(null);
+    }, 15_000);
+    return () => window.clearTimeout(timer);
+  }, [mediaDeviceWarning, mediaWarningNonce]);
   const [selectedMicPreset, setSelectedMicPreset] = useState<MicAudioPreset>('default');
   const [selectedCameraPreset, setSelectedCameraPreset] = useState<CameraPreset>('front');
   const [cameraOrientation, setCameraOrientation] = useState<CameraOrientation>(() =>
@@ -2872,7 +3251,48 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const [openDeviceMenu, setOpenDeviceMenu] = useState<'mic' | 'camera' | null>(null);
   const [isNativeAudioBlocked, setIsNativeAudioBlocked] = useState<boolean>(false);
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState<boolean>(false);
-  const [sessionInstanceId] = useState<string>(() => Math.random().toString(36).substring(2, 10));
+  const [hostTemporarilyAway, setHostTemporarilyAway] = useState<boolean>(false);
+  const [lkConnectionQuality, setLkConnectionQuality] = useState<ConnectionQuality>(ConnectionQuality.Unknown);
+  const [isLkReconnecting, setIsLkReconnecting] = useState<boolean>(false);
+  const [isBrowserOffline, setIsBrowserOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine === false : false
+  );
+  const [networkRttMs, setNetworkRttMs] = useState<number | null>(null);
+  const [networkDownlinkMbps, setNetworkDownlinkMbps] = useState<number | null>(null);
+  const [networkEffectiveType, setNetworkEffectiveType] = useState<string | null>(null);
+  const [consecutiveSlowPings, setConsecutiveSlowPings] = useState<number>(0);
+  const [dismissedLowInternetLevel, setDismissedLowInternetLevel] = useState<'none' | 'weak' | 'critical'>('none');
+  const [audioOnlyMode, setAudioOnlyMode] = useState<boolean>(false);
+  const [noiseSuppressionEnabled, setNoiseSuppressionEnabled] = useState<boolean>(true);
+  const [stageLayoutMode, setStageLayoutMode] = useState<'auto' | 'grid' | 'spotlight'>('auto');
+  const [floatingReactions, setFloatingReactions] = useState<
+    Array<{ id: string; emoji: string; senderName: string; leftPct: number }>
+  >([]);
+  const [isReactionPickerOpen, setIsReactionPickerOpen] = useState<boolean>(false);
+  const [isNetworkMenuOpen, setIsNetworkMenuOpen] = useState<boolean>(false);
+  const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState<boolean>(false);
+  const [isPushToTalkActive, setIsPushToTalkActive] = useState<boolean>(false);
+  const reactionPickerRef = useRef<HTMLDivElement>(null);
+  const networkMenuRef = useRef<HTMLDivElement>(null);
+  const pttUnmutedBySpaceRef = useRef<boolean>(false);
+  const reactionTimersRef = useRef<Set<number>>(new Set());
+  const [sessionInstanceId] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const storageKey = 'bp_live_tab_session_id';
+        const existing = window.sessionStorage.getItem(storageKey);
+        if (existing && /^[a-z0-9]{6,16}$/i.test(existing)) {
+          return existing;
+        }
+        const created = Math.random().toString(36).substring(2, 10);
+        window.sessionStorage.setItem(storageKey, created);
+        return created;
+      } catch {
+        /* ignore sessionStorage access errors */
+      }
+    }
+    return Math.random().toString(36).substring(2, 10);
+  });
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [liveKitProfiles, setLiveKitProfiles] = useState<Record<string, LiveKitSyncedProfile>>({});
   const [lkParticipantCount, setLkParticipantCount] = useState<number>(1);
@@ -2891,17 +3311,30 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     useLiveKitRoomRef.current = useLiveKitRoom;
   }, [useLiveKitRoom]);
   useEffect(() => {
-    if (!isMoreMenuOpen) return;
+    if (!isMoreMenuOpen && !isReactionPickerOpen && !isNetworkMenuOpen) return;
     const handleOutside = (e: MouseEvent) => {
       const target = e.target as Node;
-      const inLk = liveKitMoreMenuRef.current?.contains(target);
-      const inNative = nativeMoreMenuRef.current?.contains(target);
-      if (!inLk && !inNative) {
-        setIsMoreMenuOpen(false);
+      if (isMoreMenuOpen) {
+        const inLk = liveKitMoreMenuRef.current?.contains(target);
+        const inNative = nativeMoreMenuRef.current?.contains(target);
+        if (!inLk && !inNative) {
+          setIsMoreMenuOpen(false);
+        }
+      }
+      if (isReactionPickerOpen && !reactionPickerRef.current?.contains(target)) {
+        setIsReactionPickerOpen(false);
+      }
+      if (isNetworkMenuOpen && !networkMenuRef.current?.contains(target)) {
+        setIsNetworkMenuOpen(false);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsMoreMenuOpen(false);
+      if (e.key === 'Escape') {
+        setIsMoreMenuOpen(false);
+        setIsReactionPickerOpen(false);
+        setIsNetworkMenuOpen(false);
+        setIsShortcutsModalOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleEsc);
@@ -2909,7 +3342,117 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [isMoreMenuOpen]);
+  }, [isMoreMenuOpen, isReactionPickerOpen, isNetworkMenuOpen]);
+
+  // Cleanup any pending floating reaction timers on unmount
+  useEffect(() => {
+    const timers = reactionTimersRef.current;
+    return () => {
+      timers.forEach((id) => window.clearTimeout(id));
+      timers.clear();
+    };
+  }, []);
+
+  // Proactive multi-signal network health monitor (warns users BEFORE their connection dies)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => setIsBrowserOffline(false);
+    const handleOffline = () => setIsBrowserOffline(true);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    type BrowserNetworkConnection = EventTarget & {
+      effectiveType?: string;
+      downlink?: number;
+      rtt?: number;
+      saveData?: boolean;
+    };
+    const navConn = (navigator as Navigator & { connection?: BrowserNetworkConnection }).connection;
+    const syncNavConnection = () => {
+      if (!navConn) return;
+      setNetworkEffectiveType(typeof navConn.effectiveType === 'string' ? navConn.effectiveType : null);
+      setNetworkDownlinkMbps(typeof navConn.downlink === 'number' ? navConn.downlink : null);
+      if (typeof navConn.rtt === 'number' && navConn.rtt > 0) {
+        setNetworkRttMs((prev) => (prev === null ? navConn.rtt! : prev));
+      }
+    };
+    syncNavConnection();
+    navConn?.addEventListener?.('change', syncNavConnection);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      navConn?.removeEventListener?.('change', syncNavConnection);
+    };
+  }, []);
+
+  const networkHealthLevel: 'offline' | 'critical' | 'weak' | 'good' | 'excellent' = useMemo(() => {
+    if (isBrowserOffline) return 'offline';
+    if (
+      isLkReconnecting ||
+      lkConnectionQuality === ConnectionQuality.Lost ||
+      (networkRttMs !== null && networkRttMs >= 1100) ||
+      consecutiveSlowPings >= 3
+    ) {
+      return 'critical';
+    }
+    if (
+      lkConnectionQuality === ConnectionQuality.Poor ||
+      (networkRttMs !== null && networkRttMs >= 450) ||
+      consecutiveSlowPings >= 2 ||
+      networkEffectiveType === 'slow-2g' ||
+      networkEffectiveType === '2g' ||
+      (networkDownlinkMbps !== null && networkDownlinkMbps > 0 && networkDownlinkMbps < 0.8)
+    ) {
+      return 'weak';
+    }
+    if (
+      lkConnectionQuality === ConnectionQuality.Excellent ||
+      (networkRttMs !== null && networkRttMs < 150)
+    ) {
+      return 'excellent';
+    }
+    return 'good';
+  }, [
+    isBrowserOffline,
+    isLkReconnecting,
+    lkConnectionQuality,
+    networkRttMs,
+    consecutiveSlowPings,
+    networkEffectiveType,
+    networkDownlinkMbps,
+  ]);
+
+  // Reset warning dismissal once connection stabilizes back to good/excellent so future drops warn again
+  useEffect(() => {
+    if (networkHealthLevel === 'good' || networkHealthLevel === 'excellent') {
+      const timer = window.setTimeout(() => {
+        setDismissedLowInternetLevel('none');
+      }, 5000);
+      return () => window.clearTimeout(timer);
+    }
+  }, [networkHealthLevel]);
+
+  const showProactiveLowInternetBanner =
+    (networkHealthLevel === 'offline' ||
+      networkHealthLevel === 'critical' ||
+      networkHealthLevel === 'weak') &&
+    !(
+      (networkHealthLevel === 'weak' &&
+        (dismissedLowInternetLevel === 'weak' || dismissedLowInternetLevel === 'critical')) ||
+      ((networkHealthLevel === 'critical' || networkHealthLevel === 'offline') &&
+        dismissedLowInternetLevel === 'critical')
+    );
+
+  const pushFloatingReaction = useCallback((reaction: { id: string; emoji: string; senderName: string }) => {
+    const leftPct = 10 + Math.floor(Math.random() * 72);
+    setFloatingReactions((prev) => [...prev.slice(-17), { ...reaction, leftPct }]);
+    const timerId = window.setTimeout(() => {
+      reactionTimersRef.current.delete(timerId);
+      setFloatingReactions((prev) => prev.filter((item) => item.id !== reaction.id));
+    }, 3200);
+    reactionTimersRef.current.add(timerId);
+  }, []);
   const preCapturedAudioTrackRef = useRef<LocalAudioTrack | null>(null);
   const preCapturedVideoTrackRef = useRef<LocalVideoTrack | null>(null);
   const preCaptureAudioPromiseRef = useRef<Promise<LocalAudioTrack | null> | null>(null);
@@ -3147,6 +3690,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const speechRecFatalRef = useRef<boolean>(false);
   const suppressLocalSttUntilRef = useRef<number>(0);
   const [showScreenShareNotice, setShowScreenShareNotice] = useState<boolean>(false);
+  const [showEndCallForAllConfirm, setShowEndCallForAllConfirm] = useState<boolean>(false);
 
   const [isTranscriptionEnabled, setIsTranscriptionEnabled] = useState<boolean>(false);
   const [localInterimCaption, setLocalInterimCaption] = useState<string>('');
@@ -3244,10 +3788,21 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     eventTitle || courseTitle || (isEventCall ? 'Live Event' : 'Live Class');
 
   const isSpeaker = Boolean(
-    currentUser?.role !== 'student' &&
     !isSuperAdmin &&
+    !isHost &&
     (isGuestSpeaker || userRole === 'guest_speaker' || userRole === 'speaker')
   );
+
+  const resolvedAccountUserId = currentUser?.id || participantUserId || undefined;
+  const effectiveEmail = useMemo(() => {
+    const raw =
+      currentUser?.email ||
+      participantEmail ||
+      (!currentUser ? getStoredGuestIdentity()?.email : undefined) ||
+      '';
+    const cleaned = raw.trim().toLowerCase();
+    return cleaned || undefined;
+  }, [currentUser, participantEmail]);
 
   const lowerRole = (userRole || '').toLowerCase();
   const canEndCallForEveryone = Boolean(isHost || isSuperAdmin) && !isSpeaker;
@@ -3279,42 +3834,12 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     registerShortLiveLink(cleanRoomName, courseId, eventId).catch(() => {});
   }, [cleanRoomName, courseId, eventId]);
 
-  // Built-in host waiting-room sync + moderation fallback so Waiting (N) works even when LiveKitCall is embedded inside modals
+  // Built-in host/moderator waiting-room sync + moderation fallback so Waiting (N) works even when LiveKitCall is embedded inside modals
   const [internalWaitingList, setInternalWaitingList] = useState<EventWaitingParticipant[]>([]);
   const [internalResolvedWaitingMap, setInternalResolvedWaitingMap] = useState<
     Record<string, { status: 'admitted' | 'rejected'; at: number }>
   >({});
-
-  useEffect(() => {
-    if (!canEndCallForEveryone || !isEventCall || !cleanRoomName) return;
-    let active = true;
-
-    const pullWaiting = () => {
-      fetchServerWaitingRoom(cleanRoomName, { courseId, eventId })
-        .then((res) => {
-          if (!active || !Array.isArray(res?.waiting)) return;
-          setInternalWaitingList(
-            res.waiting.map((w) => ({
-              userId: w.userId,
-              name: w.name,
-              email: w.email,
-              role: (w.isGuestSpeaker ? 'guest_speaker' : w.role || 'guest') as EventWaitingParticipant['role'],
-              isGuestSpeaker: Boolean(w.isGuestSpeaker),
-              requestedAt: w.requestedAt ? new Date(w.requestedAt).toISOString() : new Date().toISOString(),
-              status: 'waiting',
-            }))
-          );
-        })
-        .catch(() => {});
-    };
-
-    pullWaiting();
-    const timer = window.setInterval(pullWaiting, 6000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [canEndCallForEveryone, isEventCall, cleanRoomName, courseId, eventId]);
+  const [roomModerators, setRoomModerators] = useState<RoomModeratorEntry[]>([]);
 
   const mergedWaitingParticipants = useMemo(() => {
     const map = new Map<string, EventWaitingParticipant>();
@@ -3629,11 +4154,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   );
 
   const myUserId = useMemo(() => {
-    return `${(currentUser?.id || displayName || 'guest')
+    return `${(resolvedAccountUserId || displayName || 'guest')
       .toLowerCase()
       .replace(/[^a-z0-9_-]/g, '_')
       .slice(0, 24)}_${sessionInstanceId}`;
-  }, [currentUser?.id, displayName, sessionInstanceId]);
+  }, [resolvedAccountUserId, displayName, sessionInstanceId]);
 
   const isChatVisible = useLiveKitRoom ? isLiveKitChatOpen : activeSidebarTab === 'chat';
   const isChatVisibleRef = useRef(isChatVisible);
@@ -3677,13 +4202,168 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     );
   }, [canEndCallForEveryone, isSpeaker, authorizedScreenSharers, myUserId, uniqueParticipantIdentity, currentUser?.id]);
 
-  // Dedicated LiveKit Room instance pre-configured for high-scale (80+) audio/video efficiency
+  const isLocalModerator = useMemo(() => {
+    if (canEndCallForEveryone) return false;
+    return matchesModeratorEntry(
+      roomModerators,
+      uniqueParticipantIdentity,
+      myUserId,
+      currentUser?.id,
+      displayName
+    );
+  }, [canEndCallForEveryone, roomModerators, uniqueParticipantIdentity, myUserId, currentUser?.id, displayName]);
+
+  const canModerateCall = canEndCallForEveryone || isLocalModerator;
+  const isLocalModeratorRef = useRef<boolean>(isLocalModerator);
+  useEffect(() => {
+    isLocalModeratorRef.current = isLocalModerator;
+  }, [isLocalModerator]);
+
+  const handleModeratorsUpdated = useCallback(
+    (incoming: RoomModeratorEntry[]) => {
+      const normalized = Array.isArray(incoming) ? incoming.slice(0, MAX_LIVE_MODERATORS) : [];
+      const wasLocalMod = isLocalModeratorRef.current;
+      const isNowLocalMod =
+        !canEndCallForEveryone &&
+        matchesModeratorEntry(
+          normalized,
+          uniqueParticipantIdentity,
+          myUserId,
+          currentUser?.id,
+          displayName
+        );
+      setRoomModerators(normalized);
+      if (!canEndCallForEveryone) {
+        if (!wasLocalMod && isNowLocalMod) {
+          setMediaDeviceWarning(
+            'The host granted you Moderator access. You can now admit waiting room participants and turn off participants’ microphones or cameras.'
+          );
+        } else if (wasLocalMod && !isNowLocalMod) {
+          setMediaDeviceWarning('Your Moderator access was removed by the host.');
+        }
+      }
+    },
+    [canEndCallForEveryone, uniqueParticipantIdentity, myUserId, currentUser?.id, displayName]
+  );
+
+  const handleModeratorsUpdatedRef = useRef(handleModeratorsUpdated);
+  useEffect(() => {
+    handleModeratorsUpdatedRef.current = handleModeratorsUpdated;
+  }, [handleModeratorsUpdated]);
+
+  // Fetch initial moderator roster on join/room resolution
+  useEffect(() => {
+    if (!effectiveRoomName) return;
+    let active = true;
+    fetchRoomModerators(effectiveRoomName, { courseId, eventId })
+      .then((mods) => {
+        if (active && Array.isArray(mods)) {
+          setRoomModerators(mods.slice(0, MAX_LIVE_MODERATORS));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [effectiveRoomName, courseId, eventId]);
+
+  // Pull server waiting list for Hosts AND assigned Live Moderators
+  useEffect(() => {
+    if (!canModerateCall || !cleanRoomName) return;
+    let active = true;
+
+    const pullWaiting = () => {
+      fetchServerWaitingRoom(cleanRoomName, { courseId, eventId })
+        .then((res) => {
+          if (!active || !Array.isArray(res?.waiting)) return;
+          setInternalWaitingList(
+            res.waiting.map((w) => ({
+              userId: w.userId,
+              name: w.name,
+              email: w.email,
+              role: (w.isGuestSpeaker ? 'guest_speaker' : w.role || 'guest') as EventWaitingParticipant['role'],
+              isGuestSpeaker: Boolean(w.isGuestSpeaker),
+              requestedAt: w.requestedAt ? new Date(w.requestedAt).toISOString() : new Date().toISOString(),
+              status: 'waiting',
+            }))
+          );
+        })
+        .catch(() => {});
+    };
+
+    pullWaiting();
+    const timer = window.setInterval(pullWaiting, 5000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [canModerateCall, cleanRoomName, courseId, eventId]);
+
+  // Hard-silence helper for Native WebRTC: disables, stops, removes local mic tracks AND nulls every peer audio sender
+  const silenceNativeMicTracks = useCallback(async () => {
+    if (localStreamRef.current) {
+      const audioTracks = localStreamRef.current.getAudioTracks();
+      audioTracks.forEach((track) => {
+        track.enabled = false;
+        try {
+          track.stop();
+        } catch {
+          /* ignore */
+        }
+        try {
+          localStreamRef.current?.removeTrack(track);
+        } catch {
+          /* ignore */
+        }
+      });
+    }
+    const senderPromises: Array<Promise<void>> = [];
+    for (const pc of peerConnectionsRef.current.values()) {
+      for (const sender of pc.getSenders()) {
+        if (sender.track && sender.track.kind === 'audio') {
+          sender.track.enabled = false;
+          try {
+            sender.track.stop();
+          } catch {
+            /* ignore */
+          }
+          senderPromises.push(sender.replaceTrack(null).catch(() => {}));
+        }
+      }
+      for (const transceiver of pc.getTransceivers()) {
+        const isAudioTransceiver =
+          transceiver.sender?.track?.kind === 'audio' ||
+          transceiver.receiver?.track?.kind === 'audio';
+        if (isAudioTransceiver && transceiver.sender?.track) {
+          transceiver.sender.track.enabled = false;
+          senderPromises.push(transceiver.sender.replaceTrack(null).catch(() => {}));
+        }
+      }
+    }
+    if (senderPromises.length > 0) {
+      await Promise.allSettled(senderPromises);
+    }
+  }, []);
+
+  // Dedicated LiveKit Room instance pre-configured for Google-Meet-surpassing resilience,
+  // 16-step seamless ICE/signal recovery, 3-tier simulcast, backup codec fallback, and RED/DTX voice protection.
   const lkRoom = useMemo(() => {
+    const retryDelaysMs = [
+      250, 500, 900, 1400, 2000, 2500, 3000, 3500,
+      4000, 4500, 5000, 5000, 5000, 5000, 5000, 5000,
+    ];
     return new Room({
       adaptiveStream: true,
       dynacast: true,
-      singlePeerConnection: true,
+      singlePeerConnection: false,
       stopLocalTrackOnUnpublish: true,
+      disconnectOnPageLeave: false,
+      reconnectPolicy: {
+        nextRetryDelayInMs: (context) => {
+          if (context.retryCount >= retryDelaysMs.length) return null;
+          return retryDelaysMs[context.retryCount];
+        },
+      },
       audioCaptureDefaults: {
         echoCancellation: true,
         noiseSuppression: true,
@@ -3694,7 +4374,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       },
       publishDefaults: {
         simulcast: true,
-        backupCodec: false,
+        videoSimulcastLayers: [VideoPresets.h180, VideoPresets.h360],
+        backupCodec: true,
+        audioPreset: AudioPresets.speech,
         dtx: true,
         red: true,
         stopMicTrackOnMute: false,
@@ -3706,6 +4388,108 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   useEffect(() => {
     lkRoomRef.current = lkRoom;
   }, [lkRoom]);
+
+  useEffect(() => {
+    if (!useLiveKitRoom || !token || isConnecting || Boolean(sessionAccessError)) return;
+    let disposed = false;
+
+    const runHealthProbe = async () => {
+      if (disposed || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setIsBrowserOffline(true);
+        return;
+      }
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 3200);
+      const started = performance.now();
+      try {
+        const res = await fetch('/api/health', {
+          method: 'GET',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        window.clearTimeout(timeoutId);
+        if (disposed) return;
+        const httpRtt = Math.max(1, Math.round(performance.now() - started));
+        let effectiveRtt = httpRtt;
+        let hasWebRtcPacketLoss = false;
+
+        // Also inspect live WebRTC media stats so UDP/ICE packet loss or jitter warns before media drops
+        const activeRoom = lkRoomRef.current;
+        if (activeRoom && activeRoom.state === ConnectionState.Connected) {
+          try {
+            const candidateTracks: Array<{ getRTCStatsReport?: () => Promise<RTCStatsReport | undefined> }> = [];
+            for (const pub of activeRoom.localParticipant.trackPublications.values()) {
+              if (pub.track) candidateTracks.push(pub.track);
+            }
+            if (candidateTracks.length === 0) {
+              for (const remote of activeRoom.remoteParticipants.values()) {
+                for (const pub of remote.trackPublications.values()) {
+                  if (pub.track) {
+                    candidateTracks.push(pub.track);
+                    break;
+                  }
+                }
+                if (candidateTracks.length > 0) break;
+              }
+            }
+            for (const track of candidateTracks.slice(0, 2)) {
+              const report = await track.getRTCStatsReport?.();
+              if (!report) continue;
+              report.forEach((stat: Record<string, unknown>) => {
+                if (stat.type === 'remote-inbound-rtp' || stat.type === 'candidate-pair') {
+                  const rttSec =
+                    typeof stat.roundTripTime === 'number'
+                      ? stat.roundTripTime
+                      : typeof stat.currentRoundTripTime === 'number'
+                      ? stat.currentRoundTripTime
+                      : null;
+                  if (rttSec !== null && rttSec > 0) {
+                    const rtcRttMs = Math.round(rttSec * 1000);
+                    if (rtcRttMs > effectiveRtt) effectiveRtt = rtcRttMs;
+                  }
+                  if (typeof stat.fractionLost === 'number' && stat.fractionLost >= 0.06) {
+                    hasWebRtcPacketLoss = true;
+                  }
+                }
+              });
+            }
+          } catch {
+            /* ignore optional WebRTC stats errors */
+          }
+        }
+
+        if (disposed) return;
+        if (res.ok) {
+          setIsBrowserOffline(false);
+          setNetworkRttMs(effectiveRtt);
+          setConsecutiveSlowPings((prev) =>
+            effectiveRtt >= 450 || hasWebRtcPacketLoss ? Math.min(prev + 1, 6) : 0
+          );
+        } else {
+          setConsecutiveSlowPings((prev) => Math.min(prev + 1, 6));
+        }
+      } catch {
+        window.clearTimeout(timeoutId);
+        if (disposed) return;
+        setNetworkRttMs(3200);
+        setConsecutiveSlowPings((prev) => Math.min(prev + 1, 6));
+      }
+    };
+
+    const initialTimer = window.setTimeout(() => {
+      void runHealthProbe();
+    }, 2000);
+    const intervalId = window.setInterval(() => {
+      void runHealthProbe();
+    }, 8000);
+
+    return () => {
+      disposed = true;
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalId);
+    };
+  }, [useLiveKitRoom, token, isConnecting, sessionAccessError]);
 
   useEffect(() => {
     const syncCount = () => {
@@ -3761,46 +4545,185 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
   const loadedTokenKeyRef = useRef<string | null>(null);
 
-  const exitLiveKitToRejoin = useCallback((message: string) => {
-    lkRoomRef.current.disconnect().catch(() => {});
-    preCaptureAudioPromiseRef.current = null;
-    preCaptureVideoPromiseRef.current = null;
-    if (preCapturedAudioTrackRef.current) {
-      preCapturedAudioTrackRef.current.stop();
-      preCapturedAudioTrackRef.current = null;
-    }
-    if (preCapturedVideoTrackRef.current) {
-      preCapturedVideoTrackRef.current.stop();
-      preCapturedVideoTrackRef.current = null;
-    }
-    loadedTokenKeyRef.current = null;
-    setToken(null);
-    setCanConnectLiveKit(false);
-    setIsConnecting(false);
-    setMediaDeviceWarning(null);
-    setSessionAccessError(message);
-  }, []);
+  // Mark active live call globally so background release-check never reloads the page mid-call,
+  // and enable smooth background Picture-in-Picture (PiP) when leaving the call interface or sharing another screen.
+  const tokenRef = useRef<string | null>(null);
+  const lkReconnectAttemptsRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
+  const silentReconnectLiveKitRef = useRef<() => Promise<void>>(async () => {});
+  const isInBreakoutRegularModeRef = useRef(false);
 
-  // Connection watchdog: if LiveKit Cloud times out or cannot connect, never drop the user into an isolated fallback room — take them out to rejoin cleanly
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const win = window as unknown as { __BP_ACTIVE_LIVE_CALL__?: boolean };
+    win.__BP_ACTIVE_LIVE_CALL__ = true;
+
+    const findBestCallVideoForPiP = (): HTMLVideoElement | null => {
+      const root = containerRef.current;
+      if (!root) return null;
+      const videos = Array.from(root.querySelectorAll<HTMLVideoElement>('video'));
+      const activeVideos = videos.filter(
+        (v) =>
+          v.readyState >= 2 &&
+          v.videoWidth > 0 &&
+          v.videoHeight > 0 &&
+          !v.disablePictureInPicture &&
+          v.srcObject instanceof MediaStream &&
+          (v.srcObject as MediaStream).getVideoTracks().some((t) => t.readyState === 'live'),
+      );
+      if (activeVideos.length === 0) return null;
+      // Prefer a remote or screen-share video over self-view if available
+      const nonLocal = activeVideos.find((v) => !v.muted) || activeVideos[0];
+      return nonLocal || activeVideos[0];
+    };
+
+    const markVideosAutoPiP = () => {
+      const root = containerRef.current;
+      if (!root) return;
+      root.querySelectorAll<HTMLVideoElement>('video').forEach((v) => {
+        try {
+          v.disablePictureInPicture = false;
+          (v as HTMLVideoElement & { autoPictureInPicture?: boolean }).autoPictureInPicture = true;
+        } catch {
+          /* ignore unsupported browser properties */
+        }
+      });
+    };
+
+    markVideosAutoPiP();
+    const pipSyncTimer = window.setInterval(markVideosAutoPiP, 3000);
+
+    try {
+      const navMediaSession = (navigator as Navigator & {
+        mediaSession?: {
+          setActionHandler?: (action: string, handler: (() => void) | null) => void;
+        };
+      }).mediaSession;
+      if (navMediaSession?.setActionHandler) {
+        try {
+          navMediaSession.setActionHandler('enterpictureinpicture', () => {
+            const vid = findBestCallVideoForPiP();
+            if (
+              vid &&
+              typeof vid.requestPictureInPicture === 'function' &&
+              document.pictureInPictureEnabled &&
+              !document.pictureInPictureElement
+            ) {
+              void vid.requestPictureInPicture().catch(() => {});
+            }
+          });
+        } catch {
+          /* browser may not support enterpictureinpicture action */
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        // Never disconnect on tab/app switch — keep call running in background and allow PiP
+        markVideosAutoPiP();
+        const vid = findBestCallVideoForPiP();
+        if (
+          vid &&
+          typeof vid.requestPictureInPicture === 'function' &&
+          document.pictureInPictureEnabled &&
+          !document.pictureInPictureElement
+        ) {
+          void vid.requestPictureInPicture().catch(() => {});
+        }
+      } else if (document.visibilityState === 'visible') {
+        // Gently resume audio context & check connection if browser paused sockets while backgrounded
+        if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+          void audioCtxRef.current.resume().catch(() => {});
+        }
+        if (
+          useLiveKitRoomRef.current &&
+          !isEndingSessionRef.current &&
+          !callEndedByHostNotice &&
+          lkRoomRef.current.state === ConnectionState.Disconnected &&
+          tokenRef.current
+        ) {
+          void silentReconnectLiveKitRef.current();
+        }
+      }
+    };
+
+    const handleOffline = () => {
+      setCallIssue({
+        title: 'You Are Offline',
+        message: 'Your device lost its internet connection.',
+        fixHint: 'Reconnect to Wi-Fi or mobile data. We will reconnect automatically, or tap Rejoin Call once back online.',
+      });
+    };
+
+    const handleOnline = () => {
+      if (!useLiveKitRoomRef.current || isEndingSessionRef.current) return;
+      // Only trigger reconnect & show banner if LiveKit actually dropped; never disrupt an already-connected/reconnecting room.
+      if (lkRoomRef.current.state === ConnectionState.Disconnected) {
+        setCallIssue({
+          title: 'Back Online',
+          message: 'Internet connection restored. Reconnecting you to the live call...',
+          fixHint: 'If the stream does not resume in a few seconds, tap Rejoin Call.',
+        });
+        void silentReconnectLiveKitRef.current();
+      } else {
+        setCallIssue((prev) => (prev?.title === 'You Are Offline' ? null : prev));
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      win.__BP_ACTIVE_LIVE_CALL__ = false;
+      window.clearInterval(pipSyncTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [callEndedByHostNotice, sessionAccessError]);
+
+  // Resilient connection watchdog: never kick users out while backgrounded or actively reconnecting;
+  // clear in-call issues automatically as soon as LiveKit connects or reconnects.
   useEffect(() => {
     if (!useLiveKitRoom || !token || !resolvedWsUrl || !canConnectLiveKit) return;
     let settled = lkRoom.state === ConnectionState.Connected;
     const onConnected = () => {
       settled = true;
+      isEndingSessionRef.current = false;
+      lkReconnectAttemptsRef.current = { count: 0, lastAt: 0 };
+      setCallIssue(null);
+      setSessionAccessError(null);
+      setCallEndedByHostNotice(false);
+      setIsDuplicateJoinBlocked(false);
+      setMediaDeviceWarning((prev) =>
+        prev && prev.toLowerCase().includes('reconnect') ? null : prev
+      );
     };
     lkRoom.on(RoomEvent.Connected, onConnected);
+    lkRoom.on(RoomEvent.Reconnected, onConnected);
     const watchdog = window.setTimeout(() => {
-      if (!settled && lkRoomRef.current.state !== ConnectionState.Connected && !isEndingSessionRef.current) {
-        exitLiveKitToRejoin(
-          'Could not connect to the live room due to a network timeout. Please click Rejoin Call to try again.'
-        );
+      if (
+        !settled &&
+        document.visibilityState === 'visible' &&
+        lkRoomRef.current.state === ConnectionState.Disconnected &&
+        !isEndingSessionRef.current
+      ) {
+        setCallIssue({
+          title: 'Taking Longer Than Expected to Connect',
+          message: 'Your browser has not completed the connection to the live media server yet.',
+          fixHint: 'Check your internet stability or VPN/firewall settings, then tap Rejoin Call to connect immediately.',
+        });
+        void silentReconnectLiveKitRef.current();
       }
-    }, 15000);
+    }, 20000);
     return () => {
       lkRoom.off(RoomEvent.Connected, onConnected);
+      lkRoom.off(RoomEvent.Reconnected, onConnected);
       window.clearTimeout(watchdog);
     };
-  }, [useLiveKitRoom, token, resolvedWsUrl, canConnectLiveKit, lkRoom, exitLiveKitToRejoin]);
+  }, [useLiveKitRoom, token, resolvedWsUrl, canConnectLiveKit, lkRoom]);
 
   // StrictMode-safe parallel pre-warm: DNS/TLS warmup + single-attempt mic/camera hardware capture
   useEffect(() => {
@@ -3877,7 +4800,6 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     };
   }, [useLiveKitRoom, lkRoom, initialAudioEnabled, initialVideoEnabled]);
 
-  const tokenRef = useRef<string | null>(null);
   useEffect(() => {
     tokenRef.current = token;
   }, [token]);
@@ -3891,6 +4813,8 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
     async function loadToken() {
       setSessionAccessError(null);
+      setCallIssue(null);
+      setIsDuplicateJoinBlocked(false);
       setIsConnecting(true);
       try {
         const currentName = displayNameRef.current;
@@ -3901,7 +4825,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             room: cleanRoomName,
             identity: uniqueParticipantIdentity,
             userId: myUserId,
-            rawUserId: currentUser?.id,
+            rawUserId: resolvedAccountUserId,
+            email: effectiveEmail,
+            sessionId: sessionInstanceId,
             roomName: cleanRoomName,
             participantName: currentName,
             role: effectiveRole,
@@ -3920,24 +4846,40 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         }
 
         if (!res.ok || !data.token) {
-          if (data.status === 'INACTIVE_STUDENT_REJECTED' || data.error?.includes('Students cannot start')) {
-            setSessionAccessError(
-              isEventCall
-                ? 'This live event has not been started or restarted by the host yet. Please wait until the host activates the session.'
-                : 'Students cannot start live classes. Please wait until your instructor starts or restarts the session.'
-            );
+          if (data.status === 'DUPLICATE_EMAIL_IN_CALL' || res.status === 409) {
+            setIsDuplicateJoinBlocked(true);
+            setCallIssue({
+              title: 'Already Active in Another Tab or Device',
+              message:
+                data.error ||
+                'This email address is already connected to this live call in another browser tab or device.',
+              fixHint: 'Close the other tab or device in this call, then tap Rejoin Call to connect here instantly.',
+            });
+          } else if (data.status === 'INACTIVE_STUDENT_REJECTED' || data.error?.includes('Students cannot start')) {
+            setCallIssue({
+              title: isEventCall ? 'Waiting for Host to Start Event' : 'Waiting for Instructor to Start Class',
+              message: isEventCall
+                ? 'This live event has not been started or restarted by the host yet.'
+                : 'Your instructor has not started or restarted this live class yet.',
+              fixHint: 'Stay on this call screen and tap Rejoin Call as soon as the host starts the session.',
+            });
           } else if (data.status === 'ENDED' || data.error?.includes('ended')) {
-            setSessionAccessError(
-              isEventCall
-                ? 'This live event session has been ended by the host.'
-                : 'This live class session has been ended by the instructor.'
-            );
+            setCallIssue({
+              title: isEventCall ? 'Live Event Session Ended' : 'Live Class Session Ended',
+              message: isEventCall
+                ? 'This live event session is currently marked as ended by the host.'
+                : 'This live class session is currently marked as ended by the instructor.',
+              fixHint: 'If the host restarts the session, tap Rejoin Call to jump back in immediately.',
+            });
           } else {
-            setSessionAccessError(
-              'Unable to connect to the live call room right now. Please check your connection and click Rejoin Call.'
-            );
+            setCallIssue({
+              title: 'Could Not Connect to Call Room',
+              message:
+                data?.error ||
+                'The server could not issue a live call connection token right now.',
+              fixHint: 'Check your internet connection and tap Rejoin Call to reconnect instantly.',
+            });
           }
-          setToken(null);
           return;
         }
 
@@ -3948,20 +4890,26 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           setToken(data.token);
           setResolvedWsUrl(targetWs);
           setUseLiveKitRoom(true);
+          setCallIssue(null);
         } else {
-          setToken(null);
-          setSessionAccessError(
-            'Live call server address is unavailable. Please click Rejoin Call to try again.'
-          );
+          setCallIssue({
+            title: 'Media Server Temporarily Unavailable',
+            message: 'The live video server address was not returned by the server.',
+            fixHint: 'Check your connection and tap Rejoin Call in a moment.',
+          });
         }
       } catch (err: unknown) {
         if (!isMounted) return;
         const message = err instanceof Error ? err.message : 'Failed to fetch token';
         console.warn('LiveKit token request failed:', message);
-        setToken(null);
-        setSessionAccessError(
-          'Network error while joining the live call. Please click Rejoin Call to reconnect.'
-        );
+        setCallIssue({
+          title: 'Network Connection Error',
+          message:
+            typeof navigator !== 'undefined' && navigator.onLine === false
+              ? 'Your device appears to be offline.'
+              : `Could not reach the live call server (${message}).`,
+          fixHint: 'Verify your Wi-Fi or mobile data connection, then tap Rejoin Call to reconnect instantly.',
+        });
       } finally {
         if (isMounted) {
           setIsConnecting(false);
@@ -3974,10 +4922,10 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [cleanRoomName, uniqueParticipantIdentity, myUserId, currentUser?.id, effectiveRole, canEndCallForEveryone, courseId, eventId, isSpeaker, isEventCall]);
+  }, [cleanRoomName, uniqueParticipantIdentity, myUserId, resolvedAccountUserId, effectiveEmail, sessionInstanceId, effectiveRole, canEndCallForEveryone, courseId, eventId, isSpeaker, isEventCall]);
 
   useEffect(() => {
-    if (!canEndCallForEveryone || !cleanRoomName || callEndedByHostNotice) return;
+    if (!canEndCallForEveryone || !cleanRoomName || callEndedByHostNotice || sessionAccessError) return;
     const ping = () => {
       sendHostHeartbeat(cleanRoomName, {
         courseId,
@@ -3989,14 +4937,17 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     ping();
     const timer = window.setInterval(ping, 15000);
     return () => window.clearInterval(timer);
-  }, [canEndCallForEveryone, cleanRoomName, callEndedByHostNotice, courseId, eventId, effectiveRole]);
-
-  const lkReconnectAttemptsRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
+  }, [canEndCallForEveryone, cleanRoomName, callEndedByHostNotice, sessionAccessError, courseId, eventId, effectiveRole]);
 
   const handleRegenerateToken = async () => {
+    isEndingSessionRef.current = false;
     lkReconnectAttemptsRef.current = { count: 0, lastAt: 0 };
+    loadedTokenKeyRef.current = null;
     setIsConnecting(true);
     setSessionAccessError(null);
+    setCallEndedByHostNotice(false);
+    setIsDuplicateJoinBlocked(false);
+    setCallIssue(null);
     try {
       const res = await centralApiClient('/api/livekit/token', {
         method: 'POST',
@@ -4005,7 +4956,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           room: cleanRoomName,
           identity: uniqueParticipantIdentity,
           userId: myUserId,
-          rawUserId: currentUser?.id,
+          rawUserId: resolvedAccountUserId,
+          email: effectiveEmail,
+          sessionId: sessionInstanceId,
           roomName: cleanRoomName,
           participantName: displayNameRef.current,
           role: effectiveRole,
@@ -4021,48 +4974,244 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         setServerCanonicalRoomName(String(data.roomName));
       }
       if (!res.ok || !data.token) {
-        if (data.status === 'INACTIVE_STUDENT_REJECTED' || data.error?.includes('Students cannot start')) {
-          setSessionAccessError(
-            isEventCall
-              ? 'This live event has not been started or restarted by the host yet. Please wait until the host activates the session.'
-              : 'Students cannot start live classes. Please wait until your instructor starts or restarts the session.'
-          );
+        if (data.status === 'DUPLICATE_EMAIL_IN_CALL' || res.status === 409) {
+          setIsDuplicateJoinBlocked(true);
+          setCallIssue({
+            title: 'Already Active in Another Tab or Device',
+            message:
+              data.error ||
+              'This email address is already active in this live call in another tab or device.',
+            fixHint: 'Close the other tab or device using this email in this call, then tap Rejoin Call.',
+          });
+        } else if (data.status === 'INACTIVE_STUDENT_REJECTED' || data.error?.includes('Students cannot start')) {
+          setCallIssue({
+            title: isEventCall ? 'Waiting for Host to Start Event' : 'Waiting for Instructor to Start Class',
+            message: isEventCall
+              ? 'This live event has not been started or restarted by the host yet.'
+              : 'Your instructor has not started or restarted this live class yet.',
+            fixHint: 'Stay on this call screen and tap Rejoin Call as soon as the host activates the session.',
+          });
         } else if (data.status === 'ENDED' || data.error?.includes('ended')) {
-          setSessionAccessError(
-            isEventCall
-              ? 'This live event session has been ended by the host.'
-              : 'This live class session has been ended by the instructor.'
-          );
+          setCallIssue({
+            title: isEventCall ? 'Live Event Session Ended' : 'Live Class Session Ended',
+            message: isEventCall
+              ? 'This live event session is currently marked as ended by the host.'
+              : 'This live class session is currently marked as ended by the instructor.',
+            fixHint: 'If the host restarts the session, tap Rejoin Call to reconnect immediately.',
+          });
         } else {
-          setSessionAccessError(
-            'Unable to reconnect to the live call room right now. Please click Rejoin Call to try again.'
-          );
+          setCallIssue({
+            title: 'Unable to Reconnect Right Now',
+            message:
+              data?.error ||
+              'The server could not reconnect your call session on this attempt.',
+            fixHint: 'Check your internet connection and tap Rejoin Call again.',
+          });
         }
-        setToken(null);
         return;
       }
-      const targetWs = data.livekitUrl || data.wsUrl || null;
+      const targetWs = data.livekitUrl || data.wsUrl || resolvedWsUrl || null;
       if (!targetWs) {
-        setToken(null);
-        setSessionAccessError(
-          'Live call server address is unavailable. Please click Rejoin Call to try again.'
-        );
+        setCallIssue({
+          title: 'Media Server Temporarily Unavailable',
+          message: 'The live call server address is unavailable right now.',
+          fixHint: 'Wait a moment and tap Rejoin Call to retry.',
+        });
         return;
       }
+      const previousToken = tokenRef.current;
+      const previousWs = resolvedWsUrl;
       loadedTokenKeyRef.current = `${cleanRoomName}::${uniqueParticipantIdentity}`;
       lkRoomRef.current.prepareConnection(targetWs, data.token).catch(() => {});
       setToken(data.token);
       setResolvedWsUrl(targetWs);
       setUseLiveKitRoom(true);
-    } catch {
-      setToken(null);
-      setSessionAccessError(
-        'Network error while reconnecting to the live call. Please click Rejoin Call to try again.'
-      );
+      setCanConnectLiveKit(true);
+      // Let <LiveKitRoom> perform a single authoritative connect when token or serverUrl changes
+      // so two connect() calls never race and disconnect the active session.
+      if (
+        data.token === previousToken &&
+        targetWs === previousWs &&
+        lkRoomRef.current.state === ConnectionState.Disconnected
+      ) {
+        try {
+          await lkRoomRef.current.connect(targetWs, data.token, {
+            autoSubscribe: true,
+            maxRetries: 8,
+            websocketTimeout: 30000,
+            peerConnectionTimeout: 30000,
+          });
+        } catch (connectErr) {
+          const reasonMsg = connectErr instanceof Error ? connectErr.message : 'Unable to reach media server';
+          setCallIssue({
+            title: 'Media Connection Failed',
+            message: `Could not complete the live stream handshake (${reasonMsg}).`,
+            fixHint: 'Check your internet connection, VPN, or browser network settings, then tap Rejoin Call.',
+          });
+          return;
+        }
+      }
+      setCallIssue(null);
+      setMediaDeviceWarning(null);
+    } catch (err) {
+      const reasonMsg = err instanceof Error ? err.message : 'Network error';
+      setCallIssue({
+        title: 'Network Error While Reconnecting',
+        message:
+          typeof navigator !== 'undefined' && navigator.onLine === false
+            ? 'Your device is currently offline.'
+            : `Could not reach the live call server (${reasonMsg}).`,
+        fixHint: 'Check your Wi-Fi or mobile data connection, then tap Rejoin Call to reconnect instantly.',
+      });
     } finally {
       setIsConnecting(false);
     }
   };
+
+  const handleRegenerateTokenRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    handleRegenerateTokenRef.current = () => {
+      void handleRegenerateToken();
+    };
+  });
+
+  // Seamless in-place LiveKit reconnect without unmounting the call or kicking the user out
+  const silentReconnectInFlightRef = useRef(false);
+  const silentReconnectLiveKit = useCallback(async () => {
+    if (
+      silentReconnectInFlightRef.current ||
+      isEndingSessionRef.current ||
+      !isMountedActiveRef.current ||
+      isInBreakoutRegularModeRef.current
+    ) {
+      return;
+    }
+    if (
+      lkRoomRef.current.state === ConnectionState.Connected ||
+      lkRoomRef.current.state === ConnectionState.Reconnecting ||
+      lkRoomRef.current.state === ConnectionState.Connecting
+    ) {
+      return;
+    }
+    silentReconnectInFlightRef.current = true;
+    try {
+      const res = await centralApiClient('/api/livekit/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          room: cleanRoomName,
+          identity: uniqueParticipantIdentity,
+          userId: myUserId,
+          rawUserId: resolvedAccountUserId,
+          email: effectiveEmail,
+          sessionId: sessionInstanceId,
+          roomName: cleanRoomName,
+          participantName: displayNameRef.current,
+          role: effectiveRole,
+          isHost: canEndCallForEveryone,
+          isGuestSpeaker: isSpeaker,
+          isGuest: effectiveRole === 'guest',
+          courseId,
+          eventId,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!isMountedActiveRef.current || isEndingSessionRef.current) return;
+      if (data?.status === 'ENDED') {
+        setCallIssue({
+          title: isEventCall ? 'Live Event Ended by Host' : 'Live Class Ended by Instructor',
+          message: 'The host ended this session, so live streaming paused.',
+          fixHint: 'You can stay on this screen and tap Rejoin Call if the host reopens the session, or use Leave Room.',
+        });
+        return;
+      }
+      if (data?.status === 'DUPLICATE_EMAIL_IN_CALL' || res.status === 409) {
+        setIsDuplicateJoinBlocked(true);
+        setCallIssue({
+          title: 'Already Active in Another Tab or Device',
+          message:
+            data?.error ||
+            'This email is currently connected to this call from another tab or device.',
+          fixHint: 'Close the other tab or device, then tap Rejoin Call to reconnect here.',
+        });
+        return;
+      }
+      if (data?.status === 'INACTIVE_STUDENT_REJECTED' || res.status === 403) {
+        setCallIssue({
+          title: isEventCall ? 'Waiting for Host Connection' : 'Waiting for Instructor Connection',
+          message:
+            data?.error ||
+            (isEventCall
+              ? 'The host session is currently paused or restarting.'
+              : 'The instructor session is currently paused or restarting.'),
+          fixHint: 'Stay on this call screen and tap Rejoin Call once the host is active.',
+        });
+        return;
+      }
+      const targetWs = data?.livekitUrl || data?.wsUrl || resolvedWsUrl;
+      if (res.ok && data?.token && targetWs) {
+        const previousToken = tokenRef.current;
+        const previousWs = resolvedWsUrl;
+        loadedTokenKeyRef.current = `${cleanRoomName}::${uniqueParticipantIdentity}`;
+        lkRoomRef.current.prepareConnection(targetWs, data.token).catch(() => {});
+        setToken(data.token);
+        setResolvedWsUrl(targetWs);
+        setCanConnectLiveKit(true);
+        try {
+          if (
+            data.token === previousToken &&
+            targetWs === previousWs &&
+            lkRoomRef.current.state === ConnectionState.Disconnected
+          ) {
+            await lkRoomRef.current.connect(targetWs, data.token, {
+              autoSubscribe: true,
+              maxRetries: 8,
+              websocketTimeout: 30000,
+              peerConnectionTimeout: 30000,
+            });
+          }
+          setCallIssue(null);
+          setMediaDeviceWarning(null);
+        } catch (connectErr) {
+          const reasonMsg = connectErr instanceof Error ? connectErr.message : 'Connection failed';
+          setCallIssue({
+            title: 'Connection Interrupted',
+            message: `Reconnection paused (${reasonMsg}).`,
+            fixHint: 'Check your internet connection and tap Rejoin Call to reconnect immediately.',
+          });
+        }
+      }
+    } catch {
+      setCallIssue({
+        title: 'Connection Interrupted',
+        message:
+          typeof navigator !== 'undefined' && navigator.onLine === false
+            ? 'Your device is offline.'
+            : 'Unable to reach the live call server right now.',
+        fixHint: 'Check your Wi-Fi or mobile data and tap Rejoin Call to reconnect instantly.',
+      });
+    } finally {
+      silentReconnectInFlightRef.current = false;
+    }
+  }, [
+    cleanRoomName,
+    uniqueParticipantIdentity,
+    myUserId,
+    resolvedAccountUserId,
+    effectiveEmail,
+    sessionInstanceId,
+    effectiveRole,
+    canEndCallForEveryone,
+    isSpeaker,
+    courseId,
+    eventId,
+    resolvedWsUrl,
+    isEventCall,
+  ]);
+
+  useEffect(() => {
+    silentReconnectLiveKitRef.current = silentReconnectLiveKit;
+  }, [silentReconnectLiveKit]);
 
   const unlockNativeAudio = useCallback(async () => {
     if (typeof window !== 'undefined') {
@@ -4339,9 +5488,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     async function initNativeMedia() {
       const wantInitialAudio = !isMutedRef.current;
       const wantInitialVideo = !isVideoOffRef.current;
-      const audioPromise = requestWithRetry({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      const audioPromise = wantInitialAudio
+        ? requestWithRetry({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          })
+        : Promise.resolve<MediaStream | null>(null);
       const videoPromise = wantInitialVideo
         ? requestWithRetry({
             video: {
@@ -4356,18 +5507,27 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       let audioStream: MediaStream | null = null;
       try {
         audioStream = await audioPromise;
-        if (!isSubscribed) {
-          audioStream.getTracks().forEach((t) => t.stop());
-          finishWarmup();
-          return;
-        }
-        audioStream.getAudioTracks().forEach((track) => {
-          track.enabled = !isMutedRef.current;
-        });
-        if (!localStreamRef.current) {
-          localStreamRef.current = audioStream;
-        } else {
-          audioStream.getAudioTracks().forEach((t) => localStreamRef.current?.addTrack(t));
+        if (audioStream) {
+          if (!isSubscribed || isMutedRef.current) {
+            audioStream.getTracks().forEach((t) => {
+              t.enabled = false;
+              t.stop();
+            });
+            audioStream = null;
+            if (!isSubscribed) {
+              finishWarmup();
+              return;
+            }
+          } else {
+            audioStream.getAudioTracks().forEach((track) => {
+              track.enabled = !isMutedRef.current;
+            });
+            if (!localStreamRef.current) {
+              localStreamRef.current = audioStream;
+            } else {
+              audioStream.getAudioTracks().forEach((t) => localStreamRef.current?.addTrack(t));
+            }
+          }
         }
       } catch {
         if (isSubscribed) {
@@ -4490,9 +5650,610 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     }
   }, [isScreenSharing]);
 
+  // --- LiveKit Breakout Rooms State, Dual-Connection Standby & Auto-Return Engine ---
+  const [breakoutState, setBreakoutState] = useState<BreakoutSessionState>(() =>
+    createEmptyBreakoutState(effectiveRoomName || cleanRoomName || 'live-room'),
+  );
+  const [isBreakoutPanelOpen, setIsBreakoutPanelOpen] = useState(false);
+  const [activeBreakoutSession, setActiveBreakoutSession] = useState<ActiveBreakoutSession | null>(null);
+  const [mainCallPausedForBreakout, setMainCallPausedForBreakout] = useState(false);
+  const [isReturningFromBreakout, setIsReturningFromBreakout] = useState(false);
+  const [breakoutBusyRoomId, setBreakoutBusyRoomId] = useState<string | null>(null);
+  const [breakoutError, setBreakoutError] = useState<string | null>(null);
+  const [dismissedBroadcastId, setDismissedBroadcastId] = useState<string | null>(null);
+  const [dismissedPromptRound, setDismissedPromptRound] = useState<number>(0);
+  const [lkRosterTick, setLkRosterTick] = useState<number>(0);
+
+  const activeBreakoutSessionRef = useRef<ActiveBreakoutSession | null>(null);
+  const autoMovedRoundRef = useRef<number>(0);
+  const lateJoinCheckedRoundRef = useRef<number>(0);
+  const breakoutReturnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mainTrackSuppressorRef = useRef<((pub: { setSubscribed: (s: boolean) => void }) => void) | null>(null);
+  const savedMainTokenRef = useRef<{ token: string | null; wsUrl: string | null }>({
+    token: null,
+    wsUrl: null,
+  });
+
+  useEffect(() => {
+    activeBreakoutSessionRef.current = activeBreakoutSession;
+  }, [activeBreakoutSession]);
+
+  useEffect(() => {
+    if (token && resolvedWsUrl) {
+      savedMainTokenRef.current = { token, wsUrl: resolvedWsUrl };
+    }
+  }, [token, resolvedWsUrl]);
+
+  // Keep Main Call remote participant list synced for Breakout assignment & manager selection (Live Events only)
+  useEffect(() => {
+    if (!isEventCall) return;
+    const bump = () => setLkRosterTick((v) => v + 1);
+    lkRoom.on(RoomEvent.Connected, bump);
+    lkRoom.on(RoomEvent.ParticipantConnected, bump);
+    lkRoom.on(RoomEvent.ParticipantDisconnected, bump);
+    lkRoom.on(RoomEvent.ParticipantMetadataChanged, bump);
+    return () => {
+      lkRoom.off(RoomEvent.Connected, bump);
+      lkRoom.off(RoomEvent.ParticipantConnected, bump);
+      lkRoom.off(RoomEvent.ParticipantDisconnected, bump);
+      lkRoom.off(RoomEvent.ParticipantMetadataChanged, bump);
+    };
+  }, [lkRoom, isEventCall]);
+
+  const localBreakoutCandidateKeys = useMemo(
+    () =>
+      getBreakoutCandidateKeys({
+        email: effectiveEmail,
+        rawUserId: currentUser?.id,
+        userId: myUserId,
+        identity: uniqueParticipantIdentity,
+      }),
+    [effectiveEmail, currentUser?.id, myUserId, uniqueParticipantIdentity],
+  );
+
+  const localBreakoutParticipantKey = localBreakoutCandidateKeys[0] || '';
+
+  const localBreakoutManager = useMemo(
+    () =>
+      isEventCall
+        ? findMatchingBreakoutManager(breakoutState.managers, {
+            participantKey: localBreakoutParticipantKey,
+            email: effectiveEmail,
+            rawUserId: currentUser?.id,
+            identity: uniqueParticipantIdentity,
+          })
+        : null,
+    [
+      isEventCall,
+      breakoutState.managers,
+      localBreakoutParticipantKey,
+      effectiveEmail,
+      currentUser?.id,
+      uniqueParticipantIdentity,
+    ],
+  );
+
+  const isPrivilegedForBreakout =
+    isEventCall && (canModerateCall || Boolean(localBreakoutManager));
+
+  const breakoutCallerCtx = useMemo<BreakoutCallerContext>(
+    () => ({
+      room: effectiveRoomName || cleanRoomName,
+      courseId,
+      eventId,
+      role: effectiveRole,
+      isHost: canEndCallForEveryone,
+      isGuestSpeaker: isSpeaker,
+      identity: uniqueParticipantIdentity,
+      userId: myUserId,
+      rawUserId: currentUser?.id,
+      email: effectiveEmail,
+      displayName,
+      participantKey: localBreakoutParticipantKey,
+    }),
+    [
+      effectiveRoomName,
+      cleanRoomName,
+      courseId,
+      eventId,
+      effectiveRole,
+      canEndCallForEveryone,
+      isSpeaker,
+      uniqueParticipantIdentity,
+      myUserId,
+      currentUser?.id,
+      effectiveEmail,
+      displayName,
+      localBreakoutParticipantKey,
+    ],
+  );
+
+  const mainCallBreakoutParticipants = useMemo<BreakoutParticipantMeta[]>(() => {
+    void lkRosterTick;
+    const list: BreakoutParticipantMeta[] = [];
+    const seen = new Set<string>();
+
+    lkRoom.remoteParticipants.forEach((rp) => {
+      const profile = liveKitProfiles[rp.identity];
+      let metaObj: Record<string, unknown> = {};
+      if (rp.metadata) {
+        try {
+          metaObj = JSON.parse(rp.metadata) as Record<string, unknown>;
+        } catch {
+          metaObj = {};
+        }
+      }
+      const pEmail = typeof metaObj.email === 'string' ? metaObj.email : undefined;
+      const pUserId = typeof metaObj.userId === 'string' ? metaObj.userId : undefined;
+      const pName =
+        profile?.displayName ||
+        rp.name ||
+        rp.identity.replace(/^\[Speaker\]\s*/i, '').replace(/\s+-\s+[a-z0-9]{4,12}$/i, '') ||
+        'Participant';
+      const pKey = computeBreakoutParticipantKey({
+        email: pEmail,
+        rawUserId: pUserId,
+        identity: rp.identity,
+      });
+      if (!pKey || seen.has(pKey)) return;
+      seen.add(pKey);
+
+      const pRole = String(profile?.role || metaObj.role || 'student').toLowerCase();
+      const pIsHost =
+        Boolean(metaObj.isHost) ||
+        (!isEventCall && (pRole === 'instructor' || pRole === 'host' || pRole === 'admin'));
+      const pIsMod = matchesModeratorEntry(roomModerators, rp.identity, pUserId, pName);
+
+      list.push({
+        participantKey: pKey,
+        identity: rp.identity,
+        userId: pUserId,
+        email: pEmail,
+        displayName: pName,
+        isHost: pIsHost,
+        isModerator: pIsMod,
+      });
+    });
+
+    return list;
+  }, [lkRoom, lkRosterTick, liveKitProfiles, roomModerators, isEventCall]);
+
+  // Dual-connection helper: mute mic/cam & unsubscribe ALL Main Call remote tracks so Main Call uses ~0 bandwidth while in Breakout
+  const suspendMainCallForPrivilegedBreakout = useCallback(() => {
+    const mainLk = lkRoomRef.current;
+    if (!mainLk || mainLk.state !== ConnectionState.Connected) return;
+
+    void mainLk.localParticipant.setMicrophoneEnabled(false).catch(() => {});
+    void mainLk.localParticipant.setCameraEnabled(false).catch(() => {});
+
+    mainLk.remoteParticipants.forEach((rp) => {
+      rp.trackPublications.forEach((pub) => {
+        try {
+          pub.setSubscribed(false);
+        } catch {
+          /* ignore */
+        }
+      });
+    });
+
+    if (mainTrackSuppressorRef.current) {
+      mainLk.off(RoomEvent.TrackPublished, mainTrackSuppressorRef.current as never);
+    }
+    const suppressor = (pub: { setSubscribed: (s: boolean) => void }) => {
+      try {
+        pub.setSubscribed(false);
+      } catch {
+        /* ignore */
+      }
+    };
+    mainTrackSuppressorRef.current = suppressor;
+    mainLk.on(RoomEvent.TrackPublished, suppressor as never);
+  }, []);
+
+  // Dual-connection helper: re-enable Main Call track subscriptions without reconnecting
+  const resumeMainCallAfterPrivilegedBreakout = useCallback(() => {
+    const mainLk = lkRoomRef.current;
+    if (!mainLk) return;
+    if (mainTrackSuppressorRef.current) {
+      mainLk.off(RoomEvent.TrackPublished, mainTrackSuppressorRef.current as never);
+      mainTrackSuppressorRef.current = null;
+    }
+    if (mainLk.state === ConnectionState.Connected) {
+      mainLk.remoteParticipants.forEach((rp) => {
+        rp.trackPublications.forEach((pub) => {
+          try {
+            pub.setSubscribed(true);
+          } catch {
+            /* ignore */
+          }
+        });
+      });
+    }
+  }, []);
+
+  // Clean up any timers / track suppressor on unmount
+  useEffect(() => {
+    return () => {
+      if (breakoutReturnTimerRef.current) {
+        clearTimeout(breakoutReturnTimerRef.current);
+      }
+      if (mainTrackSuppressorRef.current) {
+        lkRoomRef.current.off(RoomEvent.TrackPublished, mainTrackSuppressorRef.current as never);
+        mainTrackSuppressorRef.current = null;
+      }
+    };
+  }, []);
+
+  // Fetch initial Breakout state once connected to Main Call (Live Events only)
+  useEffect(() => {
+    if (!isEventCall || !useLiveKitRoom || !effectiveRoomName || Boolean(sessionAccessError)) return;
+    let active = true;
+    fetchBreakoutState({ room: effectiveRoomName, courseId, eventId })
+      .then((st) => {
+        if (active && st) setBreakoutState(st);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isEventCall, useLiveKitRoom, effectiveRoomName, courseId, eventId, sessionAccessError]);
+
+  const handleJoinBreakoutRoom = useCallback(
+    async (targetRoomId: string) => {
+      if (!isEventCall) return;
+      setBreakoutError(null);
+      setBreakoutBusyRoomId(targetRoomId);
+      try {
+        const res = await requestBreakoutRoomToken(breakoutCallerCtx, targetRoomId);
+        if (!res.success || !res.token || !(res.wsUrl || res.livekitUrl) || !res.breakoutRoom) {
+          setBreakoutError(res.error || 'Unable to join the selected breakout room.');
+          return;
+        }
+
+        const useDual = Boolean(res.isPrivileged || isPrivilegedForBreakout);
+
+        if (useDual) {
+          // Host / Moderator / Active Breakout Manager: keep Main Call alive in zero-bandwidth standby
+          suspendMainCallForPrivilegedBreakout();
+        } else {
+          // Regular Participant: MUST disconnect from Main Call before connecting to Breakout Room (1 room max)
+          isInBreakoutRegularModeRef.current = true;
+          setMainCallPausedForBreakout(true);
+          try {
+            if (lkRoomRef.current.state !== ConnectionState.Disconnected) {
+              await lkRoomRef.current.disconnect(true);
+            }
+          } catch {
+            /* ignore disconnect cleanup */
+          }
+        }
+
+        setIsBreakoutPanelOpen(false);
+        setActiveBreakoutSession({
+          roomId: res.breakoutRoom.id,
+          roomName: res.breakoutRoom.name,
+          livekitRoomName: res.breakoutRoom.livekitRoomName,
+          token: res.token,
+          wsUrl: res.wsUrl || res.livekitUrl || resolvedWsUrl || '',
+          roundNumber: res.roundNumber || breakoutState.roundNumber || 1,
+          usedDualConnection: useDual,
+        });
+      } catch {
+        setBreakoutError('Network error while connecting to the breakout room.');
+      } finally {
+        setBreakoutBusyRoomId(null);
+      }
+    },
+    [
+      isEventCall,
+      breakoutCallerCtx,
+      isPrivilegedForBreakout,
+      suspendMainCallForPrivilegedBreakout,
+      resolvedWsUrl,
+      breakoutState.roundNumber,
+    ],
+  );
+
+  // Safe return handler (used for BOTH manual leave and synchronized ROOM_DELETED return)
+  const returnFromBreakoutToMain = useCallback(
+    (withReconnectJitter: boolean) => {
+      const currentSession = activeBreakoutSessionRef.current;
+      if (!currentSession && !isInBreakoutRegularModeRef.current) return;
+
+      const usedDual = currentSession
+        ? currentSession.usedDualConnection
+        : !isInBreakoutRegularModeRef.current;
+
+      activeBreakoutSessionRef.current = null;
+      setActiveBreakoutSession(null);
+
+      if (usedDual) {
+        // Hosts / Moderators / Managers: NEVER reconnect Main Call — simply close breakout view & restore subscriptions
+        resumeMainCallAfterPrivilegedBreakout();
+        return;
+      }
+
+      // Regular Participants: wait random 0.1–1.5s on synchronized room deletion to avoid reconnect spike, then reconnect Main Call using saved token
+      const delayMs = withReconnectJitter ? 100 + Math.floor(Math.random() * 1400) : 120;
+      setIsReturningFromBreakout(true);
+      if (breakoutReturnTimerRef.current) {
+        clearTimeout(breakoutReturnTimerRef.current);
+      }
+      breakoutReturnTimerRef.current = setTimeout(() => {
+        isInBreakoutRegularModeRef.current = false;
+        setMainCallPausedForBreakout(false);
+        setIsReturningFromBreakout(false);
+        // Always refresh the main-room token when returning from a regular breakout room
+        // so an expired pre-breakout token never blocks rejoining the main call.
+        void handleRegenerateTokenRef.current();
+      }, delayMs);
+    },
+    [resumeMainCallAfterPrivilegedBreakout],
+  );
+
+  const handleLeaveBreakoutManually = useCallback(() => {
+    void leaveBreakoutRoomServer(breakoutCallerCtx);
+    returnFromBreakoutToMain(false);
+  }, [breakoutCallerCtx, returnFromBreakoutToMain]);
+
+  const handleBreakoutRoomsDeletedSignal = useCallback(() => {
+    returnFromBreakoutToMain(true);
+  }, [returnFromBreakoutToMain]);
+
+  const handleBreakoutRoomsDeletedRef = useRef(handleBreakoutRoomsDeletedSignal);
+  useEffect(() => {
+    handleBreakoutRoomsDeletedRef.current = handleBreakoutRoomsDeletedSignal;
+  }, [handleBreakoutRoomsDeletedSignal]);
+
+  const handleBreakoutStateIncomingRef = useRef<(raw: unknown) => void>(() => {});
+  useEffect(() => {
+    handleBreakoutStateIncomingRef.current = (raw: unknown) => {
+      if (!isEventCall || !raw || typeof raw !== 'object') return;
+      const incoming = raw as BreakoutSessionState;
+      setBreakoutState(incoming);
+      if (incoming.status === 'idle' && activeBreakoutSessionRef.current) {
+        handleBreakoutRoomsDeletedRef.current();
+      }
+    };
+  });
+
+  const handleBreakoutBroadcastIncomingRef = useRef<(raw: unknown) => void>(() => {});
+  useEffect(() => {
+    handleBreakoutBroadcastIncomingRef.current = (raw: unknown) => {
+      if (!isEventCall || !raw || typeof raw !== 'object') return;
+      const bc = raw as BreakoutBroadcastBanner;
+      setDismissedBroadcastId((prev) => (prev === bc.id ? null : prev));
+    };
+  });
+
+  // Auto-Move regular participants into their assigned/shuffled room when Host enables Auto-Move (Live Events only)
+  useEffect(() => {
+    if (!isEventCall || !useLiveKitRoom || isConnecting || !token || Boolean(sessionAccessError)) return;
+    if (isPrivilegedForBreakout) return;
+    if (breakoutState.status !== 'active' || !breakoutState.autoMove) return;
+    if (activeBreakoutSession || isReturningFromBreakout || breakoutBusyRoomId) return;
+    if (autoMovedRoundRef.current === breakoutState.roundNumber) return;
+
+    const myRoomId =
+      findBreakoutRoomForKeys(breakoutState.lockedAssignments, localBreakoutCandidateKeys) ||
+      findBreakoutRoomForKeys(breakoutState.assignments, localBreakoutCandidateKeys);
+    if (!myRoomId) return;
+
+    autoMovedRoundRef.current = breakoutState.roundNumber;
+    const moveTimer = window.setTimeout(() => {
+      void handleJoinBreakoutRoom(myRoomId);
+    }, 0);
+    return () => window.clearTimeout(moveTimer);
+  }, [
+    isEventCall,
+    useLiveKitRoom,
+    isConnecting,
+    token,
+    sessionAccessError,
+    isPrivilegedForBreakout,
+    breakoutState.status,
+    breakoutState.autoMove,
+    breakoutState.roundNumber,
+    breakoutState.lockedAssignments,
+    breakoutState.assignments,
+    localBreakoutCandidateKeys,
+    activeBreakoutSession,
+    isReturningFromBreakout,
+    breakoutBusyRoomId,
+    handleJoinBreakoutRoom,
+  ]);
+
+  // Late Joiner Routing: immediately route mid-breakout joiners to the least-loaded unvisited room (Live Events only)
+  useEffect(() => {
+    if (!isEventCall || !useLiveKitRoom || isConnecting || !token || Boolean(sessionAccessError)) return;
+    if (isPrivilegedForBreakout) return;
+    if (breakoutState.status !== 'active') return;
+    if (activeBreakoutSession || isReturningFromBreakout || breakoutBusyRoomId) return;
+    if (lateJoinCheckedRoundRef.current === breakoutState.roundNumber) return;
+
+    const existingAssigned =
+      findBreakoutRoomForKeys(breakoutState.lockedAssignments, localBreakoutCandidateKeys) ||
+      findBreakoutRoomForKeys(breakoutState.assignments, localBreakoutCandidateKeys);
+    if (existingAssigned) {
+      lateJoinCheckedRoundRef.current = breakoutState.roundNumber;
+      return;
+    }
+
+    // In self_select mode, only late-route if user arrived well after round start (>5s)
+    const isLateArrival =
+      breakoutState.mode !== 'self_select' ||
+      (Boolean(breakoutState.roundStartedAt) && Date.now() - Number(breakoutState.roundStartedAt) > 5000);
+    if (!isLateArrival) return;
+
+    lateJoinCheckedRoundRef.current = breakoutState.roundNumber;
+    let cancelled = false;
+    checkBreakoutLateJoin(breakoutCallerCtx)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.success && res.action === 'route' && res.roomId) {
+          autoMovedRoundRef.current = breakoutState.roundNumber;
+          void handleJoinBreakoutRoom(res.roomId);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isEventCall,
+    useLiveKitRoom,
+    isConnecting,
+    token,
+    sessionAccessError,
+    isPrivilegedForBreakout,
+    breakoutState.status,
+    breakoutState.roundNumber,
+    breakoutState.mode,
+    breakoutState.roundStartedAt,
+    breakoutState.lockedAssignments,
+    breakoutState.assignments,
+    localBreakoutCandidateKeys,
+    activeBreakoutSession,
+    isReturningFromBreakout,
+    breakoutBusyRoomId,
+    breakoutCallerCtx,
+    handleJoinBreakoutRoom,
+  ]);
+
+  const handleSaveBreakoutPreAssign = useCallback(
+    async (payload: {
+      roomCount: number;
+      roomNames: Record<string, string>;
+      preAssignments: Record<string, string>;
+    }) => {
+      if (!isEventCall) return false;
+      setBreakoutError(null);
+      const res = await saveBreakoutPreAssignments(breakoutCallerCtx, payload);
+      if (!res.success) {
+        setBreakoutError(res.error || 'Could not save pre-assignments.');
+        return false;
+      }
+      if (res.breakout) setBreakoutState(res.breakout);
+      return true;
+    },
+    [isEventCall, breakoutCallerCtx],
+  );
+
+  const handleStartBreakoutRound = useCallback(
+    async (payload: {
+      roomCount: number;
+      mode: BreakoutAssignmentMode;
+      autoMove: boolean;
+      durationMinutes: number | null;
+      durationSeconds?: number | null;
+      roomNames: Record<string, string>;
+      manualAssignments: Record<string, string>;
+      participants: BreakoutParticipantMeta[];
+    }) => {
+      if (!isEventCall) return false;
+      setBreakoutError(null);
+      const res = await startBreakoutRound(breakoutCallerCtx, payload);
+      if (!res.success) {
+        setBreakoutError(res.error || 'Could not start breakout rooms.');
+        return false;
+      }
+      if (res.breakout) setBreakoutState(res.breakout);
+      return true;
+    },
+    [isEventCall, breakoutCallerCtx],
+  );
+
+  const handleAssignBreakoutParticipant = useCallback(
+    async (target: {
+      targetParticipantKey: string;
+      targetIdentity?: string;
+      targetUserId?: string;
+      targetEmail?: string;
+      targetDisplayName?: string;
+      targetRoomId: string;
+    }) => {
+      if (!isEventCall) return;
+      setBreakoutError(null);
+      const res = await assignBreakoutParticipant(breakoutCallerCtx, target);
+      if (!res.success) {
+        setBreakoutError(res.error || 'Could not assign participant.');
+        return;
+      }
+      if (res.breakout) setBreakoutState(res.breakout);
+    },
+    [isEventCall, breakoutCallerCtx],
+  );
+
+  const handleUpdateBreakoutManager = useCallback(
+    async (payload: {
+      action: 'grant' | 'revoke';
+      persistence?: BreakoutManagerPersistence;
+      targetParticipantKey: string;
+      targetIdentity?: string;
+      targetUserId?: string;
+      targetEmail?: string;
+      targetDisplayName?: string;
+    }) => {
+      if (!isEventCall) return;
+      setBreakoutError(null);
+      const res = await updateBreakoutManager(breakoutCallerCtx, payload);
+      if (!res.success) {
+        setBreakoutError(res.error || 'Could not update breakout manager.');
+        return;
+      }
+      if (res.breakout) setBreakoutState(res.breakout);
+    },
+    [isEventCall, breakoutCallerCtx],
+  );
+
+  const handleSendBreakoutBroadcast = useCallback(
+    async (message: string) => {
+      if (!isEventCall) return;
+      setBreakoutError(null);
+      const res = await sendBreakoutBroadcast(breakoutCallerCtx, message);
+      if (!res.success) {
+        setBreakoutError(res.error || 'Could not send broadcast.');
+        return;
+      }
+      if (res.breakout) setBreakoutState(res.breakout);
+    },
+    [isEventCall, breakoutCallerCtx],
+  );
+
+  const handleCloseAllBreakoutRooms = useCallback(async () => {
+    if (!isEventCall) return;
+    setBreakoutError(null);
+    const res = await closeBreakoutRooms(breakoutCallerCtx);
+    if (!res.success) {
+      setBreakoutError(res.error || 'Could not close breakout rooms.');
+      return;
+    }
+    if (res.breakout) setBreakoutState(res.breakout);
+  }, [isEventCall, breakoutCallerCtx]);
+
+  const activeBreakoutBroadcast =
+    isEventCall &&
+    breakoutState.activeBroadcast &&
+    breakoutState.activeBroadcast.id !== dismissedBroadcastId
+      ? breakoutState.activeBroadcast
+      : null;
+
+  const showParticipantBreakoutPrompt =
+    isEventCall &&
+    !isPrivilegedForBreakout &&
+    !activeBreakoutSession &&
+    !isReturningFromBreakout &&
+    breakoutState.status !== 'idle' &&
+    dismissedPromptRound !== breakoutState.roundNumber &&
+    (breakoutState.status === 'closing' ||
+      breakoutState.mode === 'self_select' ||
+      !breakoutState.autoMove ||
+      Boolean(breakoutError));
+
   // End-Call-for-Everyone + Real-time SSE Captions & Transcript watcher for LiveKit Cloud rooms
   useEffect(() => {
-    if (!useLiveKitRoom || isConnecting || !effectiveRoomName) return;
+    if (!useLiveKitRoom || isConnecting || !effectiveRoomName || Boolean(sessionAccessError) || !token) return;
     return watchWebRtcRoomEnd(
       effectiveRoomName,
       () => {
@@ -4500,8 +6261,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       },
       {
         isHost: canEndCallForEveryone,
-        notifyOnEmpty: isEventCall && !canEndCallForEveryone,
+        notifyOnEmpty: false,
         watcherId: myUserId,
+        email: effectiveEmail,
+        sessionId: sessionInstanceId,
+        inLiveCall: true,
         courseId,
         eventId,
         onTranscriptEntry: (entry, senderId) => {
@@ -4521,9 +6285,30 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         onScreenShareAuth: (payload) => {
           handleScreenShareAuthReceivedRef.current(payload);
         },
+        onModeratorsUpdated: (mods) => {
+          handleModeratorsUpdatedRef.current(mods);
+        },
+        onHostPresenceChange: (present) => {
+          if (!canEndCallForEveryone) {
+            setHostTemporarilyAway(!present);
+          }
+        },
+        ...(isEventCall
+          ? {
+              onBreakoutState: (st: unknown) => {
+                handleBreakoutStateIncomingRef.current(st);
+              },
+              onBreakoutBroadcast: (bc: unknown) => {
+                handleBreakoutBroadcastIncomingRef.current(bc);
+              },
+              onBreakoutRoomsDeleted: () => {
+                handleBreakoutRoomsDeletedRef.current();
+              },
+            }
+          : {}),
       }
     );
-  }, [useLiveKitRoom, isConnecting, effectiveRoomName, courseId, eventId, canEndCallForEveryone, isEventCall, myUserId]);
+  }, [useLiveKitRoom, isConnecting, effectiveRoomName, sessionAccessError, token, courseId, eventId, canEndCallForEveryone, isEventCall, myUserId, effectiveEmail, sessionInstanceId]);
 
   // Serializes per-peer SDP/track operations so offers/answers/track replacements never collide or drop audio m-lines
   const peerTaskQueueRef = useRef<Map<string, Promise<unknown>>>(new Map());
@@ -4642,8 +6427,13 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       const micStream = localStreamRef.current;
       const screenStream = screenStreamRef.current;
 
-      // 1. Always keep microphone audio attached (even while screen sharing)
-      const micAudioTrack = micStream?.getAudioTracks().find((t) => t.readyState !== 'ended') || null;
+      // 1. Attach microphone audio only when unmuted (zero mic audio leaves device while muted)
+      const micAudioTrack = !isMutedRef.current
+        ? micStream?.getAudioTracks().find((t) => t.readyState !== 'ended') || null
+        : null;
+      if (micAudioTrack) {
+        micAudioTrack.enabled = !isMutedRef.current;
+      }
       const existingAudioTransceiver = findBestTransceiver(pc, 'audio');
 
       if (micAudioTrack && micStream) {
@@ -4940,9 +6730,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             isMutedRef.current = true;
             setIsMuted(true);
             setLocalIsSpeaking(false);
-            localStreamRef.current?.getAudioTracks().forEach((t) => {
-              t.enabled = false;
-            });
+            void silenceNativeMicTracks();
             changedMedia = true;
           }
           if (!isVideoOffRef.current) {
@@ -5212,15 +7000,24 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           } else if (msg.type === 'room-ended') {
             handleRemoteHostEndedCallRef.current();
           } else if (msg.type === 'host-media-control') {
-            if (!canEndCallForEveryone && (payload.applyToAll || msg.targetId === myUserId)) {
+            const mediaPayload = payload as typeof payload & {
+              senderIsHost?: boolean;
+              senderRole?: string;
+            };
+            const senderIsHost = Boolean(mediaPayload.senderIsHost ?? (msg.senderRole !== 'Moderator'));
+            const isExemptFromSender =
+              canEndCallForEveryone ||
+              (!senderIsHost && isLocalModeratorRef.current && Boolean(payload.applyToAll));
+            if (!isExemptFromSender && (payload.applyToAll || msg.targetId === myUserId)) {
+              const actorLabel = mediaPayload.senderRole === 'Moderator' || msg.senderRole === 'Moderator'
+                ? 'A moderator'
+                : 'The host';
               const stateUpdate: { isMuted?: boolean; isVideoOff?: boolean } = {};
               if (payload.muteAudio) {
                 isMutedRef.current = true;
                 setIsMuted(true);
                 setLocalIsSpeaking(false);
-                localStreamRef.current?.getAudioTracks().forEach((t) => {
-                  t.enabled = false;
-                });
+                void silenceNativeMicTracks();
                 stateUpdate.isMuted = true;
               }
               if (payload.turnOffVideo) {
@@ -5238,16 +7035,19 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               }
               if (payload.muteAudio && payload.turnOffVideo) {
                 setMediaDeviceWarning(
-                  'The host muted your microphone and turned off your camera. You can turn them back on anytime.'
+                  `${actorLabel} muted your microphone and turned off your camera. You can turn them back on anytime.`
                 );
+                setMediaWarningNonce((n) => n + 1);
               } else if (payload.muteAudio) {
                 setMediaDeviceWarning(
-                  'The host muted your microphone. You can turn it back on anytime.'
+                  `${actorLabel} muted your microphone. You can turn it back on anytime.`
                 );
+                setMediaWarningNonce((n) => n + 1);
               } else if (payload.turnOffVideo) {
                 setMediaDeviceWarning(
-                  'The host turned off your camera. You can turn it back on anytime.'
+                  `${actorLabel} turned off your camera. You can turn it back on anytime.`
                 );
+                setMediaWarningNonce((n) => n + 1);
               }
             }
           } else if (msg.type === 'mute-state') {
@@ -5366,7 +7166,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       },
       {
         isHost: canEndCallForEveryone,
-        notifyOnEmpty: isEventCall && !canEndCallForEveryone,
+        notifyOnEmpty: false,
+        email: effectiveEmail,
+        sessionId: sessionInstanceId,
         courseId,
         eventId,
         onTranscriptEntry: (entry, senderId) => {
@@ -5398,7 +7200,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       pendingIceMap.clear();
       pendingRenegSet.clear();
     };
-  }, [useLiveKitRoom, isConnecting, sessionAccessError, effectiveRoomName, courseId, eventId, isEventCall, myUserId, displayName, roleLabel, effectiveRole, canEndCallForEveryone, isSpeaker, unlockNativeAudio, runPeerTask]);
+  }, [useLiveKitRoom, isConnecting, sessionAccessError, effectiveRoomName, courseId, eventId, isEventCall, myUserId, effectiveEmail, sessionInstanceId, displayName, roleLabel, effectiveRole, canEndCallForEveryone, isSpeaker, unlockNativeAudio, runPeerTask, silenceNativeMicTracks]);
 
   // When local camera/mic finishes initializing, attach tracks to all already-connected peers and renegotiate cleanly
   useEffect(() => {
@@ -5434,8 +7236,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
         let modified = false;
 
-        const micAudioTrack = micStream.getAudioTracks().find((t) => t.readyState !== 'ended') || null;
+        const micAudioTrack = !isMutedRef.current
+          ? micStream.getAudioTracks().find((t) => t.readyState !== 'ended') || null
+          : null;
         if (micAudioTrack) {
+          micAudioTrack.enabled = true;
           const audioTransceiver = findNegotiatedTransceiver(pc, 'audio');
           if (audioTransceiver) {
             if (audioTransceiver.sender.track?.id !== micAudioTrack.id) {
@@ -5596,11 +7401,25 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     if (nextMuted) {
       setLocalIsSpeaking(false);
       lastSentSpeakingRef.current = false;
-    }
-    if (localStreamRef.current) {
+      await silenceNativeMicTracks();
+    } else if (localStreamRef.current) {
+      const liveAudioTrack = localStreamRef.current.getAudioTracks().find((t) => t.readyState === 'live') || null;
       localStreamRef.current.getAudioTracks().forEach((track) => {
-        track.enabled = !nextMuted;
+        track.enabled = true;
       });
+      if (liveAudioTrack) {
+        for (const pc of peerConnectionsRef.current.values()) {
+          const audioTr = pc.getTransceivers().find(
+            (t) =>
+              t.currentDirection !== 'stopped' &&
+              t.direction !== 'stopped' &&
+              (t.receiver?.track?.kind === 'audio' || t.sender?.track?.kind === 'audio')
+          );
+          if (audioTr && audioTr.sender.track?.id !== liveAudioTrack.id) {
+            await audioTr.sender.replaceTrack(liveAudioTrack).catch(() => {});
+          }
+        }
+      }
     }
     updateParticipantMediaState(effectiveRoomName, myUserId, { isMuted: nextMuted }, { courseId, eventId });
     if (nextMuted) {
@@ -5795,47 +7614,60 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       if (useLiveKitRoomRef.current && lkRoomRef.current && lkRoomRef.current.state === ConnectionState.Connected) {
         const room = lkRoomRef.current;
         if (targetInput?.deviceId) {
-          await room.switchActiveDevice('audioinput', targetInput.deviceId).catch(async () => {
-            const micPub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
-            const micTrack = micPub?.track as LocalAudioTrack | undefined;
-            if (micTrack) {
-              await micTrack.restartTrack({
-                deviceId: { ideal: targetInput!.deviceId },
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
-              });
-            }
-          });
+          if (isMutedRef.current) {
+            // Save preferred input device without restarting or unmuting the microphone
+            await room.switchActiveDevice('audioinput', targetInput.deviceId).catch(() => {});
+            await enforceLiveKitLocalMicMuted(room);
+          } else {
+            await room.switchActiveDevice('audioinput', targetInput.deviceId).catch(async () => {
+              const micPub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
+              const micTrack = micPub?.track as LocalAudioTrack | undefined;
+              if (micTrack && !isMutedRef.current) {
+                await micTrack.restartTrack({
+                  deviceId: { ideal: targetInput!.deviceId },
+                  echoCancellation: true,
+                  noiseSuppression: true,
+                  autoGainControl: true,
+                });
+              }
+            });
+          }
         }
         if (targetOutput?.deviceId && 'setSinkId' in HTMLMediaElement.prototype) {
           await room.switchActiveDevice('audiooutput', targetOutput.deviceId).catch(() => {});
         }
       } else {
-        const audioConstraints: MediaTrackConstraints = {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          ...(targetInput?.deviceId ? { deviceId: { ideal: targetInput.deviceId } } : {}),
-        };
-        const result = await requestUserMediaPermission({ audio: audioConstraints });
-        if (result.ok) {
-          const newAudioTrack = result.stream.getAudioTracks()[0];
-          if (newAudioTrack) {
-            newAudioTrack.enabled = !isMutedRef.current;
-            if (localStreamRef.current) {
-              localStreamRef.current.getAudioTracks().forEach((old) => {
-                localStreamRef.current?.removeTrack(old);
-                old.stop();
-              });
-              localStreamRef.current.addTrack(newAudioTrack);
-            } else {
-              localStreamRef.current = result.stream;
-            }
-            for (const pc of peerConnectionsRef.current.values()) {
-              const audioSender = pc.getSenders().find((s) => s.track?.kind === 'audio');
-              if (audioSender) {
-                await audioSender.replaceTrack(newAudioTrack).catch(() => {});
+        if (!isMutedRef.current) {
+          const audioConstraints: MediaTrackConstraints = {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            ...(targetInput?.deviceId ? { deviceId: { ideal: targetInput.deviceId } } : {}),
+          };
+          const result = await requestUserMediaPermission({ audio: audioConstraints });
+          if (result.ok) {
+            const newAudioTrack = result.stream.getAudioTracks()[0];
+            if (newAudioTrack) {
+              if (isMutedRef.current) {
+                newAudioTrack.enabled = false;
+                newAudioTrack.stop();
+              } else {
+                newAudioTrack.enabled = true;
+                if (localStreamRef.current) {
+                  localStreamRef.current.getAudioTracks().forEach((old) => {
+                    localStreamRef.current?.removeTrack(old);
+                    old.stop();
+                  });
+                  localStreamRef.current.addTrack(newAudioTrack);
+                } else {
+                  localStreamRef.current = result.stream;
+                }
+                for (const pc of peerConnectionsRef.current.values()) {
+                  const audioSender = pc.getSenders().find((s) => s.track?.kind === 'audio');
+                  if (audioSender) {
+                    await audioSender.replaceTrack(newAudioTrack).catch(() => {});
+                  }
+                }
               }
             }
           }
@@ -6340,11 +8172,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       const targetCourseId = courseId || eventId || cleanRoomName;
       const guestIdentity = !currentUser ? getStoredGuestIdentity() : null;
       const targetUserId =
-        currentUser?.id ||
+        resolvedAccountUserId ||
         guestIdentity?.id ||
         `guest_${(displayName || 'Guest').replace(/\s+/g, '_')}`;
       const targetUserName = currentUser?.name || displayName || 'Learner';
-      const targetUserEmail = currentUser?.email || guestIdentity?.email || undefined;
+      const targetUserEmail = effectiveEmail || guestIdentity?.email || undefined;
       const targetRole: "student" | "instructor" = effectiveRole === "instructor" ? "instructor" : "student";
       const targetRoleLabel =
         isHost || effectiveRole === "instructor"
@@ -6378,7 +8210,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         endClass: opts?.endClass,
       }).catch(() => {});
     },
-    [courseId, courseTitle, eventId, eventTitle, isEventCall, sessionDisplayTitle, cleanRoomName, currentUser, displayName, effectiveRole, isHost, isSpeaker, recordLiveOnlineEngagement],
+    [courseId, courseTitle, eventId, eventTitle, isEventCall, sessionDisplayTitle, cleanRoomName, currentUser, resolvedAccountUserId, effectiveEmail, displayName, effectiveRole, isHost, isSpeaker, recordLiveOnlineEngagement],
   );
 
   // Record check-in ONCE when entering and check-out ONCE when leaving/ending (never loops on context re-renders)
@@ -6388,11 +8220,19 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   }, [syncAttendanceEngagement]);
   const hasCheckedInRef = useRef(false);
   const hasCheckedOutRef = useRef(false);
+  const hasEndedClassAttendanceRef = useRef(false);
 
   const recordCheckOutOnce = useCallback((opts?: { endClass?: boolean }) => {
+    const wantsEnd = Boolean(opts?.endClass);
+    if (wantsEnd) {
+      if (hasEndedClassAttendanceRef.current) return Promise.resolve();
+      hasEndedClassAttendanceRef.current = true;
+      hasCheckedOutRef.current = true;
+      return syncAttendanceEngagementRef.current({ isLeaving: true, endClass: true });
+    }
     if (hasCheckedOutRef.current) return Promise.resolve();
     hasCheckedOutRef.current = true;
-    return syncAttendanceEngagementRef.current({ isLeaving: true, endClass: opts?.endClass });
+    return syncAttendanceEngagementRef.current({ isLeaving: true, endClass: false });
   }, []);
 
   useEffect(() => {
@@ -6492,12 +8332,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     }
   };
 
-  // Handles host ending the call remotely for everyone else
+  // Handles host ending the call remotely without ever kicking participants out of the call interface
   const handleRemoteHostEndedCall = useCallback(() => {
     if (isEndingSessionRef.current) return;
-    isEndingSessionRef.current = true;
-    liveKitDisconnectRef.current?.();
-    cleanupLocalMediaAndConnections();
     recordCheckOutOnce();
 
     if (courseId && !eventId) {
@@ -6518,21 +8355,24 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       );
     }
 
-    const isStandaloneLivePage =
-      typeof window !== 'undefined' && window.location.pathname.startsWith('/live');
-
-    if (!isStandaloneLivePage && !eventId && courseId && onClose) {
-      onClose();
-      return;
-    }
-
-    if (scheduledEndAtMs && Date.now() >= scheduledEndAtMs - 5000) {
-      setCallEndedReason('schedule_expired');
-    }
-    setCallEndedRedirectSeconds(60);
-    onHostEndedCallRef.current?.();
+    const isScheduleExpired = Boolean(scheduledEndAtMs && Date.now() >= scheduledEndAtMs - 5000);
+    setCallIssue({
+      title: isScheduleExpired
+        ? isEventCall
+          ? 'Scheduled Event Duration Reached'
+          : 'Scheduled Class Duration Reached'
+        : isEventCall
+        ? 'Host Ended This Live Event'
+        : 'Host Ended This Live Class',
+      message: isScheduleExpired
+        ? 'The scheduled end time for this session has been reached.'
+        : 'The host ended this session for everyone.',
+      fixHint:
+        'You have been kept on the call interface. Tap Rejoin Call if the host restarts the session, or click Leave Room when you are ready.',
+    });
     setCallEndedByHostNotice(true);
-  }, [cleanupLocalMediaAndConnections, courseId, eventId, onClose, setScheduleEvents, recordCheckOutOnce, scheduledEndAtMs]);
+    onHostEndedCallRef.current?.();
+  }, [courseId, eventId, setScheduleEvents, recordCheckOutOnce, scheduledEndAtMs, isEventCall]);
 
   useEffect(() => {
     handleRemoteHostEndedCallRef.current = handleRemoteHostEndedCall;
@@ -6546,56 +8386,23 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     return () => window.clearTimeout(timer);
   }, [externalHostEndedCall, callEndedByHostNotice, handleRemoteHostEndedCall]);
 
-  // Auto-redirect event participants back to the event details page after 1 minute on the call ended screen
-  useEffect(() => {
-    if (!callEndedByHostNotice || !isEventCall || typeof window === 'undefined') return;
-    const interval = window.setInterval(() => {
-      setCallEndedRedirectSeconds((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(interval);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    const redirectTimer = window.setTimeout(() => {
-      if (onCloseRef.current) onCloseRef.current();
-      else if (onLeaveOnlyRef.current) onLeaveOnlyRef.current();
-    }, 60_000);
-    return () => {
-      window.clearInterval(interval);
-      window.clearTimeout(redirectTimer);
-    };
-  }, [callEndedByHostNotice, isEventCall]);
-
-  // Leave Only (Any participant leaving the call while keeping it open for others unless the room is now empty)
+  // Leave Only (Disconnects ONLY the local user — even if the host leaves or disconnects,
+  // the room remains live for all other participants. Only explicit "End Call for All" closes the room.)
   const handleLeave = async () => {
     if (isEndingSessionRef.current) return;
     isEndingSessionRef.current = true;
 
-    const wasUsingLiveKit = useLiveKitRoomRef.current;
-    const isLiveKitNowEmpty = wasUsingLiveKit
-      ? lkRoomRef.current.remoteParticipants.size === 0
-      : false;
-
     liveKitDisconnectRef.current?.();
     cleanupLocalMediaAndConnections();
-    const checkoutPromise = recordCheckOutOnce();
+    const checkoutPromise = recordCheckOutOnce({ endClass: false });
 
-    if (wasUsingLiveKit) {
-      leaveWebRtcRoomAndCheckEmpty(effectiveRoomName, myUserId, { isHost: canEndCallForEveryone, courseId, eventId }).catch(() => {});
-      if (isLiveKitNowEmpty) {
-        terminateCourseLiveSession().catch(() => {});
-      }
-    } else {
-      leaveWebRtcRoomAndCheckEmpty(effectiveRoomName, myUserId, { isHost: canEndCallForEveryone, courseId, eventId })
-        .then(({ isRoomNowEmpty }) => {
-          if (isRoomNowEmpty) {
-            terminateCourseLiveSession().catch(() => {});
-          }
-        })
-        .catch(() => {});
-    }
+    leaveWebRtcRoomAndCheckEmpty(effectiveRoomName, myUserId, {
+      isHost: canEndCallForEveryone,
+      courseId,
+      eventId,
+      email: effectiveEmail,
+      sessionId: sessionInstanceId,
+    }).catch(() => {});
 
     // Guest teachers / guest speakers redirect to the home page on leave
     if (isSpeaker && typeof window !== 'undefined' && window.location.pathname.startsWith('/live')) {
@@ -6664,11 +8471,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     }
   };
 
-  useEffect(() => {
-    scheduleEndClassForEveryoneRef.current = handleEndClassForEveryone;
-  });
-
-  // Enforce scheduled live call duration: show a 1-minute earlier warning and terminate once end time is reached
+  // Enforce scheduled live call duration: show a 1-minute earlier warning without force-disconnecting anyone
   useEffect(() => {
     if (
       !scheduledEndAtMs ||
@@ -6725,12 +8528,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         setScheduleWarningSecondsLeft(null);
         if (hasTriggeredScheduleEndRef.current) return;
         hasTriggeredScheduleEndRef.current = true;
-        setCallEndedReason('schedule_expired');
-        if (canEndCallForEveryone) {
-          void scheduleEndClassForEveryoneRef.current();
-        } else {
-          handleRemoteHostEndedCallRef.current();
-        }
+        setCallIssue({
+          title: isEventCall ? 'Scheduled Event Time Reached' : 'Scheduled Class Time Reached',
+          message: 'This session has passed its scheduled end time, but you have not been disconnected.',
+          fixHint: 'Continue wrapping up, tap Rejoin Call if your stream pauses, or click Leave Room when ready.',
+        });
         return;
       }
 
@@ -6753,7 +8555,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         window.clearInterval(intervalId);
       }
     };
-  }, [scheduledEndAtMs, callEndedByHostNotice, sessionAccessError, canEndCallForEveryone]);
+  }, [scheduledEndAtMs, callEndedByHostNotice, sessionAccessError, canEndCallForEveryone, isEventCall]);
 
   const activeScheduleWarningSeconds =
     scheduledEndAtMs &&
@@ -6797,15 +8599,71 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   }, []);
 
   const stableHandleEndForAll = useCallback(() => {
-    handleEndClassForEveryoneRef.current();
-  }, []);
+    if (!canEndCallForEveryone) return;
+    setShowEndCallForAllConfirm(true);
+  }, [canEndCallForEveryone]);
+
+  const handleToggleParticipantModerator = useCallback(
+    async (targetIdentity: string, targetDisplayName: string, grant: boolean, targetUserId?: string) => {
+      if (!canEndCallForEveryone || !targetIdentity) return;
+      if (grant && roomModerators.length >= MAX_LIVE_MODERATORS) {
+        setMediaDeviceWarning(
+          `You can assign up to ${MAX_LIVE_MODERATORS} moderators in a live call. Remove one before adding another.`
+        );
+        return;
+      }
+
+      const senderIdentity =
+        useLiveKitRoom && lkRoom.state === ConnectionState.Connected
+          ? lkRoom.localParticipant.identity
+          : myUserId;
+
+      const res = await updateRoomModerator(
+        effectiveRoomName,
+        {
+          targetId: targetIdentity,
+          targetUserId,
+          displayName: targetDisplayName || 'Participant',
+          action: grant ? 'grant' : 'revoke',
+          role: effectiveRole,
+          isHost: canEndCallForEveryone,
+          senderId: senderIdentity,
+        },
+        { courseId, eventId }
+      );
+
+      if (!res.success) {
+        if (res.error) setMediaDeviceWarning(res.error);
+        if (res.moderators) setRoomModerators(res.moderators);
+        return;
+      }
+
+      const nextModerators = res.moderators || [];
+      setRoomModerators(nextModerators);
+
+      if (useLiveKitRoom && lkRoom.state === ConnectionState.Connected) {
+        try {
+          const packet = JSON.stringify({
+            kind: 'bp-moderators-sync',
+            moderators: nextModerators,
+          });
+          await lkRoom.localParticipant
+            .publishData(new TextEncoder().encode(packet), { reliable: true })
+            .catch(() => {});
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    [canEndCallForEveryone, effectiveRoomName, effectiveRole, myUserId, courseId, eventId, roomModerators.length, useLiveKitRoom, lkRoom]
+  );
 
   const handleHostControlParticipantMedia = useCallback(
     async (
       targetId: string | null,
       options: { muteAudio?: boolean; turnOffVideo?: boolean; applyToAll?: boolean },
     ) => {
-      if (!canEndCallForEveryone) return;
+      if (!canModerateCall) return;
       const applyToAll = Boolean(options.applyToAll);
       const muteAudio = Boolean(options.muteAudio);
       const turnOffVideo = Boolean(options.turnOffVideo);
@@ -6815,6 +8673,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         useLiveKitRoomRef.current && lkRoomRef.current.state === ConnectionState.Connected
           ? lkRoomRef.current.localParticipant.identity
           : myUserId;
+      const senderRoleLabel = canEndCallForEveryone ? 'Host' : 'Moderator';
 
       if (useLiveKitRoomRef.current && lkRoomRef.current.state === ConnectionState.Connected) {
         try {
@@ -6826,6 +8685,8 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             turnOffVideo,
             senderIdentity,
             senderName: displayNameRef.current,
+            senderIsHost: canEndCallForEveryone,
+            senderRole: senderRoleLabel,
           });
           await lkRoomRef.current.localParticipant
             .publishData(new TextEncoder().encode(packet), { reliable: true })
@@ -6837,6 +8698,12 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         setRemotePeers((prev) => {
           const next = new Map(prev);
           next.forEach((peer, id) => {
+            const peerIsHost =
+              peer.role === 'host' ||
+              peer.role === 'instructor' ||
+              peer.role === 'teacher' ||
+              peer.role === 'super_admin';
+            if (!canEndCallForEveryone && peerIsHost) return;
             if (applyToAll || id === targetId) {
               next.set(id, {
                 ...peer,
@@ -6853,10 +8720,16 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           {
             senderId: myUserId,
             senderName: displayNameRef.current,
-            senderRole: roleLabel,
+            senderRole: senderRoleLabel,
             targetId: applyToAll ? null : targetId,
             type: 'host-media-control',
-            data: { applyToAll, muteAudio, turnOffVideo },
+            data: {
+              applyToAll,
+              muteAudio,
+              turnOffVideo,
+              senderIsHost: canEndCallForEveryone,
+              senderRole: senderRoleLabel,
+            },
           },
           { courseId, eventId }
         );
@@ -6882,60 +8755,81 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           muted: muteAudio,
           videoOff: turnOffVideo,
           senderId: senderIdentity,
+          senderUserId: currentUser?.id || myUserId,
           senderName: displayNameRef.current,
         }),
       }).catch(() => {});
     },
-    [canEndCallForEveryone, effectiveRoomName, courseId, eventId, effectiveRole, isSpeaker, myUserId, roleLabel],
+    [canModerateCall, canEndCallForEveryone, effectiveRoomName, courseId, eventId, effectiveRole, isSpeaker, myUserId, currentUser?.id],
   );
 
   const liveKitConnectOptions = useMemo(
     () => ({
       autoSubscribe: true,
-      maxRetries: 1,
-      websocketTimeout: 25000,
-      peerConnectionTimeout: 25000,
+      maxRetries: 8,
+      websocketTimeout: 30000,
+      peerConnectionTimeout: 30000,
     }),
     []
   );
 
-  const handleRegenerateTokenRef = useRef<() => void>(() => {});
-  useEffect(() => {
-    handleRegenerateTokenRef.current = () => {
-      void handleRegenerateToken();
-    };
-  });
-
   const handleLiveKitDisconnected = useCallback((reason?: DisconnectReason) => {
-    if (isEndingSessionRef.current) return;
-    if (reason === DisconnectReason.ROOM_DELETED) {
-      handleRemoteHostEndedCallRef.current();
-      return;
-    }
+    if (isEndingSessionRef.current || isInBreakoutRegularModeRef.current) return;
     if (reason === DisconnectReason.CLIENT_INITIATED) {
       return;
     }
-    const now = Date.now();
-    const prev = lkReconnectAttemptsRef.current;
-    const withinWindow = now - prev.lastAt < 12_000;
-    const nextCount = withinWindow ? prev.count + 1 : 1;
-    lkReconnectAttemptsRef.current = { count: nextCount, lastAt: now };
-
-    if (nextCount >= 2) {
-      exitLiveKitToRejoin(
-        'You were disconnected from the live call due to a network interruption. Click Rejoin Call to reconnect to the main room.'
-      );
+    if (reason === DisconnectReason.ROOM_DELETED) {
+      setCallIssue({
+        title: 'Room Session Closed',
+        message: 'The host closed or reset this live call room.',
+        fixHint: 'Stay right here and tap Rejoin Call as soon as the host reopens the room, or click Leave Room.',
+      });
+      return;
+    }
+    if (reason === DisconnectReason.PARTICIPANT_REMOVED) {
+      setCallIssue({
+        title: 'Disconnected by Host',
+        message: 'Your connection was removed from the live room by a host or moderator.',
+        fixHint: 'If this was a mistake, let the host know and tap Rejoin Call to reconnect instantly.',
+      });
+      return;
+    }
+    if (reason === DisconnectReason.DUPLICATE_IDENTITY) {
+      setIsDuplicateJoinBlocked(true);
+      setCallIssue({
+        title: 'Connected From Another Tab or Device',
+        message: 'Your account joined this same live call from another browser tab or device, which paused this tab.',
+        fixHint: 'Close the other tab or device, then tap Rejoin Call here to resume instantly.',
+      });
       return;
     }
 
-    // Retry once cleanly; if it fails again, take the user out to rejoin instead of falling back to an isolated room
-    setMediaDeviceWarning('Connection interrupted — reconnecting to live call...');
-    setTimeout(() => {
+    // Never kick active participants out on network/background disconnects —
+    // keep them on the call interface, explain clearly what happened, and auto-reconnect with instant manual Rejoin.
+    const now = Date.now();
+    const prev = lkReconnectAttemptsRef.current;
+    const withinWindow = now - prev.lastAt < 60_000;
+    const nextCount = withinWindow ? prev.count + 1 : 1;
+    lkReconnectAttemptsRef.current = { count: nextCount, lastAt: now };
+
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    setCallIssue({
+      title: isOffline ? 'You Are Offline' : 'Connection Interrupted',
+      message: isOffline
+        ? 'Your device lost its internet connection and the live call paused.'
+        : 'Your connection to the live call dropped due to a network change or signal interruption.',
+      fixHint: isOffline
+        ? 'Reconnect to Wi-Fi or mobile data, then tap Rejoin Call (or wait a moment for automatic reconnect).'
+        : 'We are reconnecting you automatically. Check your internet stability or tap Rejoin Call to reconnect right now.',
+    });
+
+    const delayMs = Math.min(8000, 900 * Math.pow(1.6, Math.min(nextCount - 1, 5)));
+    window.setTimeout(() => {
       if (!isEndingSessionRef.current && isMountedActiveRef.current) {
-        handleRegenerateTokenRef.current();
+        void silentReconnectLiveKitRef.current();
       }
-    }, 650);
-  }, [exitLiveKitToRejoin]);
+    }, delayMs);
+  }, []);
 
   const handleLiveKitMediaDeviceFailure = useCallback((failure?: unknown, kind?: unknown) => {
     console.warn('LiveKit media device issue:', failure, kind);
@@ -6972,35 +8866,34 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       msg.includes('microphone') ||
       msg.includes('abort');
     if (isMediaErr) {
+      setMediaDeviceWarning(
+        `Device access issue: ${err?.message || 'Camera or microphone could not start.'} Check browser permissions and try again.`
+      );
       return;
     }
-    const isFatalSfuErr =
-      msg.includes('429') ||
-      msg.includes('limit exceeded') ||
-      msg.includes('quota') ||
-      msg.includes('unauthorized') ||
-      msg.includes('forbidden') ||
-      msg.includes('could not establish') ||
-      msg.includes('signal') ||
-      msg.includes('websocket') ||
-      msg.includes('failed to fetch');
 
-    if (
-      !isEndingSessionRef.current &&
-      (isFatalSfuErr || lkRoomRef.current.state !== ConnectionState.Connected)
-    ) {
-      exitLiveKitToRejoin(
-        'Your connection to the live call was interrupted. Click Rejoin Call to reconnect to the main room.'
-      );
+    // Never kick participants out on LiveKit signal/websocket errors — explain what went wrong and offer instant Rejoin
+    if (!isEndingSessionRef.current && lkRoomRef.current.state === ConnectionState.Disconnected) {
+      setCallIssue({
+        title: 'Live Connection Interrupted',
+        message: err?.message
+          ? `Live stream error: ${err.message}`
+          : 'Your live audio/video connection dropped unexpectedly.',
+        fixHint: 'Check your internet connection or VPN/firewall, then tap Rejoin Call to reconnect instantly.',
+      });
+      window.setTimeout(() => {
+        if (!isEndingSessionRef.current && isMountedActiveRef.current) {
+          void silentReconnectLiveKitRef.current();
+        }
+      }, 1000);
     }
-  }, [exitLiveKitToRejoin]);
+  }, []);
 
   const handleToggleLiveKitMic = useCallback(async () => {
     const room = lkRoomRef.current;
     if (!room || room.state === ConnectionState.Disconnected) {
-      exitLiveKitToRejoin(
-        'You were disconnected from the live call. Click Rejoin Call to reconnect to the main room.'
-      );
+      setMediaDeviceWarning('Reconnecting to live call — tap Microphone again in a moment.');
+      void silentReconnectLiveKitRef.current();
       return;
     }
     if (room.state !== ConnectionState.Connected) {
@@ -7008,32 +8901,45 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       return;
     }
     const nextEnabled = !room.localParticipant.isMicrophoneEnabled;
-    if (nextEnabled) {
-      const perm = await requestUserMediaPermission({ audio: true });
-      if (!perm.ok) {
-        setMediaDeviceWarning(
-          perm.message || 'Microphone permission is required to speak. Tap Allow Mic to grant access.'
-        );
-        return;
+    if (!nextEnabled) {
+      // Immediately mark muted & stop any pending pre-captured audio tracks so zero audio can transmit
+      isMutedRef.current = true;
+      setIsMuted(true);
+      if (preCapturedAudioTrackRef.current) {
+        preCapturedAudioTrackRef.current.stop();
+        preCapturedAudioTrackRef.current = null;
       }
-      perm.stream.getTracks().forEach((t) => t.stop());
+      preCaptureAudioPromiseRef.current?.then((t) => t?.stop()).catch(() => {});
+      preCaptureAudioPromiseRef.current = null;
+      await enforceLiveKitLocalMicMuted(room);
+      return;
     }
+
+    const perm = await requestUserMediaPermission({ audio: true });
+    if (!perm.ok) {
+      setMediaDeviceWarning(
+        perm.message || 'Microphone permission is required to speak. Tap Allow Mic to grant access.'
+      );
+      return;
+    }
+    perm.stream.getTracks().forEach((t) => t.stop());
     try {
-      await room.localParticipant.setMicrophoneEnabled(nextEnabled);
-      isMutedRef.current = !nextEnabled;
-      setIsMuted(!nextEnabled);
-      if (nextEnabled) setMediaDeviceWarning(null);
+      isMutedRef.current = false;
+      await room.localParticipant.setMicrophoneEnabled(true);
+      setIsMuted(false);
+      setMediaDeviceWarning(null);
     } catch {
+      isMutedRef.current = true;
+      setIsMuted(true);
       setMediaDeviceWarning('Microphone could not be toggled. Please check browser mic permission.');
     }
-  }, [exitLiveKitToRejoin]);
+  }, []);
 
   const handleToggleLiveKitCamera = useCallback(async () => {
     const room = lkRoomRef.current;
     if (!room || room.state === ConnectionState.Disconnected) {
-      exitLiveKitToRejoin(
-        'You were disconnected from the live call. Click Rejoin Call to reconnect to the main room.'
-      );
+      setMediaDeviceWarning('Reconnecting to live call — tap Camera again in a moment.');
+      void silentReconnectLiveKitRef.current();
       return;
     }
     if (room.state !== ConnectionState.Connected) {
@@ -7059,14 +8965,152 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     } catch {
       setMediaDeviceWarning('Camera could not be toggled. Please check browser camera permission.');
     }
-  }, [exitLiveKitToRejoin]);
+  }, []);
 
   const handleLiveKitRoomEndedSignal = useCallback(() => {
     handleRemoteHostEndedCallRef.current();
   }, []);
 
+  const handleToggleAudioOnlyMode = useCallback(async (forceNext?: boolean) => {
+    const next = typeof forceNext === 'boolean' ? forceNext : !audioOnlyMode;
+    setAudioOnlyMode(next);
+    const room = lkRoomRef.current;
+    if (room && room.state === ConnectionState.Connected) {
+      if (next && room.localParticipant.isCameraEnabled) {
+        try {
+          await room.localParticipant.setCameraEnabled(false);
+          isVideoOffRef.current = true;
+          setIsVideoOff(true);
+        } catch {
+          /* ignore */
+        }
+      }
+      for (const remote of room.remoteParticipants.values()) {
+        for (const pub of remote.videoTrackPublications.values()) {
+          if (pub.source === Track.Source.Camera) {
+            try {
+              pub.setSubscribed(!next);
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+      }
+    }
+  }, [audioOnlyMode]);
+
+  const handleToggleNoiseSuppression = useCallback(async () => {
+    const next = !noiseSuppressionEnabled;
+    setNoiseSuppressionEnabled(next);
+    const room = lkRoomRef.current;
+    if (room && room.state === ConnectionState.Connected) {
+      for (const pub of room.localParticipant.audioTrackPublications.values()) {
+        if (pub.source === Track.Source.ScreenShareAudio) continue;
+        const mst = pub.track?.mediaStreamTrack;
+        if (mst && mst.readyState === 'live' && typeof mst.applyConstraints === 'function') {
+          await mst
+            .applyConstraints({
+              noiseSuppression: next,
+              echoCancellation: true,
+              autoGainControl: true,
+            })
+            .catch(() => {});
+        }
+      }
+    }
+  }, [noiseSuppressionEnabled]);
+
+  const handleSendReaction = useCallback(
+    (emoji: string) => {
+      const id = `rx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const senderName = displayNameRef.current || 'You';
+      pushFloatingReaction({ id, emoji, senderName });
+      setIsReactionPickerOpen(false);
+      const room = lkRoomRef.current;
+      if (room && room.state === ConnectionState.Connected) {
+        try {
+          const packet = JSON.stringify({
+            kind: 'bp-reaction',
+            id,
+            emoji,
+            senderName,
+          });
+          room.localParticipant
+            .publishData(new TextEncoder().encode(packet), { reliable: false })
+            .catch(() => {});
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    [pushFloatingReaction]
+  );
+
+  const toggleRaiseHandShortcutRef = useRef(toggleRaiseHand);
+  const toggleFullscreenShortcutRef = useRef(toggleFullscreen);
+  useEffect(() => {
+    toggleRaiseHandShortcutRef.current = toggleRaiseHand;
+    toggleFullscreenShortcutRef.current = toggleFullscreen;
+  });
+
+  // Pro keyboard shortcuts + Spacebar Push-to-Talk (disabled while typing in inputs/textareas)
+  useEffect(() => {
+    if (!useLiveKitRoom || !token || isConnecting || Boolean(sessionAccessError)) return;
+    const isTypingTarget = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target)) return;
+      const key = e.key.toLowerCase();
+      if (e.code === 'Space' && !e.repeat) {
+        if (isMutedRef.current && lkRoomRef.current.state === ConnectionState.Connected) {
+          e.preventDefault();
+          pttUnmutedBySpaceRef.current = true;
+          setIsPushToTalkActive(true);
+          void handleToggleLiveKitMic();
+        }
+        return;
+      }
+      if (e.repeat) return;
+      if (key === 'm') {
+        e.preventDefault();
+        void handleToggleLiveKitMic();
+      } else if (key === 'v') {
+        e.preventDefault();
+        void handleToggleLiveKitCamera();
+      } else if (key === 'h') {
+        e.preventDefault();
+        toggleRaiseHandShortcutRef.current();
+      } else if (key === 'c') {
+        e.preventDefault();
+        setShowSubtitles((prev) => !prev);
+      } else if (key === 'f') {
+        e.preventDefault();
+        toggleFullscreenShortcutRef.current();
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && pttUnmutedBySpaceRef.current) {
+        pttUnmutedBySpaceRef.current = false;
+        setIsPushToTalkActive(false);
+        if (!isMutedRef.current) {
+          void handleToggleLiveKitMic();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [useLiveKitRoom, token, isConnecting, sessionAccessError, handleToggleLiveKitMic, handleToggleLiveKitCamera]);
+
   const handleLiveKitMediaWarning = useCallback((msg: string) => {
     setMediaDeviceWarning(msg);
+    setMediaWarningNonce((n) => n + 1);
   }, []);
 
   const handleLiveKitLocalMediaStateChange = useCallback(
@@ -8972,118 +11016,116 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     });
   }, []);
 
-  // 0a. Call Ended by Host Notice View
-  if (callEndedByHostNotice) {
-    return (
-      <div className="bg-slate-900 rounded-2xl border border-slate-800 p-8 text-center max-w-lg mx-auto shadow-2xl space-y-5 my-6">
-        <div className="w-14 h-14 rounded-2xl bg-red-500/15 border border-red-500/30 text-red-400 flex items-center justify-center mx-auto">
-          <PhoneOff className="w-7 h-7" />
-        </div>
-        <div className="space-y-2">
-          <h3 className="text-lg font-bold text-white">
-            {callEndedReason === 'schedule_expired'
-              ? isEventCall
-                ? 'Live Event Ended'
-                : 'Live Class Ended'
-              : 'Live Call Ended'}
-          </h3>
-          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-            {callEndedReason === 'schedule_expired'
-              ? isEventCall
-                ? 'This live event has reached its scheduled duration and has automatically ended.'
-                : 'This live class has reached its scheduled duration and has automatically ended.'
-              : 'The host has ended this session for everyone.'}
-          </p>
-          {isEventCall && (
-            <p className="text-xs text-slate-400">
-              Returning to the event details page in{' '}
-              <span className="font-semibold text-white">{callEndedRedirectSeconds}s</span>...
-            </p>
-          )}
-        </div>
-        <div className="flex items-center justify-center gap-3 pt-2">
-          <button
-            type="button"
-            onClick={() => {
-              if (onClose) onClose();
-              else if (onLeaveOnly) onLeaveOnly();
-            }}
-            className="px-5 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold rounded-xl transition cursor-pointer"
-          >
-            {isEventCall ? 'Return to Event Details' : 'Return'}
-          </button>
-        </div>
-      </div>
-    );
-  }
+  const activeCallIssue =
+    callIssue ||
+    (sessionAccessError
+      ? {
+          title: isDuplicateJoinBlocked
+            ? 'Already Active in Another Tab or Device'
+            : 'Call Connection Issue',
+          message: sessionAccessError,
+          fixHint: isDuplicateJoinBlocked
+            ? 'Close the other tab or device in this call, then tap Rejoin Call.'
+            : 'Check your connection and tap Rejoin Call to reconnect instantly.',
+        }
+      : null);
 
-  // 0b. Session Access Error View (Student restriction / Ended room)
-  if (sessionAccessError) {
-    return (
-      <div className="bg-slate-900 rounded-2xl border border-slate-800 p-8 text-center max-w-lg mx-auto shadow-2xl space-y-5 my-6">
-        <div className="w-16 h-16 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center mx-auto">
-          <AlertTriangle className="w-8 h-8" />
-        </div>
-        <div className="space-y-2">
-          <h3 className="text-lg font-bold text-white">
-            {isEventCall ? 'Event Session Status' : 'Class Session Status'}
-          </h3>
-          <p className="text-xs text-slate-300 leading-relaxed">
-            {sessionAccessError}
-          </p>
-        </div>
-        <div className="flex items-center justify-center gap-3 pt-2">
-          <button
-            onClick={() => handleRegenerateToken()}
-            disabled={isConnecting}
-            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl transition flex items-center space-x-1.5 shadow-sm cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isConnecting ? 'animate-spin' : ''}`} />
-            <span>Rejoin Call</span>
-          </button>
-          {(onLeaveOnly || onClose) && (
-            <button
-              onClick={() => {
-                if (onLeaveOnly) onLeaveOnly();
-                else if (onClose) onClose();
-              }}
-              className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded-xl transition cursor-pointer"
-            >
-              Return
-            </button>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  // 0c. Fast Connecting State (prevents booting Native WebRTC & avoids StrictMode mount-1 disconnect churn)
-  if (useLiveKitRoom && (isConnecting || !token || !canConnectLiveKit)) {
+  // Keep users inside the call interface shell while connecting or if an initial token/connection issue occurs
+  if (useLiveKitRoom && (!token || !resolvedWsUrl || !canConnectLiveKit)) {
     return (
       <div
         ref={containerRef}
-        className={`bg-slate-950 overflow-hidden shadow-2xl border border-slate-800 relative w-full flex flex-col items-center justify-center p-6 text-center ${
+        className={`bg-slate-950 overflow-hidden shadow-2xl border border-slate-800 relative w-full flex flex-col ${
           isFullscreen ? 'fixed inset-0 z-[9999] w-screen h-[100dvh] rounded-none border-none' : 'rounded-2xl min-h-[460px]'
         }`}
         style={{ height: isFullscreen ? '100dvh' : '78dvh' }}
       >
-        <div className="w-12 h-12 rounded-full border-4 border-indigo-500/20 border-t-indigo-500 animate-spin mb-4" />
-        <h3 className="text-white font-bold text-sm sm:text-base">
-          Connecting to {sessionDisplayTitle}...
-        </h3>
-        <p className="text-slate-400 text-xs mt-1">
-          Preparing instant audio &amp; video stream
-        </p>
-        {(onLeaveOnly || onClose) && (
+        {/* Top Bar kept intact so user stays on the call interface */}
+        <div className="bg-slate-900/95 border-b border-slate-800 px-3 h-11 flex items-center justify-between shrink-0 gap-2">
+          <div className="flex items-center space-x-2 min-w-0">
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                activeCallIssue ? 'bg-amber-400 animate-pulse' : 'bg-indigo-400 animate-pulse'
+              }`}
+            />
+            <h3 className="font-bold text-white text-xs sm:text-sm truncate" title={sessionDisplayTitle}>
+              {sessionDisplayTitle}
+            </h3>
+          </div>
           <button
             type="button"
-            onClick={handleLeave}
-            className="mt-5 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl border border-slate-700 transition flex items-center space-x-1.5 cursor-pointer"
+            onClick={() => void handleRegenerateToken()}
+            disabled={isConnecting}
+            className="h-7 px-2.5 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0"
           >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Cancel</span>
+            <RefreshCw className={`w-3 h-3 ${isConnecting ? 'animate-spin' : ''}`} />
+            <span>{isConnecting ? 'Connecting...' : 'Rejoin Call'}</span>
           </button>
-        )}
+        </div>
+
+        {/* Center Call Stage */}
+        <div className="flex-1 min-h-0 flex flex-col items-center justify-center p-6 text-center">
+          {activeCallIssue && !isConnecting ? (
+            <div className="max-w-md w-full bg-slate-900/95 border border-amber-500/40 rounded-2xl p-6 shadow-2xl space-y-4">
+              <div className="w-12 h-12 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center mx-auto">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-base font-bold text-white">{activeCallIssue.title}</h3>
+                <p className="text-xs text-slate-200 leading-relaxed">{activeCallIssue.message}</p>
+                <p className="text-[11px] text-amber-300/90 leading-relaxed pt-1">
+                  How to fix: {activeCallIssue.fixHint}
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void handleRegenerateToken()}
+                  disabled={isConnecting}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 shadow-sm cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isConnecting ? 'animate-spin' : ''}`} />
+                  <span>Rejoin Call</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="w-12 h-12 rounded-full border-4 border-indigo-500/20 border-t-indigo-500 animate-spin mb-4" />
+              <h3 className="text-white font-bold text-sm sm:text-base">
+                Connecting to {sessionDisplayTitle}...
+              </h3>
+              <p className="text-slate-400 text-xs mt-1">
+                Preparing instant audio &amp; video stream
+              </p>
+            </>
+          )}
+        </div>
+
+        {/* Bottom Call Control Bar with Amber Leave Room Button & Red Icon */}
+        <div className="bg-slate-900/95 border-t border-slate-800 px-3 h-14 flex items-center justify-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleRegenerateToken()}
+            disabled={isConnecting}
+            className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isConnecting ? 'animate-spin' : ''}`} />
+            <span>{isConnecting ? 'Rejoining...' : 'Rejoin Call'}</span>
+          </button>
+          {(onLeaveOnly || onClose) && (
+            <button
+              type="button"
+              onClick={handleLeave}
+              className="h-8 px-3 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 text-xs font-bold rounded-lg border border-amber-400/50 transition flex items-center space-x-1.5 cursor-pointer shadow-sm"
+              data-bp-tip="Leave Room"
+              aria-label="Leave room"
+            >
+              <LogOut className="w-3.5 h-3.5 text-red-500 shrink-0" />
+              <span>Leave Room</span>
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -9118,10 +11160,192 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               {sessionDisplayTitle}
             </h3>
             <LiveElapsedTimer />
+            {isSpeaker && (
+              <span className="px-2 py-0.5 rounded-md bg-purple-600/90 border border-purple-400/50 text-white text-[10px] font-extrabold uppercase tracking-wider shrink-0">
+                Speaker
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {canEndCallForEveryone && mergedWaitingParticipants.length > 0 && (
+            {/* Real-Time Network Signal Meter & Bandwidth Popover */}
+            <div ref={networkMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsNetworkMenuOpen((prev) => !prev);
+                  setIsReactionPickerOpen(false);
+                }}
+                className={`h-7 px-2 rounded-md border text-[11px] font-bold flex items-center gap-1 transition shrink-0 cursor-pointer ${
+                  networkHealthLevel === 'offline' || networkHealthLevel === 'critical'
+                    ? 'bg-rose-500/20 border-rose-500/60 text-rose-300 animate-pulse'
+                    : networkHealthLevel === 'weak'
+                    ? 'bg-amber-500/20 border-amber-500/60 text-amber-300'
+                    : audioOnlyMode
+                    ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-emerald-400'
+                }`}
+                data-bp-tip="Connection & Bandwidth"
+                data-bp-tip-pos="bottom"
+                aria-label="Connection quality and bandwidth controls"
+              >
+                {networkHealthLevel === 'offline' ? (
+                  <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Wifi className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="hidden md:inline tabular-nums">
+                  {networkHealthLevel === 'offline'
+                    ? 'Offline'
+                    : networkHealthLevel === 'critical'
+                    ? 'Weak'
+                    : networkHealthLevel === 'weak'
+                    ? 'Low'
+                    : networkRttMs !== null
+                    ? `${networkRttMs}ms`
+                    : 'HD'}
+                </span>
+              </button>
+
+              {isNetworkMenuOpen && (
+                <div className="absolute right-0 top-9 w-64 rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl p-3 space-y-2.5 z-[65]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">
+                      Connection Health
+                    </span>
+                    <span
+                      className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full ${
+                        networkHealthLevel === 'offline' || networkHealthLevel === 'critical'
+                          ? 'bg-rose-500/20 text-rose-300'
+                          : networkHealthLevel === 'weak'
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : 'bg-emerald-500/20 text-emerald-300'
+                      }`}
+                    >
+                      {networkHealthLevel === 'offline'
+                        ? 'Offline'
+                        : networkHealthLevel === 'critical'
+                        ? 'Critical'
+                        : networkHealthLevel === 'weak'
+                        ? 'Low Internet'
+                        : networkHealthLevel === 'excellent'
+                        ? 'Excellent'
+                        : 'Good'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                    <div className="rounded-lg bg-slate-950/80 border border-slate-800 px-2.5 py-1.5">
+                      <p className="text-[10px] text-slate-400">Latency</p>
+                      <p className="font-bold text-slate-100 tabular-nums">
+                        {networkRttMs !== null ? `${networkRttMs} ms` : 'Measuring...'}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-slate-950/80 border border-slate-800 px-2.5 py-1.5">
+                      <p className="text-[10px] text-slate-400">Speed</p>
+                      <p className="font-bold text-slate-100 tabular-nums">
+                        {networkDownlinkMbps !== null && networkDownlinkMbps > 0
+                          ? `${networkDownlinkMbps.toFixed(1)} Mbps`
+                          : networkEffectiveType
+                          ? networkEffectiveType.toUpperCase()
+                          : 'Stable'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleAudioOnlyMode()}
+                    className={`w-full px-2.5 py-2 rounded-xl text-left text-xs font-semibold border flex items-center justify-between transition cursor-pointer ${
+                      audioOnlyMode
+                        ? 'bg-sky-500/15 border-sky-500/50 text-sky-200'
+                        : 'bg-slate-950/70 hover:bg-slate-800 border-slate-800 text-slate-200'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Headphones className="w-3.5 h-3.5 text-sky-400" />
+                      <span>Audio-Only Data Saver</span>
+                    </span>
+                    <span className={`text-[10px] font-bold ${audioOnlyMode ? 'text-sky-300' : 'text-slate-500'}`}>
+                      {audioOnlyMode ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleNoiseSuppression()}
+                    className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-semibold bg-slate-950/70 hover:bg-slate-800 text-slate-200 border border-slate-800 flex items-center justify-between transition cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Noise Suppression</span>
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold ${
+                        noiseSuppressionEnabled ? 'text-emerald-400' : 'text-slate-500'
+                      }`}
+                    >
+                      {noiseSuppressionEnabled ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+
+                  {(networkHealthLevel === 'weak' ||
+                    networkHealthLevel === 'critical' ||
+                    networkHealthLevel === 'offline') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsNetworkMenuOpen(false);
+                        void handleRegenerateToken();
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Refresh Call Connection</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Live Emoji Reactions Picker */}
+            <div ref={reactionPickerRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsReactionPickerOpen((prev) => !prev);
+                  setIsNetworkMenuOpen(false);
+                }}
+                className={`h-7 w-7 rounded-md border transition flex items-center justify-center shrink-0 cursor-pointer ${
+                  isReactionPickerOpen
+                    ? 'bg-indigo-600 text-white border-indigo-500'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                }`}
+                data-bp-tip="Reactions"
+                data-bp-tip-pos="bottom"
+                aria-label="Send live reaction"
+              >
+                <Smile className="w-3.5 h-3.5 shrink-0" />
+              </button>
+
+              {isReactionPickerOpen && (
+                <div className="absolute right-0 top-9 bg-slate-900/98 backdrop-blur-md border border-slate-700 rounded-full px-2 py-1.5 shadow-2xl flex items-center gap-1 z-[65]">
+                  {['👍', '👏', '❤️', '😂', '🎉', '🔥', '💡', '😮'].map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => handleSendReaction(emoji)}
+                      className="w-8 h-8 rounded-full hover:bg-slate-800 hover:scale-125 transition-transform flex items-center justify-center text-base cursor-pointer"
+                      aria-label={`React with ${emoji}`}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {canModerateCall && mergedWaitingParticipants.length > 0 && (
               <button
                 type="button"
                 onClick={() => setIsParticipantsDrawerOpen(true)}
@@ -9163,6 +11387,30 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                 aria-label={canEndCallForEveryone ? 'Invite People / Guest Speaker' : 'Invite Attendees'}
               >
                 <UserPlus className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {isEventCall && (isPrivilegedForBreakout || breakoutState.status !== 'idle') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDismissedPromptRound(0);
+                  setIsBreakoutPanelOpen(true);
+                }}
+                className={`relative h-7 px-2 rounded-md text-xs font-semibold border transition flex items-center space-x-1 shrink-0 cursor-pointer ${
+                  isBreakoutPanelOpen || breakoutState.status !== 'idle'
+                    ? 'bg-indigo-600 text-white border-indigo-500'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                }`}
+                data-bp-tip="Breakout Rooms"
+                data-bp-tip-pos="bottom"
+                aria-label="Breakout Rooms"
+              >
+                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                {breakoutState.status !== 'idle' && (
+                  <span className="text-[11px] font-bold tabular-nums">
+                    {breakoutState.rooms.length}
+                  </span>
+                )}
               </button>
             )}
             <button
@@ -9298,6 +11546,83 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                     </button>
                   )}
 
+                  <div className="pt-1.5 mt-1 border-t border-slate-800 px-2 py-1.5 space-y-2">
+                    <div>
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+                        Stage Layout
+                      </p>
+                      <div className="grid grid-cols-3 gap-1">
+                        {(
+                          [
+                            { id: 'auto', label: 'Auto' },
+                            { id: 'grid', label: 'Grid' },
+                            { id: 'spotlight', label: 'Spotlight' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setStageLayoutMode(opt.id)}
+                            className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                              stageLayoutMode === opt.id
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-slate-950 text-slate-300 hover:bg-slate-800 border border-slate-800'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleAudioOnlyMode()}
+                      className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-semibold bg-slate-950/70 hover:bg-slate-800 text-slate-200 border border-slate-800 flex items-center justify-between cursor-pointer"
+                    >
+                      <span className="flex items-center space-x-2">
+                        <Headphones className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Audio-Only Data Saver</span>
+                      </span>
+                      <span className={`text-[10px] font-bold ${audioOnlyMode ? 'text-sky-400' : 'text-slate-500'}`}>
+                        {audioOnlyMode ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleNoiseSuppression()}
+                      className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-semibold bg-slate-950/70 hover:bg-slate-800 text-slate-200 border border-slate-800 flex items-center justify-between cursor-pointer"
+                    >
+                      <span className="flex items-center space-x-2">
+                        <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Noise Suppression</span>
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold ${
+                          noiseSuppressionEnabled ? 'text-emerald-400' : 'text-slate-500'
+                        }`}
+                      >
+                        {noiseSuppressionEnabled ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMoreMenuOpen(false);
+                        setIsShortcutsModalOpen(true);
+                      }}
+                      className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-semibold bg-slate-950/70 hover:bg-slate-800 text-slate-200 border border-slate-800 flex items-center justify-between cursor-pointer"
+                    >
+                      <span className="flex items-center space-x-2">
+                        <Keyboard className="w-3.5 h-3.5 text-indigo-400" />
+                        <span>Keyboard Shortcuts</span>
+                      </span>
+                      <span className="text-[10px] font-bold text-slate-400">VIEW</span>
+                    </button>
+                  </div>
+
                   <div className="pt-1.5 mt-1 border-t border-slate-800 px-2 py-1.5 space-y-2.5">
                     <div>
                       <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
@@ -9405,7 +11730,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         <div className="flex-1 min-h-0 relative overflow-hidden bg-slate-950">
           <LiveKitRoom
             room={lkRoom}
-            connect={true}
+            connect={canConnectLiveKit && (!isEventCall || !mainCallPausedForBreakout)}
             video={false}
             audio={false}
             token={token}
@@ -9420,6 +11745,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             <LiveKitRoomController
               initialAudioEnabled={initialAudioEnabled !== false}
               initialVideoEnabled={initialVideoEnabled !== false}
+              isMutedRef={isMutedRef}
               preCapturedAudioTrackRef={preCapturedAudioTrackRef}
               preCapturedVideoTrackRef={preCapturedVideoTrackRef}
               preCaptureAudioPromiseRef={preCaptureAudioPromiseRef}
@@ -9427,7 +11753,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               disconnectRef={liveKitDisconnectRef}
               localProfile={localProfilePayload}
               localHandRaised={handRaised}
-              canManageParticipants={canEndCallForEveryone}
+              canManageParticipants={canModerateCall}
+              canAssignModerators={canEndCallForEveryone}
+              roomModerators={roomModerators}
               isSpeakerRole={isSpeaker}
               canShareScreen={canShareScreen}
               authorizedScreenSharers={authorizedScreenSharers}
@@ -9435,23 +11763,243 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               onHandStateReceived={handleHandStateReceived}
               onParticipantLeft={handleLiveKitParticipantLeft}
               onScreenShareAuthReceived={handleScreenShareAuthReceived}
+              onModeratorsReceived={handleModeratorsUpdated}
               onCaptionReceived={handleRemoteCaptionReceived}
               onChatReceived={appendRemoteChatMessage}
+              onReactionReceived={pushFloatingReaction}
+              onConnectionQualityChanged={setLkConnectionQuality}
+              onReconnectingStateChange={setIsLkReconnecting}
+              audioOnlyMode={audioOnlyMode}
               onRoomEndedSignal={handleLiveKitRoomEndedSignal}
               onMediaWarning={handleLiveKitMediaWarning}
               onLocalMediaStateChange={handleLiveKitLocalMediaStateChange}
             />
-            {activeScheduleWarningSeconds !== null && (
+            {activeCallIssue && (
+              <div className="absolute top-3 inset-x-3 z-[45] flex justify-center pointer-events-none">
+                <div className="pointer-events-auto max-w-xl w-full bg-slate-900/95 backdrop-blur-md border border-amber-500/50 text-white px-4 py-3 rounded-xl shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-xs font-bold text-amber-300">{activeCallIssue.title}</p>
+                      <p className="text-[11px] text-slate-200 leading-snug">{activeCallIssue.message}</p>
+                      <p className="text-[11px] text-slate-400 leading-snug">
+                        <span className="text-amber-200 font-semibold">Fix:</span> {activeCallIssue.fixHint}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                    <button
+                      type="button"
+                      onClick={() => void handleRegenerateToken()}
+                      disabled={isConnecting}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isConnecting ? 'animate-spin' : ''}`} />
+                      <span>{isConnecting ? 'Rejoining...' : 'Rejoin Call'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCallIssue(null);
+                        setSessionAccessError(null);
+                      }}
+                      className="p-1 text-slate-400 hover:text-white text-sm font-bold cursor-pointer"
+                      aria-label="Dismiss notice"
+                    >
+                      &times;
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+            {activeScheduleWarningSeconds !== null && !activeCallIssue && (
               <div className="absolute top-3 inset-x-3 z-40 flex justify-center pointer-events-none">
                 <div className="pointer-events-auto max-w-lg bg-amber-500/95 text-slate-950 border border-amber-300 px-4 py-2 rounded-xl text-xs font-bold shadow-2xl flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                   <span>
-                    1-Minute Warning: This {isEventCall ? 'live event' : 'live class'} will automatically end in{' '}
+                    1-Minute Notice: Scheduled time for this {isEventCall ? 'live event' : 'live class'} ends in{' '}
                     {activeScheduleWarningSeconds}s.
                   </span>
                 </div>
               </div>
             )}
+            {/* Proactive Early Low Internet Connection Warning (Before Disconnect) */}
+            {showProactiveLowInternetBanner && !activeCallIssue && (
+              <div className="absolute top-3 inset-x-3 z-[44] flex justify-center pointer-events-none">
+                <div
+                  className={`pointer-events-auto max-w-xl w-full backdrop-blur-md border px-3.5 py-2.5 rounded-xl shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                    networkHealthLevel === 'offline' || networkHealthLevel === 'critical'
+                      ? 'bg-rose-950/92 border-rose-500/60 text-rose-50'
+                      : 'bg-amber-950/92 border-amber-500/60 text-amber-50'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {networkHealthLevel === 'offline' ? (
+                      <WifiOff className="w-4 h-4 text-rose-400 shrink-0 mt-0.5 animate-pulse" />
+                    ) : (
+                      <AlertTriangle
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          networkHealthLevel === 'critical' ? 'text-rose-400 animate-pulse' : 'text-amber-400'
+                        }`}
+                      />
+                    )}
+                    <div className="min-w-0 space-y-0.5">
+                      <p
+                        className={`text-xs font-extrabold ${
+                          networkHealthLevel === 'offline' || networkHealthLevel === 'critical'
+                            ? 'text-rose-200'
+                            : 'text-amber-200'
+                        }`}
+                      >
+                        {networkHealthLevel === 'offline'
+                          ? 'Internet Connection Lost — Pausing Before Disconnect'
+                          : networkHealthLevel === 'critical'
+                          ? 'Very Weak Internet — Call May Disconnect Soon'
+                          : 'Low Internet Connection Detected'}
+                      </p>
+                      <p className="text-[11px] text-slate-200 leading-snug">
+                        {networkHealthLevel === 'offline'
+                          ? 'Your network appears offline. Reconnect to Wi-Fi or mobile data to stay in the live call.'
+                          : `${
+                              networkRttMs !== null ? `High latency (${networkRttMs}ms)` : 'Unstable signal'
+                            }${
+                              networkDownlinkMbps !== null && networkDownlinkMbps > 0 && networkDownlinkMbps < 1.2
+                                ? ` · ${networkDownlinkMbps.toFixed(1)} Mbps`
+                                : ''
+                            }. ${
+                              audioOnlyMode
+                                ? 'Audio-Only Data Saver is active to keep your voice connected.'
+                                : 'Switch to Audio-Only Mode now to save bandwidth and prevent disconnecting.'
+                            }`}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                    {!audioOnlyMode && (
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleAudioOnlyMode(true)}
+                        className="px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-extrabold flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+                      >
+                        <Headphones className="w-3.5 h-3.5" />
+                        <span>Audio-Only</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDismissedLowInternetLevel(
+                          networkHealthLevel === 'weak' ? 'weak' : 'critical'
+                        )
+                      }
+                      className="p-1 text-slate-300 hover:text-white text-sm font-bold cursor-pointer"
+                      aria-label="Dismiss low internet warning"
+                    >
+                      &times;
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Non-blocking status pills (Host temporarily away / Audio-Only Data Saver / Push-to-Talk) */}
+            {((!canEndCallForEveryone && hostTemporarilyAway && !callEndedByHostNotice) || audioOnlyMode) &&
+              !activeCallIssue &&
+              !showProactiveLowInternetBanner && (
+                <div className="absolute top-3 inset-x-3 z-30 flex flex-wrap justify-center gap-2 pointer-events-none">
+                  {!canEndCallForEveryone && hostTemporarilyAway && !callEndedByHostNotice && (
+                    <div className="pointer-events-auto bg-slate-900/90 backdrop-blur-md border border-emerald-500/40 text-emerald-200 px-3 py-1.5 rounded-full text-[11px] font-semibold shadow-lg flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                      <span>Host temporarily disconnected — call remains live</span>
+                    </div>
+                  )}
+                  {audioOnlyMode && (
+                    <div className="pointer-events-auto bg-slate-900/92 backdrop-blur-md border border-sky-500/50 text-sky-200 px-3 py-1.5 rounded-full text-[11px] font-semibold shadow-lg flex items-center gap-2">
+                      <Headphones className="w-3.5 h-3.5 text-sky-400" />
+                      <span>Audio-Only Data Saver Active</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleAudioOnlyMode(false)}
+                        className="ml-1 px-2 py-0.5 rounded-full bg-sky-500/25 hover:bg-sky-500/40 text-sky-100 text-[10px] font-bold transition cursor-pointer"
+                      >
+                        Restore Video
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+            {isPushToTalkActive && (
+              <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-40 pointer-events-none">
+                <div className="bg-emerald-600/95 text-white px-3.5 py-1.5 rounded-full text-xs font-extrabold shadow-xl flex items-center gap-1.5">
+                  <Mic className="w-3.5 h-3.5 animate-pulse" />
+                  <span>Push-to-Talk Active (Release Space to Mute)</span>
+                </div>
+              </div>
+            )}
+
+            {/* Floating Live Emoji Reactions Overlay */}
+            {floatingReactions.length > 0 && (
+              <div className="absolute inset-0 pointer-events-none overflow-hidden z-30">
+                {floatingReactions.map((rx) => (
+                  <div
+                    key={rx.id}
+                    className="absolute bottom-20 flex flex-col items-center animate-bp-reaction-float"
+                    style={{ left: `${rx.leftPct}%` }}
+                  >
+                    <span className="text-3xl sm:text-4xl drop-shadow-[0_4px_12px_rgba(0,0,0,0.65)]">
+                      {rx.emoji}
+                    </span>
+                    <span className="mt-0.5 px-2 py-0.5 rounded-full bg-slate-950/80 border border-slate-700/70 text-[10px] font-bold text-slate-100 whitespace-nowrap shadow">
+                      {rx.senderName}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Keyboard Shortcuts Quick Reference Modal */}
+            {isShortcutsModalOpen && (
+              <div className="absolute inset-0 z-[70] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+                <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-sm w-full p-4 shadow-2xl space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Keyboard className="w-4 h-4 text-indigo-400" />
+                      <h4 className="text-sm font-bold text-white">Live Call Shortcuts</h4>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsShortcutsModalOpen(false)}
+                      className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                      aria-label="Close shortcuts"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="space-y-1.5 text-xs">
+                    {[
+                      { key: 'M', action: 'Mute / Unmute Microphone' },
+                      { key: 'V', action: 'Turn Camera On / Off' },
+                      { key: 'Hold Space', action: 'Push-to-Talk (while muted)' },
+                      { key: 'H', action: 'Raise / Lower Hand' },
+                      { key: 'C', action: 'Toggle Live Captions' },
+                      { key: 'F', action: 'Toggle Fullscreen' },
+                    ].map((row) => (
+                      <div
+                        key={row.key}
+                        className="flex items-center justify-between py-1.5 px-2.5 rounded-lg bg-slate-950/70 border border-slate-800"
+                      >
+                        <span className="text-slate-200">{row.action}</span>
+                        <kbd className="px-2 py-0.5 rounded bg-slate-800 border border-slate-600 text-[11px] font-bold text-indigo-300">
+                          {row.key}
+                        </kbd>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
             <MobileAudioPlaybackGuard
               mediaWarning={mediaDeviceWarning}
               onDismissMediaWarning={handleDismissMediaWarning}
@@ -9466,6 +12014,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             <ResponsiveVideoConference
               cameraOrientation={cameraOrientation}
               syncedProfiles={liveKitProfiles}
+              layoutMode={stageLayoutMode}
             />
 
             {/* Floating Live Captions Overlay */}
@@ -9530,7 +12079,12 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               localHandRaised={handRaised}
               handRaisedMap={lkHandRaisedMap}
               isEventCall={isEventCall}
-              canManageParticipants={canEndCallForEveryone}
+              canManageParticipants={canModerateCall}
+              canAssignModerators={canEndCallForEveryone}
+              canManageScreenShare={canEndCallForEveryone}
+              isLocalModerator={isLocalModerator}
+              moderators={roomModerators}
+              maxModerators={MAX_LIVE_MODERATORS}
               authorizedScreenSharers={authorizedScreenSharers}
               waitingParticipants={mergedWaitingParticipants}
               onAcceptWaitingUser={effectiveAcceptWaitingUser}
@@ -9538,6 +12092,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               onAcceptAllWaiting={effectiveAcceptAllWaiting}
               onToggleScreenShareAuth={(identity, allow) =>
                 void handleHostToggleScreenShareAuth(identity, allow)
+              }
+              onToggleModerator={(identity, pName, grant) =>
+                void handleToggleParticipantModerator(identity, pName, grant)
               }
               onMuteParticipant={(identity) =>
                 void handleHostControlParticipantMedia(identity, { muteAudio: true })
@@ -9726,6 +12283,43 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           </div>
         )}
 
+        {/* End Call for Everyone Warning Confirmation Modal (Host Only — LiveKit) */}
+        {canEndCallForEveryone && showEndCallForAllConfirm && (
+          <div className="absolute inset-0 z-[100] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-6">
+            <div className="bg-slate-900 border border-rose-500/40 rounded-2xl max-w-md w-full p-6 text-center shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
+              <div className="w-14 h-14 rounded-full bg-rose-600/20 text-rose-400 border border-rose-500/30 flex items-center justify-center mx-auto">
+                <AlertTriangle className="w-7 h-7" />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-white">End Live Call for Everyone?</h3>
+                <p className="text-xs text-slate-300 mt-2 leading-relaxed">
+                  Ending this call will immediately disconnect all participants and close the live session for everyone. If you only want to step out, use Leave Call instead.
+                </p>
+              </div>
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowEndCallForAllConfirm(false)}
+                  className="flex-1 py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowEndCallForAllConfirm(false);
+                    handleEndClassForEveryoneRef.current();
+                  }}
+                  className="flex-1 py-2.5 px-4 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-xl transition shadow-lg flex items-center justify-center space-x-1.5 cursor-pointer"
+                >
+                  <PhoneOff className="w-3.5 h-3.5" />
+                  <span>End Call for All</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Invite Modal (Host sees Speaker + Attendee links; Participants see Attendee link only) */}
         {canInvite && (
           <InvitePeopleModal
@@ -9776,6 +12370,82 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             </button>
           </div>
         )}
+
+        {/* Returning from Breakout Room to Main Call transition overlay (Live Events only) */}
+        {isEventCall && isReturningFromBreakout && (
+          <div className="fixed inset-0 z-[115] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-slate-900 border border-slate-700 rounded-2xl px-6 py-5 shadow-2xl flex items-center gap-3 text-white">
+              <div className="w-5 h-5 rounded-full border-2 border-[#04a4ec] border-t-transparent animate-spin shrink-0" />
+              <div>
+                <div className="text-sm font-bold">Returning to Main Call...</div>
+                <div className="text-xs text-slate-400">Reconnecting you safely with the group</div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Breakout Rooms Setup / Active Dashboard / Manager Hopper Panel (Live Events only) */}
+        {isEventCall && (
+          <BreakoutRoomsPanel
+            isOpen={isBreakoutPanelOpen}
+            onClose={() => setIsBreakoutPanelOpen(false)}
+            mainRoom={effectiveRoomName || cleanRoomName}
+            breakoutState={breakoutState}
+            isHost={canEndCallForEveryone}
+            isModerator={isLocalModerator}
+            localManager={localBreakoutManager}
+            localCandidateKeys={localBreakoutCandidateKeys}
+            mainCallParticipants={mainCallBreakoutParticipants}
+            activeBreakoutRoomId={activeBreakoutSession?.roomId || null}
+            busyRoomId={breakoutBusyRoomId}
+            errorMessage={breakoutError}
+            onClearError={() => setBreakoutError(null)}
+            onSavePreAssign={handleSaveBreakoutPreAssign}
+            onStartRound={handleStartBreakoutRound}
+            onAssignParticipant={handleAssignBreakoutParticipant}
+            onUpdateManager={handleUpdateBreakoutManager}
+            onJoinBreakoutRoom={handleJoinBreakoutRoom}
+            onSendBroadcast={handleSendBreakoutBroadcast}
+            onCloseAllRooms={handleCloseAllBreakoutRooms}
+          />
+        )}
+
+        {/* Regular Participant Breakout Join Popup / Self-Select List in Main Call (Live Events only) */}
+        {isEventCall && showParticipantBreakoutPrompt && (
+          <BreakoutParticipantPrompt
+            breakoutState={breakoutState}
+            localCandidateKeys={localBreakoutCandidateKeys}
+            busyRoomId={breakoutBusyRoomId}
+            errorMessage={breakoutError}
+            onJoinBreakoutRoom={handleJoinBreakoutRoom}
+            onDismiss={() => setDismissedPromptRound(breakoutState.roundNumber)}
+          />
+        )}
+
+        {/* Active Separate LiveKit Breakout Room Viewport (Live Events only) */}
+        {isEventCall && activeBreakoutSession && (
+          <BreakoutRoomView
+            key={activeBreakoutSession.livekitRoomName}
+            session={activeBreakoutSession}
+            breakoutState={breakoutState}
+            isHostOrMod={canModerateCall}
+            isManager={Boolean(localBreakoutManager)}
+            managerPersistence={localBreakoutManager?.persistence || null}
+            displayName={displayName}
+            activeBroadcast={activeBreakoutBroadcast}
+            onDismissBroadcast={() => {
+              if (activeBreakoutBroadcast) {
+                setDismissedBroadcastId(activeBreakoutBroadcast.id);
+              }
+            }}
+            onSwitchRoom={handleJoinBreakoutRoom}
+            onLeaveToMain={handleLeaveBreakoutManually}
+            onBreakoutRoomDeleted={handleBreakoutRoomsDeletedSignal}
+            onSendBroadcast={canModerateCall ? handleSendBreakoutBroadcast : undefined}
+            onCloseAllRooms={canModerateCall ? handleCloseAllBreakoutRooms : undefined}
+            switchingRoomId={breakoutBusyRoomId}
+          />
+        )}
       </div>
     );
   }
@@ -9810,11 +12480,16 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             {sessionDisplayTitle}
           </h3>
           <LiveElapsedTimer />
+          {isSpeaker && (
+            <span className="px-2 py-0.5 rounded-md bg-purple-600/90 border border-purple-400/50 text-white text-[10px] font-extrabold uppercase tracking-wider shrink-0">
+              Speaker
+            </span>
+          )}
         </div>
 
         {/* Right: Primary utility buttons + Desktop actions + Mobile More menu */}
         <div className="flex items-center gap-1.5 shrink-0">
-          {canEndCallForEveryone && mergedWaitingParticipants.length > 0 && (
+          {canModerateCall && mergedWaitingParticipants.length > 0 && (
             <button
               type="button"
               onClick={() => {
@@ -10136,14 +12811,50 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         />
         {/* Video Canvas Stage */}
         <div className="flex-1 bg-slate-950 flex flex-col items-center justify-center p-0 relative overflow-hidden">
-          {/* Native Audio Autoplay Unlock, 1-Minute Duration Warning & Device Notice Banners */}
-          {(isNativeAudioBlocked || mediaDeviceWarning || activeScheduleWarningSeconds !== null) && (
+          {/* Native Audio Autoplay Unlock, In-Call Issue Banner, 1-Minute Notice & Device Banners */}
+          {(isNativeAudioBlocked || mediaDeviceWarning || activeCallIssue || activeScheduleWarningSeconds !== null) && (
             <div className="absolute top-3 inset-x-3 z-30 flex flex-col items-center gap-2 pointer-events-none">
-              {activeScheduleWarningSeconds !== null && (
+              {activeCallIssue && (
+                <div className="pointer-events-auto max-w-xl w-full bg-slate-900/95 backdrop-blur-md border border-amber-500/50 text-white px-4 py-3 rounded-xl shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-xs font-bold text-amber-300">{activeCallIssue.title}</p>
+                      <p className="text-[11px] text-slate-200 leading-snug">{activeCallIssue.message}</p>
+                      <p className="text-[11px] text-slate-400 leading-snug">
+                        <span className="text-amber-200 font-semibold">Fix:</span> {activeCallIssue.fixHint}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                    <button
+                      type="button"
+                      onClick={() => void handleRegenerateToken()}
+                      disabled={isConnecting}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isConnecting ? 'animate-spin' : ''}`} />
+                      <span>{isConnecting ? 'Rejoining...' : 'Rejoin Call'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCallIssue(null);
+                        setSessionAccessError(null);
+                      }}
+                      className="p-1 text-slate-400 hover:text-white text-sm font-bold cursor-pointer"
+                      aria-label="Dismiss notice"
+                    >
+                      &times;
+                    </button>
+                  </div>
+                </div>
+              )}
+              {activeScheduleWarningSeconds !== null && !activeCallIssue && (
                 <div className="pointer-events-auto max-w-lg bg-amber-500/95 text-slate-950 border border-amber-300 px-4 py-2 rounded-xl text-xs font-bold shadow-2xl flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                   <span>
-                    1-Minute Warning: This {isEventCall ? 'live event' : 'live class'} will automatically end in{' '}
+                    1-Minute Notice: Scheduled time for this {isEventCall ? 'live event' : 'live class'} ends in{' '}
                     {activeScheduleWarningSeconds}s.
                   </span>
                 </div>
@@ -10690,7 +13401,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                     </span>
                   </div>
 
-                  {canEndCallForEveryone && mergedWaitingParticipants.length > 0 && (
+                  {canModerateCall && mergedWaitingParticipants.length > 0 && (
                     <div className="p-2.5 rounded-xl bg-amber-950/30 border border-amber-500/30 space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
@@ -10740,30 +13451,41 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                     </div>
                   )}
 
-                  {canEndCallForEveryone && remoteParticipants.length > 0 && (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleHostControlParticipantMedia(null, { muteAudio: true, applyToAll: true })
-                        }
-                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-[11px] font-bold flex items-center justify-center space-x-1 transition cursor-pointer"
-                        title="Mute all participants' microphones"
-                      >
-                        <MicOff className="w-3.5 h-3.5 shrink-0" />
-                        <span>Mute All</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleHostControlParticipantMedia(null, { turnOffVideo: true, applyToAll: true })
-                        }
-                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[11px] font-bold flex items-center justify-center space-x-1 transition cursor-pointer"
-                        title="Turn off all participants' cameras"
-                      >
-                        <VideoOff className="w-3.5 h-3.5 shrink-0" />
-                        <span>Videos Off</span>
-                      </button>
+                  {canModerateCall && remoteParticipants.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleHostControlParticipantMedia(null, { muteAudio: true, applyToAll: true })
+                          }
+                          className="flex-1 px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-[11px] font-bold flex items-center justify-center space-x-1 transition cursor-pointer"
+                          title="Mute all participants' microphones"
+                        >
+                          <MicOff className="w-3.5 h-3.5 shrink-0" />
+                          <span>Mute All</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleHostControlParticipantMedia(null, { turnOffVideo: true, applyToAll: true })
+                          }
+                          className="flex-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[11px] font-bold flex items-center justify-center space-x-1 transition cursor-pointer"
+                          title="Turn off all participants' cameras"
+                        >
+                          <VideoOff className="w-3.5 h-3.5 shrink-0" />
+                          <span>Videos Off</span>
+                        </button>
+                      </div>
+                      {canEndCallForEveryone && (
+                        <div className="flex items-center justify-between text-[10px] text-slate-400 px-0.5">
+                          <span className="inline-flex items-center gap-1 text-sky-300 font-semibold">
+                            <ShieldCheck className="w-3 h-3" />
+                            <span>Moderators: {roomModerators.length}/{MAX_LIVE_MODERATORS}</span>
+                          </span>
+                          <span>Tap shield on a participant</span>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -10802,6 +13524,12 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                         <span className="font-bold text-white block text-xs truncate">{displayName} (You)</span>
                         <div className="flex flex-wrap items-center gap-1 mt-0.5">
                           <span className="text-[10px] text-slate-400">{roleLabel}</span>
+                          {isLocalModerator && (
+                            <span className="px-1.5 py-0.2 bg-sky-500/20 text-sky-300 border border-sky-500/40 rounded text-[9px] font-bold inline-flex items-center gap-0.5">
+                              <ShieldCheck className="w-2.5 h-2.5" />
+                              <span>Moderator</span>
+                            </span>
+                          )}
                           {handRaised && (
                             <span className="px-1.5 py-0.2 bg-amber-500/20 text-amber-300 border border-amber-500/40 rounded text-[9px] font-extrabold inline-flex items-center gap-0.5">
                               <Hand className="w-2.5 h-2.5" />
@@ -10824,9 +13552,18 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                       p.role === 'guest_speaker' ||
                       p.displayName.toLowerCase().includes('speaker');
                     const isParticipantHost =
-                      p.role === 'instructor' || p.role === 'teacher' || p.role === 'super_admin';
+                      p.role === 'host' ||
+                      p.role === 'instructor' ||
+                      p.role === 'teacher' ||
+                      p.role === 'super_admin';
                     const isNativeParticipantAuthSharer = authorizedScreenSharers.includes(p.id);
                     const nativeAlreadyHasShare = isParticipantSpeaker || isParticipantHost;
+                    const isNativeParticipantMod =
+                      !isParticipantHost && matchesModeratorEntry(roomModerators, p.id, p.displayName);
+                    const canMuteNativePeer =
+                      canModerateCall && (canEndCallForEveryone || !isParticipantHost);
+                    const nativeModLimitReached =
+                      !isNativeParticipantMod && roomModerators.length >= MAX_LIVE_MODERATORS;
                     const isPeerSpeakingNow = Boolean(p.isSpeaking && !p.isMuted);
                     return (
                       <div
@@ -10843,7 +13580,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                         <div className="flex items-center space-x-2.5 min-w-0">
                           <div
                             className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-white text-xs shrink-0 ${
-                              isParticipantSpeaker ? 'bg-purple-600' : 'bg-indigo-600'
+                              isParticipantSpeaker
+                                ? 'bg-purple-600'
+                                : isNativeParticipantMod
+                                ? 'bg-sky-600'
+                                : 'bg-indigo-600'
                             }`}
                           >
                             {(p.displayName || 'G').charAt(0).toUpperCase()}
@@ -10854,6 +13595,12 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                               <span className="text-[10px] text-purple-400">
                                 {isParticipantSpeaker ? 'Guest Speaker 🎙️' : p.role || 'Connected'}
                               </span>
+                              {isNativeParticipantMod && (
+                                <span className="px-1.5 py-0.2 bg-sky-500/20 text-sky-300 border border-sky-500/40 rounded text-[9px] font-bold inline-flex items-center gap-0.5">
+                                  <ShieldCheck className="w-2.5 h-2.5" />
+                                  <span>Moderator</span>
+                                </span>
+                              )}
                               {!nativeAlreadyHasShare && isNativeParticipantAuthSharer && (
                                 <span className="px-1.5 py-0.2 bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 rounded text-[9px] font-bold">
                                   Presenter
@@ -10869,9 +13616,42 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                           </div>
                         </div>
                         <div className="flex items-center space-x-1 text-slate-400 shrink-0">
-                          {canEndCallForEveryone ? (
+                          {canMuteNativePeer ? (
                             <>
-                              {!nativeAlreadyHasShare && (
+                              {canEndCallForEveryone && !isParticipantHost && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleToggleParticipantModerator(
+                                      p.id,
+                                      p.displayName,
+                                      !isNativeParticipantMod
+                                    )
+                                  }
+                                  disabled={nativeModLimitReached}
+                                  title={
+                                    isNativeParticipantMod
+                                      ? `Remove Moderator access from ${p.displayName}`
+                                      : nativeModLimitReached
+                                      ? `Maximum ${MAX_LIVE_MODERATORS} moderators reached`
+                                      : `Make ${p.displayName} a Moderator (waiting room + mute/video controls)`
+                                  }
+                                  className={`p-1.5 rounded-lg border transition ${
+                                    isNativeParticipantMod
+                                      ? 'bg-sky-500/25 hover:bg-red-500/20 border-sky-400/60 hover:border-red-500/40 text-sky-300 hover:text-red-300 cursor-pointer'
+                                      : nativeModLimitReached
+                                      ? 'bg-slate-900 border-slate-800 text-slate-600 cursor-not-allowed'
+                                      : 'bg-slate-900 hover:bg-sky-500/20 border-slate-800 hover:border-sky-500/40 text-slate-400 hover:text-sky-300 cursor-pointer'
+                                  }`}
+                                >
+                                  {isNativeParticipantMod ? (
+                                    <ShieldCheck className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Shield className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              )}
+                              {canEndCallForEveryone && !nativeAlreadyHasShare && (
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -11141,22 +13921,22 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             <Hand className="w-3.5 h-3.5" />
           </button>
 
-          {/* Leave Call Button (Exit Door Icon) — available to all participants */}
+          {/* Leave Room Button (Transparent Amber with Red Exit Icon) — available to all participants */}
           <button
             type="button"
             onClick={handleLeave}
-            className="h-8 w-8 bg-slate-700 hover:bg-slate-600 text-white rounded-lg transition shadow-sm border border-slate-600 flex items-center justify-center cursor-pointer shrink-0"
-            data-bp-tip="Leave Call"
-            aria-label="Leave call"
+            className="h-8 w-8 bg-amber-500/20 hover:bg-amber-500/30 text-red-500 rounded-lg transition shadow-sm border border-amber-400/50 flex items-center justify-center cursor-pointer shrink-0"
+            data-bp-tip="Leave Room"
+            aria-label="Leave room"
           >
-            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <LogOut className="w-3.5 h-3.5 shrink-0 text-red-500" />
           </button>
 
           {/* End Call for Everyone Button (Cancel Call Icon) — strictly restricted to event/classroom admin */}
           {canEndCallForEveryone && (
             <button
               type="button"
-              onClick={handleEndClassForEveryone}
+              onClick={() => setShowEndCallForAllConfirm(true)}
               className="h-8 w-8 bg-red-600 hover:bg-red-500 text-white rounded-lg transition shadow-md border border-red-500 flex items-center justify-center cursor-pointer shrink-0"
               data-bp-tip="End for All"
               aria-label="End call for everyone"
@@ -11209,6 +13989,43 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                 className="w-full py-2 px-4 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded-xl transition cursor-pointer"
               >
                 Dismiss Notice
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* End Call for Everyone Warning Confirmation Modal (Host Only) */}
+      {canEndCallForEveryone && showEndCallForAllConfirm && (
+        <div className="absolute inset-0 z-[100] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-6">
+          <div className="bg-slate-900 border border-rose-500/40 rounded-2xl max-w-md w-full p-6 text-center shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
+            <div className="w-14 h-14 rounded-full bg-rose-600/20 text-rose-400 border border-rose-500/30 flex items-center justify-center mx-auto">
+              <AlertTriangle className="w-7 h-7" />
+            </div>
+            <div>
+              <h3 className="text-lg font-bold text-white">End Live Call for Everyone?</h3>
+              <p className="text-xs text-slate-300 mt-2 leading-relaxed">
+                Ending this call will immediately disconnect all participants and close the live session for everyone. If you only want to step out, use Leave Call instead.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowEndCallForAllConfirm(false)}
+                className="flex-1 py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEndCallForAllConfirm(false);
+                  void handleEndClassForEveryone();
+                }}
+                className="flex-1 py-2.5 px-4 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-xl transition shadow-lg flex items-center justify-center space-x-1.5 cursor-pointer"
+              >
+                <PhoneOff className="w-3.5 h-3.5" />
+                <span>End Call for All</span>
               </button>
             </div>
           </div>

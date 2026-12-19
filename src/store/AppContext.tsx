@@ -28,6 +28,12 @@ import {
 } from "firebase/firestore";
 import { isSuperAdminUser } from "../lib/approval";
 import {
+  hasOrgAccreditationSubmission,
+  hasOrgRegistrationSubmission,
+  isOrgAccreditationVerified,
+  isOrgRegistrationVerified,
+} from "../lib/orgVerification";
+import {
   computeEndTime24FromDuration,
   formatDurationHoursMinutes,
   formatTime12OrFallback,
@@ -55,7 +61,6 @@ import {
   CoursePresence,
   DiscussionResource,
   CourseDonation,
-  OrgPlanTier,
   TeacherDutyRecord,
   TeacherDutyType,
   GateLogRecord,
@@ -120,7 +125,6 @@ interface AppState {
     id: string,
     updates: Partial<Organization>,
   ) => Promise<void>;
-  upgradeOrganizationPlan: (orgId: string) => void;
   deleteOrganization: (id: string) => Promise<void>;
   addCourse: (course: Course) => Promise<void>;
   updateCourse: (courseId: string, updates: Partial<Course>) => Promise<void>;
@@ -154,15 +158,26 @@ interface AppState {
     extraUpdates?: Partial<EnrollmentRequest>,
   ) => Promise<void>;
   cancelEnrollmentRequest: (id: string) => Promise<void>;
-  openCourseAdmission: (courseId: string, sessionId?: string) => Promise<void>;
+  openCourseAdmission: (
+    courseId: string,
+    sessionId?: string,
+    options?: {
+      applicationDeadline?: string;
+      admissionOpenDate?: string;
+      startDate?: string;
+      admissionPolicy?: "fixed_session" | "rolling";
+    },
+  ) => Promise<void>;
   closeCourseAdmission: (courseId: string) => Promise<void>;
   createCourseAdmissionSession: (
     courseId: string,
     sessionData: {
       name: string;
+      admissionOpenDate?: string;
       startDate?: string;
       endDate?: string;
       applicationDeadline?: string;
+      admissionPolicy?: "fixed_session" | "rolling";
       academicYear?: string;
       notes?: string;
       autoOpen?: boolean;
@@ -316,7 +331,11 @@ interface AppState {
   fetchAllUsersFromBackend: () => Promise<User[]>;
   suspendUser: (userId: string, reason?: string) => Promise<void>;
   reactivateUser: (userId: string) => Promise<void>;
-  verifyOrganizationKyc: (userId: string, verified: boolean) => Promise<void>;
+  verifyOrganizationKyc: (
+    userId: string,
+    verified: boolean,
+    kycType?: "registration" | "accreditation",
+  ) => Promise<void>;
   deleteUserAccount: (userId: string) => Promise<void>;
   notifySuperAdmins: (
     notif: Omit<AppNotification, "id" | "createdAt" | "read">,
@@ -824,6 +843,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             bio: personalInfo.bio as string | undefined,
             cvUrl: personalInfo.cvUrl as string | undefined,
             kycVerified: (personalInfo.kycVerified as boolean) ?? false,
+            registrationVerified:
+              typeof personalInfo.registrationVerified === "boolean"
+                ? personalInfo.registrationVerified
+                : undefined,
+            accreditationVerified:
+              typeof personalInfo.accreditationVerified === "boolean"
+                ? personalInfo.accreditationVerified
+                : undefined,
             kycDocumentUrl: personalInfo.kycDocumentUrl as string | undefined,
             userDocuments: personalInfo.userDocuments as User["userDocuments"],
             parentGuardian: personalInfo.parentGuardian as ParentGuardianInfo | undefined,
@@ -835,8 +862,18 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             description: personalInfo.description as string | undefined,
             address: personalInfo.address as string | undefined,
             location: personalInfo.location as string | undefined,
+            country: personalInfo.country as string | undefined,
             baseCurrency: personalInfo.baseCurrency as string | undefined,
             orgType: personalInfo.orgType as any,
+            institutionPhase: personalInfo.institutionPhase as string | undefined,
+            basicEducationConfig: personalInfo.basicEducationConfig as User["basicEducationConfig"],
+            higherEducationConfig: personalInfo.higherEducationConfig as User["higherEducationConfig"],
+            academicSetupCompleted:
+              typeof personalInfo.academicSetupCompleted === "boolean"
+                ? personalInfo.academicSetupCompleted
+                : undefined,
+            academicSetupCompletedAt: personalInfo.academicSetupCompletedAt as string | undefined,
+            academicSetupSkippedAt: personalInfo.academicSetupSkippedAt as string | undefined,
             registrationId: personalInfo.registrationId as string | undefined,
             isAccredited: personalInfo.isAccredited as boolean | undefined,
             accreditingBody: personalInfo.accreditingBody as string | undefined,
@@ -853,7 +890,6 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             academicHighlights: personalInfo.academicHighlights as
               | string[]
               | undefined,
-            plan: personalInfo.plan as OrgPlanTier | undefined,
             isDeleted: (personalInfo.isDeleted as boolean) ?? false,
           };
 
@@ -882,10 +918,28 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             ownerId: (personalInfo.ownerId as string) || docSnap.id,
             baseCurrency: (personalInfo.baseCurrency as string) || "USD",
             location: personalInfo.location as string | undefined,
+            country: personalInfo.country as string | undefined,
             orgType:
               (personalInfo.orgType as "basic" | "higher" | "vocational") ||
               "basic",
+            institutionPhase: personalInfo.institutionPhase as string | undefined,
+            basicEducationConfig: personalInfo.basicEducationConfig as Organization["basicEducationConfig"],
+            higherEducationConfig: personalInfo.higherEducationConfig as Organization["higherEducationConfig"],
+            academicSetupCompleted:
+              typeof personalInfo.academicSetupCompleted === "boolean"
+                ? personalInfo.academicSetupCompleted
+                : undefined,
+            academicSetupCompletedAt: personalInfo.academicSetupCompletedAt as string | undefined,
+            academicSetupSkippedAt: personalInfo.academicSetupSkippedAt as string | undefined,
             kycVerified: (personalInfo.kycVerified as boolean) ?? false,
+            registrationVerified:
+              typeof personalInfo.registrationVerified === "boolean"
+                ? personalInfo.registrationVerified
+                : undefined,
+            accreditationVerified:
+              typeof personalInfo.accreditationVerified === "boolean"
+                ? personalInfo.accreditationVerified
+                : undefined,
             kycDocumentUrl: personalInfo.kycDocumentUrl as string | undefined,
             address: personalInfo.address as string | undefined,
             registrationId: personalInfo.registrationId as string | undefined,
@@ -896,7 +950,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 | "accredited"
                 | "pending"
                 | "unaccredited") ||
-              (personalInfo.isAccredited ? "accredited" : "unaccredited"),
+              (personalInfo.isAccredited ? "pending" : "unaccredited"),
             accreditationDocUrl: personalInfo.accreditationDocUrl as
               | string
               | undefined,
@@ -910,7 +964,22 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             isDeleted: (personalInfo.isDeleted as boolean) ?? false,
             paystackSubaccount:
               personalInfo.paystackSubaccount as Organization["paystackSubaccount"],
-            plan: (personalInfo.plan as OrgPlanTier) || "free",
+            domain: personalInfo.domain as string | undefined,
+            isDomainVerified: (personalInfo.isDomainVerified as boolean) ?? false,
+            domainVerificationToken: personalInfo.domainVerificationToken as
+              | string
+              | undefined,
+            domainVerificationMethod: personalInfo.domainVerificationMethod as
+              | "dns"
+              | "html"
+              | "meta"
+              | undefined,
+            admins: Array.isArray(personalInfo.admins)
+              ? (personalInfo.admins as Organization["admins"])
+              : undefined,
+            adminUserIds: Array.isArray(personalInfo.adminUserIds)
+              ? (personalInfo.adminUserIds as string[])
+              : undefined,
           });
         }
 
@@ -1473,32 +1542,71 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setAllPlatformUsers(applyReactivate);
   };
 
-  const verifyOrganizationKyc = async (userId: string, verified: boolean) => {
+  const verifyOrganizationKyc = async (
+    userId: string,
+    verified: boolean,
+    kycType: "registration" | "accreditation" = "registration",
+  ) => {
     const existingOrg = organizations.find(
       (o) => o.id === userId || o.ownerId === userId,
     );
+    const existingUser = allPlatformUsers.find(
+      (u) => u.id === userId || u.id === existingOrg?.ownerId,
+    );
+    const subject = { ...(existingUser || {}), ...(existingOrg || {}) };
+
+    if (verified && kycType === "registration" && !hasOrgRegistrationSubmission(subject)) {
+      throw new Error(
+        "Cannot verify Legal Registration because no registration ID or certificate has been submitted.",
+      );
+    }
+    if (verified && kycType === "accreditation" && !hasOrgAccreditationSubmission(subject)) {
+      throw new Error(
+        "Cannot verify Accreditation because no accrediting body or accreditation certificate has been submitted.",
+      );
+    }
+
+    const nextRegVerified =
+      kycType === "registration" ? verified : isOrgRegistrationVerified(subject);
+    const nextAccVerified =
+      kycType === "accreditation" ? verified : isOrgAccreditationVerified(subject);
+    const nextKycVerified = nextRegVerified || nextAccVerified;
+    const nextAccreditationStatus: "accredited" | "pending" | "unaccredited" | undefined =
+      kycType === "accreditation"
+        ? verified
+          ? "accredited"
+          : hasOrgAccreditationSubmission(subject)
+            ? "pending"
+            : "unaccredited"
+        : undefined;
+
     const targetUid =
       existingOrg?.ownerId ||
       existingOrg?.id ||
       (userId.startsWith("org_") ? userId.replace("org_", "") : userId);
 
+    const kycPatch = {
+      registrationVerified: nextRegVerified,
+      accreditationVerified: nextAccVerified,
+      kycVerified: nextKycVerified,
+      ...(nextAccreditationStatus ? { accreditationStatus: nextAccreditationStatus } : {}),
+    };
+
     if (targetUid) {
-      await updateBackpackPersonalInfo(targetUid, {
-        kycVerified: verified,
-      });
+      await updateBackpackPersonalInfo(targetUid, kycPatch);
     }
 
     setOrganizations((prev) =>
       prev.map((o) =>
         o.id === userId || o.ownerId === userId || o.id === targetUid
-          ? { ...o, kycVerified: verified }
+          ? { ...o, ...kycPatch }
           : o,
       ),
     );
     const applyKyc = (list: User[]) =>
       list.map((u) =>
         u.id === userId || u.id === targetUid
-          ? { ...u, kycVerified: verified }
+          ? { ...u, ...kycPatch }
           : u,
       );
     setAllUsers(applyKyc);
@@ -2258,8 +2366,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         ownerId: targetUid,
         baseCurrency: org.baseCurrency,
         location: org.location,
+        country: org.country,
         orgType: org.orgType,
+        institutionPhase: org.institutionPhase,
+        basicEducationConfig: org.basicEducationConfig,
+        higherEducationConfig: org.higherEducationConfig,
+        academicSetupCompleted: org.academicSetupCompleted,
+        academicSetupCompletedAt: org.academicSetupCompletedAt,
+        academicSetupSkippedAt: org.academicSetupSkippedAt,
         kycVerified: org.kycVerified ?? false,
+        registrationVerified: org.registrationVerified ?? false,
+        accreditationVerified: org.accreditationVerified ?? false,
         kycDocumentUrl: org.kycDocumentUrl,
         address: org.address,
         registrationId: org.registrationId,
@@ -2267,7 +2384,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         accreditingBody: org.accreditingBody,
         accreditationStatus:
           org.accreditationStatus ||
-          (org.isAccredited ? "accredited" : "unaccredited"),
+          (org.isAccredited ? "pending" : "unaccredited"),
         accreditationDocUrl: org.accreditationDocUrl,
         motto: org.motto,
         phone: org.phone,
@@ -2283,19 +2400,6 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       ...prev.filter((o) => o.id !== org.id && o.ownerId !== targetUid),
       { ...cleaned, id: org.id || targetUid, ownerId: targetUid },
     ]);
-  };
-
-  const upgradeOrganizationPlan = (orgId: string) => {
-    setOrganizations((prev) =>
-      prev.map((o) =>
-        o.id === orgId ||
-        o.ownerId === orgId ||
-        o.id === `org_${orgId}` ||
-        `org_${o.id}` === orgId
-          ? { ...o, plan: "paid" }
-          : o,
-      ),
-    );
   };
 
   // Course Operations (stored in backpack/{orgId}.user.courses)
@@ -2707,7 +2811,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
 
     const existingReq = enrollmentRequests.find(
-      (r) => r.userId === req.userId && r.courseId === req.courseId,
+      (r) =>
+        r.userId === req.userId &&
+        (r.courseId === req.courseId ||
+          (req.higherProgramId &&
+            r.higherProgramId === req.higherProgramId &&
+            r.orgId === req.orgId)),
     );
     let reapplicationHistory = req.reapplicationHistory || [];
     if (
@@ -2748,16 +2857,25 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       ...prev.filter(
         (r) =>
           r.id !== req.id &&
-          !(r.courseId === req.courseId && r.userId === req.userId),
+          !(r.courseId === req.courseId && r.userId === req.userId) &&
+          !(
+            req.higherProgramId &&
+            r.higherProgramId === req.higherProgramId &&
+            r.userId === req.userId &&
+            r.orgId === req.orgId
+          ),
       ),
       cleaned,
     ]);
 
     if (req.orgId) {
+      const targetLabel = req.higherProgramName || req.basicClassName || req.courseTitle || "Course";
       addNotification({
         userId: req.orgId,
-        title: "New Admission Application",
-        message: `${req.userName || "A student"} applied for "${req.courseTitle || "Course"}"${req.sessionName ? ` (${req.sessionName})` : ""}.`,
+        title: req.higherProgramName
+          ? "New Programme Admission Application"
+          : "New Admission Application",
+        message: `${req.userName || "A student"} applied for "${targetLabel}"${req.sessionName ? ` (${req.sessionName})` : ""}.`,
         type: "enrollment",
         linkUrl: `/dashboard`,
       });
@@ -2799,15 +2917,26 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
     if (status && status !== "cancelled") {
       const sessionInfo = req.sessionName ? ` for ${req.sessionName}` : "";
+      const targetLabel =
+        updates.higherProgramName ||
+        req.higherProgramName ||
+        req.basicClassName ||
+        req.courseTitle ||
+        "the course";
+      const suggestedName = updates.suggestedProgramName;
       addNotification({
         userId: req.userId,
-        title: `Enrollment Application ${status.toUpperCase()}`,
+        title: suggestedName
+          ? "Alternate Programme Suggested"
+          : `Enrolment Application ${status.toUpperCase()}`,
         message:
           status === "approved"
-            ? `Congratulations! Your admission application for "${req.courseTitle || "the course"}"${sessionInfo} has been approved.`
-            : `Your application for "${req.courseTitle || "the course"}"${sessionInfo} was declined.${rejectionReason ? ` Note: ${rejectionReason}` : " You may reapply in the next admission session."}`,
+            ? `Congratulations! Your admission application for "${targetLabel}"${sessionInfo} has been approved.`
+            : suggestedName
+            ? `You were not admitted to "${targetLabel}"${sessionInfo}, but the admissions office suggested "${suggestedName}". Open your Dashboard to accept or decline this offer.`
+            : `Your application for "${targetLabel}"${sessionInfo} was declined.${rejectionReason ? ` Note: ${rejectionReason}` : " You may reapply in the next admission session."}`,
         type: "enrollment",
-        linkUrl: `/course/${req.courseId}`,
+        linkUrl: suggestedName ? `/dashboard` : `/course/${req.courseId}`,
       });
     }
     setEnrollmentRequests((prev) =>
@@ -2918,7 +3047,16 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   };
 
   // Admission Session Management
-  const openCourseAdmission = async (courseId: string, sessionId?: string) => {
+  const openCourseAdmission = async (
+    courseId: string,
+    sessionId?: string,
+    options?: {
+      applicationDeadline?: string;
+      admissionOpenDate?: string;
+      startDate?: string;
+      admissionPolicy?: "fixed_session" | "rolling";
+    },
+  ) => {
     const course = courses.find((c) => c.id === courseId);
     if (!course) return;
 
@@ -2929,31 +3067,52 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       ? sessions.find((s) => s.id === sessionId)
       : sessions.find((s) => s.status === "open");
 
+    const applyOverrides = (s: AdmissionSession): AdmissionSession => ({
+      ...s,
+      status: "open",
+      closedAt: undefined,
+      sessionStartedAt: undefined,
+      ...(options?.applicationDeadline !== undefined
+        ? { applicationDeadline: options.applicationDeadline || undefined }
+        : {}),
+      ...(options?.admissionOpenDate !== undefined
+        ? { admissionOpenDate: options.admissionOpenDate || undefined }
+        : {}),
+      ...(options?.startDate !== undefined
+        ? { startDate: options.startDate || undefined }
+        : {}),
+      ...(options?.admissionPolicy !== undefined
+        ? { admissionPolicy: options.admissionPolicy }
+        : {}),
+    });
+
     // If no active session exists or specified session not open, activate/open it
     if (!activeSession) {
       if (sessions.length > 0) {
-        // Open the most recent session
-        sessions[0] = { ...sessions[0], status: "open" };
+        sessions[0] = applyOverrides(sessions[0]);
         activeSession = sessions[0];
       } else {
-        // Create an initial session
         const currentYear = new Date().getFullYear();
         const initialSession: AdmissionSession = {
           id: generateId("ses"),
           name: `${currentYear}/${currentYear + 1} Academic Session`,
           status: "open",
-          startDate: new Date().toISOString().split("T")[0],
+          admissionPolicy: options?.admissionPolicy,
+          admissionOpenDate: options?.admissionOpenDate,
+          startDate: options?.startDate || new Date().toISOString().split("T")[0],
+          applicationDeadline: options?.applicationDeadline,
           createdAt: new Date().toISOString(),
         };
         sessions.push(initialSession);
         activeSession = initialSession;
       }
     } else {
-      // Mark selected session as open
       const updatedSessions = sessions.map((s) =>
-        s.id === activeSession!.id ? { ...s, status: "open" as const } : s,
+        s.id === activeSession!.id ? applyOverrides(s) : s,
       );
       sessions.splice(0, sessions.length, ...updatedSessions);
+      activeSession =
+        sessions.find((s) => s.id === activeSession!.id) || activeSession;
     }
 
     const updates: Partial<Course> = {
@@ -2970,12 +3129,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     const course = courses.find((c) => c.id === courseId);
     if (!course) return;
 
+    const nowIso = new Date().toISOString();
+    const todayYmd = nowIso.split("T")[0];
+
     const sessions = (course.admissionSessions || []).map((s) =>
       s.id === course.activeSessionId
         ? {
             ...s,
             status: "closed" as const,
-            closedAt: new Date().toISOString(),
+            closedAt: nowIso,
+            sessionStartedAt: s.sessionStartedAt || nowIso,
+            startDate: s.startDate || todayYmd,
           }
         : s,
     );
@@ -2992,9 +3156,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     courseId: string,
     sessionData: {
       name: string;
+      admissionOpenDate?: string;
       startDate?: string;
       endDate?: string;
       applicationDeadline?: string;
+      admissionPolicy?: "fixed_session" | "rolling";
       academicYear?: string;
       notes?: string;
       autoOpen?: boolean;
@@ -3005,20 +3171,29 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
     const newSessionId = generateId("ses");
     const autoOpen = sessionData.autoOpen !== false; // default true
+    const nowIso = new Date().toISOString();
 
     const newSession: AdmissionSession = {
       id: newSessionId,
       name: sessionData.name.trim(),
       status: autoOpen ? "open" : "closed",
+      admissionPolicy: sessionData.admissionPolicy,
+      admissionOpenDate: sessionData.admissionOpenDate,
       startDate: sessionData.startDate,
       endDate: sessionData.endDate,
       applicationDeadline: sessionData.applicationDeadline,
       academicYear: sessionData.academicYear,
       notes: sessionData.notes,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+      ...(!autoOpen
+        ? {
+            closedAt: nowIso,
+            sessionStartedAt: nowIso,
+          }
+        : {}),
     };
 
-    // If opening new session, close old active sessions
+    // If opening new session, close old active sessions and mark them started
     let sessions = course.admissionSessions
       ? [...course.admissionSessions]
       : [];
@@ -3026,7 +3201,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       sessions = sessions.map((s) => ({
         ...s,
         status: "closed" as const,
-        closedAt: s.closedAt || new Date().toISOString(),
+        closedAt: s.closedAt || nowIso,
+        sessionStartedAt: s.sessionStartedAt || nowIso,
       }));
     }
     sessions = [newSession, ...sessions];
@@ -3189,8 +3365,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       if (invitedUserId) {
         addNotification({
           userId: invitedUserId,
-          title: `Organization Invite`,
-          message: `You have been invited to join an organization as a ${member.role}.`,
+          title: `Organisation Invite`,
+          message: `You have been invited to join an organisation as a ${member.role}.`,
           type: "enrollment",
         });
       }
@@ -3637,11 +3813,30 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             ? Math.round(totalMins / updatedEntries.length)
             : 0;
 
-        const nextSessionStatus: "live" | "ended" = params.endClass
+        const anyStillActive =
+          updatedEntries.some((e) => e.activeInClass === true && !e.checkOutTime) ||
+          Boolean(
+            params.role !== "instructor" &&
+              existing.instructorEngagement?.activeInClass === true &&
+              !existing.instructorEngagement?.checkOutTime,
+          );
+
+        const shouldEndSession =
+          Boolean(params.endClass) ||
+          (Boolean(params.isLeaving) && !anyStillActive);
+
+        const nextSessionStatus: "live" | "ended" = shouldEndSession
           ? "ended"
           : existing.sessionStatus === "ended"
           ? "ended"
           : "live";
+
+        const resolvedEndTime =
+          nextSessionStatus === "ended"
+            ? existing.endTime || params.checkOutTime || nowTime
+            : undefined;
+        const resolvedEndMs =
+          nextSessionStatus === "ended" ? existing.endMs || nowMs : undefined;
 
         const updatedRecord: AttendanceRecord = sanitizeForFirestore({
           ...existing,
@@ -3653,7 +3848,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           courseTitle: existing.courseTitle || resolvedTitle,
           entries: updatedEntries,
           sessionStatus: nextSessionStatus,
-          ...(params.endClass ? { endTime: nowTime, endMs: nowMs } : {}),
+          ...(resolvedEndTime ? { endTime: resolvedEndTime } : {}),
+          ...(resolvedEndMs ? { endMs: resolvedEndMs } : {}),
           records: {
             ...(existing.records || {}),
             [params.userId]: true,
@@ -3714,13 +3910,16 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         orgId: resolvedOrgId,
         date: today,
         mode: "online",
-        sessionStatus: params.endClass ? "ended" : "live",
+        sessionStatus: params.endClass || params.isLeaving ? "ended" : "live",
         sessionTitle,
         location: params.location || "Online Live Classroom",
         startTime: params.checkInTime || nowTime,
         startMs: nowMs,
-        endTime: params.endClass ? params.checkOutTime || nowTime : undefined,
-        endMs: params.endClass ? nowMs : undefined,
+        endTime:
+          params.endClass || params.isLeaving
+            ? params.checkOutTime || nowTime
+            : undefined,
+        endMs: params.endClass || params.isLeaving ? nowMs : undefined,
         expectedDurationMinutes: duration,
         entries: [newEntry],
         records: {
@@ -5175,6 +5374,60 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       ),
     );
 
+    // 3b. Also finalize any open "live" attendance records for this course/event with endTime & endMs
+    const endTimeStr = new Date(now).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    const finalizeLiveAttendanceRecord = (r: AttendanceRecord): AttendanceRecord => {
+      const matches =
+        r.sessionStatus === "live" &&
+        ((eventId && r.eventId === eventId) || r.courseId === courseId);
+      if (!matches) return r;
+      const closedEntries = (r.entries || []).map((entry) => {
+        if (!entry.activeInClass && entry.checkOutTime) return entry;
+        const elapsed = entry.checkInMs
+          ? Math.max(1, Math.round((now - entry.checkInMs) / 60000))
+          : entry.durationMinutes || 1;
+        return sanitizeForFirestore({
+          ...entry,
+          activeInClass: false,
+          checkOutTime: entry.checkOutTime || endTimeStr,
+          checkOutMs: entry.checkOutMs || now,
+          durationMinutes: Math.max(entry.durationMinutes || 0, elapsed),
+        });
+      });
+      return sanitizeForFirestore({
+        ...r,
+        sessionStatus: "ended" as const,
+        endTime: r.endTime || endTimeStr,
+        endMs: r.endMs || now,
+        entries: closedEntries,
+        ...(r.instructorEngagement
+          ? {
+              instructorEngagement: {
+                ...r.instructorEngagement,
+                activeInClass: false,
+                checkOutTime: r.instructorEngagement.checkOutTime || endTimeStr,
+                checkOutMs: r.instructorEngagement.checkOutMs || now,
+              },
+            }
+          : {}),
+        updatedAt: new Date(now).toISOString(),
+      });
+    };
+
+    setAttendanceRecords((prev) => prev.map(finalizeLiveAttendanceRecord));
+    await Promise.all(
+      Array.from(targetUids).map((uid) =>
+        updateBackpackUserField<AttendanceRecord>(
+          uid,
+          "course.attendance",
+          (list) => list.map(finalizeLiveAttendanceRecord),
+        ).catch(console.error),
+      ),
+    );
+
     // 4. Sweep any other backpack docs that still carry an active scheduleEvent for this course
     try {
       const snap = await getDocs(collection(db, "backpack"));
@@ -5508,7 +5761,6 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         notifications,
         addOrganization,
         updateOrganization,
-        upgradeOrganizationPlan,
         deleteOrganization,
         addCourse,
         updateCourse,

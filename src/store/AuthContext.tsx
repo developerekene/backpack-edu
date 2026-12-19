@@ -13,6 +13,8 @@ import {
   User as FirebaseUser,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  GoogleAuthProvider,
+  signInWithPopup,
   signOut,
   updateProfile,
   sendPasswordResetEmail,
@@ -21,6 +23,17 @@ import { doc, getDoc, updateDoc, onSnapshot, setDoc, collection, getDocs } from 
 import { User, Role, Course, OrgMember, EnrollmentRequest } from "../types";
 
 export const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+
+const GUEST_IDENTITY_STORAGE_KEY = "bp_event_guest_identity";
+
+const voidStoredGuestIdentity = (): void => {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(GUEST_IDENTITY_STORAGE_KEY);
+  } catch {
+    /* ignore */
+  }
+};
 
 export const ROLE_SWITCH_COOLDOWN_MONTHS = 3;
 
@@ -190,6 +203,9 @@ interface AuthState {
     email: string,
     password: string,
   ) => Promise<{ user: FirebaseUser; role: Role }>;
+  loginWithGoogle: (
+    defaultRole?: Role,
+  ) => Promise<{ user: FirebaseUser; role: Role; isNewUser: boolean }>;
   resetPassword: (email: string) => Promise<void>;
   logout: () => Promise<void>;
 }
@@ -204,6 +220,9 @@ const AuthContext = createContext<AuthState>({
     throw new Error("Not implemented");
   },
   login: async () => {
+    throw new Error("Not implemented");
+  },
+  loginWithGoogle: async () => {
     throw new Error("Not implemented");
   },
   logout: async () => {},
@@ -313,6 +332,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       ownerId: user.uid,
     } as User;
 
+    voidStoredGuestIdentity();
     setCurrentUser(newUserObj);
     setFirebaseUser(user);
     setLoading(false);
@@ -367,8 +387,97 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       console.warn("Could not pre-fetch role on login", e);
     }
 
+    voidStoredGuestIdentity();
     setFirebaseUser(user);
     return { user, role: userRole };
+  };
+
+  const loginWithGoogle = async (defaultRole: Role = "student") => {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+    const userCredential = await signInWithPopup(auth, provider);
+    const user = userCredential.user;
+    const cleanEmail = (user.email || "").trim().toLowerCase();
+    const fallbackName =
+      user.displayName?.trim() ||
+      (cleanEmail ? cleanEmail.split("@")[0] : "Backpack User");
+
+    let userRole: Role =
+      cleanEmail === "ekenehq@gmail.com" ? "super_admin" : defaultRole;
+    let isNewUser = false;
+
+    const docRef = doc(db, "backpack", user.uid);
+    const docSnap = await getDoc(docRef);
+
+    if (docSnap.exists()) {
+      const data = docSnap.data();
+      const userObj = Array.isArray(data.user) ? data.user[0] : data.user;
+      const personalInfo = userObj?.personalInformation;
+
+      if (personalInfo?.isDeleted) {
+        await signOut(auth);
+        throw new Error(
+          "Account Deleted: This account has been permanently removed by an administrator.",
+        );
+      }
+
+      userRole =
+        cleanEmail === "ekenehq@gmail.com"
+          ? "super_admin"
+          : (personalInfo?.role as Role) || defaultRole;
+    } else {
+      isNewUser = true;
+      const nowIso = new Date().toISOString();
+      const personalInformation = {
+        id: user.uid,
+        fullname: fallbackName,
+        name: fallbackName,
+        email: user.email || cleanEmail,
+        role: userRole,
+        createdAt: nowIso,
+        ownerId: user.uid,
+        kycVerified: false,
+        ...(user.photoURL ? { avatar: user.photoURL } : {}),
+      };
+
+      const course = {
+        orgMembers: [],
+        courses: [],
+        userProgress: [],
+        materials: [],
+        attendance: [],
+        assessments: [],
+        submissions: [],
+        scheduleEvents: [],
+        messages: [],
+      };
+
+      await setDoc(docRef, {
+        user: {
+          personalInformation,
+          enrollmentRequests: [],
+          orgJoinRequests: [],
+          course,
+        },
+      });
+
+      const newUserObj = {
+        id: user.uid,
+        name: fallbackName,
+        email: user.email || cleanEmail,
+        role: userRole,
+        createdAt: nowIso,
+        kycVerified: false,
+        ownerId: user.uid,
+      } as User;
+
+      setCurrentUser(newUserObj);
+    }
+
+    voidStoredGuestIdentity();
+    setFirebaseUser(user);
+    setLoading(false);
+    return { user, role: userRole, isNewUser };
   };
 
   const logout = async () => {
@@ -492,6 +601,10 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
           updatedPersonalInfo.kycDocumentUrl = updates.kycDocumentUrl;
         if (updates.kycVerified !== undefined)
           updatedPersonalInfo.kycVerified = updates.kycVerified;
+        if (updates.registrationVerified !== undefined)
+          updatedPersonalInfo.registrationVerified = updates.registrationVerified;
+        if (updates.accreditationVerified !== undefined)
+          updatedPersonalInfo.accreditationVerified = updates.accreditationVerified;
         if (updates.userDocuments !== undefined)
           updatedPersonalInfo.userDocuments = updates.userDocuments;
         if (updates.parentGuardian !== undefined)
@@ -509,10 +622,24 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
           updatedPersonalInfo.address = updates.address;
         if (updates.location !== undefined)
           updatedPersonalInfo.location = updates.location;
+        if (updates.country !== undefined)
+          updatedPersonalInfo.country = updates.country;
         if (updates.baseCurrency !== undefined)
           updatedPersonalInfo.baseCurrency = updates.baseCurrency;
         if (updates.orgType !== undefined)
           updatedPersonalInfo.orgType = updates.orgType;
+        if (updates.institutionPhase !== undefined)
+          updatedPersonalInfo.institutionPhase = updates.institutionPhase;
+        if (updates.basicEducationConfig !== undefined)
+          updatedPersonalInfo.basicEducationConfig = updates.basicEducationConfig;
+        if (updates.higherEducationConfig !== undefined)
+          updatedPersonalInfo.higherEducationConfig = updates.higherEducationConfig;
+        if (updates.academicSetupCompleted !== undefined)
+          updatedPersonalInfo.academicSetupCompleted = updates.academicSetupCompleted;
+        if (updates.academicSetupCompletedAt !== undefined)
+          updatedPersonalInfo.academicSetupCompletedAt = updates.academicSetupCompletedAt;
+        if (updates.academicSetupSkippedAt !== undefined)
+          updatedPersonalInfo.academicSetupSkippedAt = updates.academicSetupSkippedAt;
         if (updates.registrationId !== undefined)
           updatedPersonalInfo.registrationId = updates.registrationId;
         if (updates.isAccredited !== undefined)
@@ -582,6 +709,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         }
         setFirebaseUser(user);
         if (user) {
+          voidStoredGuestIdentity();
           // Use onSnapshot to continuously sync the user doc
           unsubscribeDoc = onSnapshot(
             doc(db, "backpack", user.uid),
@@ -621,14 +749,32 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                     cvUrl: personalInfo.cvUrl,
                     kycDocumentUrl: personalInfo.kycDocumentUrl,
                     kycVerified: personalInfo.kycVerified,
+                    registrationVerified:
+                      typeof personalInfo.registrationVerified === "boolean"
+                        ? personalInfo.registrationVerified
+                        : undefined,
+                    accreditationVerified:
+                      typeof personalInfo.accreditationVerified === "boolean"
+                        ? personalInfo.accreditationVerified
+                        : undefined,
                     userDocuments: personalInfo.userDocuments,
                     parentGuardian: personalInfo.parentGuardian,
                     paystackSubaccount: personalInfo.paystackSubaccount,
                     description: personalInfo.description,
                     address: personalInfo.address,
                     location: personalInfo.location,
+                    country: personalInfo.country,
                     baseCurrency: personalInfo.baseCurrency,
                     orgType: personalInfo.orgType,
+                    institutionPhase: personalInfo.institutionPhase,
+                    basicEducationConfig: personalInfo.basicEducationConfig,
+                    higherEducationConfig: personalInfo.higherEducationConfig,
+                    academicSetupCompleted:
+                      typeof personalInfo.academicSetupCompleted === "boolean"
+                        ? personalInfo.academicSetupCompleted
+                        : undefined,
+                    academicSetupCompletedAt: personalInfo.academicSetupCompletedAt,
+                    academicSetupSkippedAt: personalInfo.academicSetupSkippedAt,
                     registrationId: personalInfo.registrationId,
                     isAccredited: personalInfo.isAccredited,
                     accreditingBody: personalInfo.accreditingBody,
@@ -641,7 +787,6 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                     website: personalInfo.website,
                     themeColor: personalInfo.themeColor,
                     academicHighlights: personalInfo.academicHighlights,
-                    plan: personalInfo.plan,
                     isDeleted: personalInfo.isDeleted,
                     isSuspended: personalInfo.isSuspended,
                     suspendedAt: personalInfo.suspendedAt,
@@ -684,6 +829,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         switchRole,
         signup,
         login,
+        loginWithGoogle,
         resetPassword,
         logout,
       }}

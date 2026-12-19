@@ -345,7 +345,7 @@ export const triggerPayrollPaystackCheckout = (options: PayrollPaystackCheckoutO
 
     // Send confirmation receipt email via EmailJS just like student tuition checkout
     try {
-      const orgName = options.organizationName || "Organization";
+      const orgName = options.organizationName || "Organisation";
       const periodLabel = options.payPeriod || "Payroll Run";
       const staffCount = options.recipientCount || 1;
 

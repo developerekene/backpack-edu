@@ -20,6 +20,9 @@ import {
   FileText,
   Download,
   Bookmark,
+  ImagePlus,
+  ImageOff,
+  Loader2,
 } from "lucide-react";
 import { BlogPost, User } from "../../../types";
 import {
@@ -28,9 +31,16 @@ import {
   getBlogVisitorId,
   sanitizeBlogHtml,
 } from "../../../lib/blogStore";
-import { getBlogApprovalStatus, isBlogApproved } from "../../../lib/approval";
+import {
+  getBlogApprovalStatus,
+  isBlogApproved,
+  isSuperAdminUser,
+} from "../../../lib/approval";
+import { uploadToCloudinary } from "../../../lib/upload";
 import { BlogMediaViewer } from "./BlogMediaViewer";
 import { LoadingImage } from "../LoadingImage";
+import { EDITORIAL_AUTHORS } from "../../../data/editorialArticles";
+import { normaliseEventBannerSize } from "../../../lib/eventMeta";
 
 interface BlogPostCardProps {
   post: BlogPost;
@@ -40,6 +50,7 @@ interface BlogPostCardProps {
   isPreview?: boolean;
   onEdit?: (post: BlogPost) => void;
   onDelete?: (postId: string) => void;
+  onUpdatePost?: (postId: string, updates: Partial<BlogPost>) => Promise<void>;
   onToggleLike?: (postId: string) => void;
   onAddComment?: (postId: string, text: string) => Promise<void>;
   onDeleteComment?: (postId: string, commentId: string) => void;
@@ -65,6 +76,7 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
   isPreview = false,
   onEdit,
   onDelete,
+  onUpdatePost,
   onToggleLike,
   onAddComment,
   onDeleteComment,
@@ -75,17 +87,79 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
   const [commentText, setCommentText] = useState("");
   const [submittingComment, setSubmittingComment] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [isUpdatingImage, setIsUpdatingImage] = useState(false);
+  const [imageActionError, setImageActionError] = useState<string | null>(null);
+  const adminImageInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const isSuperAdmin = !isPreview && isSuperAdminUser(currentUser);
+  const canSuperAdminEditImages = Boolean(isSuperAdmin && onUpdatePost);
+  const hasGalleryImages = (post.media || []).some((m) => m.type === "image");
+
+  const handleAdminImageUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !onUpdatePost) return;
+    if (file.size > 10 * 1024 * 1024) {
+      setImageActionError("Image must be under 10MB.");
+      return;
+    }
+    setImageActionError(null);
+    setIsUpdatingImage(true);
+    try {
+      const uploaded = await uploadToCloudinary(file, "backpack-blog/covers");
+      await onUpdatePost(post.id, { coverImage: uploaded.secureUrl });
+    } catch {
+      setImageActionError("Could not upload image. Please try again.");
+    } finally {
+      setIsUpdatingImage(false);
+    }
+  };
+
+  const handleAdminRemoveCoverImage = async () => {
+    if (!onUpdatePost || isUpdatingImage) return;
+    setImageActionError(null);
+    setIsUpdatingImage(true);
+    try {
+      await onUpdatePost(post.id, { coverImage: "" });
+    } finally {
+      setIsUpdatingImage(false);
+    }
+  };
+
+  const handleAdminRemoveAllImages = async () => {
+    if (!onUpdatePost || isUpdatingImage) return;
+    setImageActionError(null);
+    setIsUpdatingImage(true);
+    try {
+      const remainingMedia = (post.media || []).filter((m) => m.type !== "image");
+      await onUpdatePost(post.id, {
+        coverImage: "",
+        media: remainingMedia,
+        mediaLayout:
+          remainingMedia.length === 0
+            ? "none"
+            : remainingMedia.length === 1 && remainingMedia[0].type === "video"
+              ? "video"
+              : "slideshow",
+      });
+    } finally {
+      setIsUpdatingImage(false);
+    }
+  };
 
   const activeVisitorId = currentUser?.id || getBlogVisitorId();
   const isLiked = Boolean(activeVisitorId && post.likes.includes(activeVisitorId));
   const visMeta = VISIBILITY_META[post.visibility] || VISIBILITY_META.public;
   const readingTime = estimateReadingTime(post.content);
   const safeHtml = sanitizeBlogHtml(post.content);
+  const editorialAuthor = EDITORIAL_AUTHORS[post.authorName];
 
   const postShareUrl =
     typeof window !== "undefined"
-      ? `${window.location.origin}/blog/${post.id}`
-      : `/blog/${post.id}`;
+      ? `${window.location.origin}/journal/${post.id}`
+      : `/journal/${post.id}`;
 
   const handleCopyShareLink = async () => {
     if (isPreview) return;
@@ -134,23 +208,76 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
 
   return (
     <article className="bg-white dark:bg-[#0f2231] rounded-2xl border border-[#d6e9f8] dark:border-[#1e3a52] shadow-xs overflow-hidden transition-colors">
-      {/* Optional Featured Cover Image */}
-      {post.coverImage && (
-        <div className="relative w-full aspect-[16/9] sm:aspect-[21/9] max-h-[300px] bg-slate-100 dark:bg-slate-950 overflow-hidden border-b border-slate-200 dark:border-slate-800">
-          <LoadingImage
-            src={post.coverImage}
-            alt={post.title || "Featured cover"}
-            wrapperClassName="w-full h-full"
-            className="w-full h-full object-cover"
-          />
-          {post.isFeatured && (
-            <span className="absolute top-3 left-3 z-20 px-2.5 py-1 rounded-lg bg-slate-950/80 backdrop-blur-xs text-white text-[10px] font-bold uppercase tracking-wider flex items-center space-x-1">
-              <Bookmark className="w-3 h-3 text-[#04a4ec]" />
-              <span>Featured</span>
-            </span>
-          )}
-        </div>
+      {canSuperAdminEditImages && (
+        <input
+          ref={adminImageInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={handleAdminImageUpload}
+        />
       )}
+
+      {/* Optional Featured Cover Image */}
+      {post.coverImage &&
+        (() => {
+          const resolvedCoverSize = normaliseEventBannerSize(post.coverImageSize);
+          const isFullPoster = resolvedCoverSize === "full";
+          return (
+            <div
+              className={`relative w-full overflow-hidden border-b border-slate-200 dark:border-slate-800 ${
+                isFullPoster
+                  ? `bg-slate-900 flex items-center justify-center ${isDetailView ? "max-h-[36rem]" : "max-h-96"}`
+                  : "aspect-[1200/630] max-h-[340px] bg-slate-100 dark:bg-slate-950"
+              }`}
+            >
+              <LoadingImage
+                src={post.coverImage}
+                alt={post.title || "Featured cover"}
+                wrapperClassName={isFullPoster ? "w-full flex items-center justify-center" : "w-full h-full"}
+                className={
+                  isFullPoster
+                    ? `w-full ${isDetailView ? "max-h-[36rem]" : "max-h-96"} object-contain`
+                    : "w-full h-full object-cover"
+                }
+              />
+              {post.isFeatured && (
+                <span className="absolute top-3 left-3 z-20 px-2.5 py-1 rounded-lg bg-slate-950/80 backdrop-blur-xs text-white text-[10px] font-bold uppercase tracking-wider flex items-center space-x-1">
+                  <Bookmark className="w-3 h-3 text-[#04a4ec]" />
+                  <span>Featured</span>
+                </span>
+              )}
+              {canSuperAdminEditImages && (
+                <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isUpdatingImage}
+                    onClick={() => adminImageInputRef.current?.click()}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-950/80 hover:bg-slate-950 text-white text-[11px] font-semibold backdrop-blur-xs inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                    title="Replace cover image"
+                  >
+                    {isUpdatingImage ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <ImagePlus className="w-3.5 h-3.5 text-[#04a4ec]" />
+                    )}
+                    <span>{isUpdatingImage ? "Saving..." : "Change Image"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isUpdatingImage}
+                    onClick={handleAdminRemoveCoverImage}
+                    className="px-2.5 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-600 text-white text-[11px] font-semibold backdrop-blur-xs inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                    title="Remove cover image"
+                  >
+                    <ImageOff className="w-3.5 h-3.5" />
+                    <span>Remove Image</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
       {/* Author & Meta Header */}
       <div className="px-5 pt-5 pb-3 flex items-start justify-between gap-3">
@@ -185,10 +312,19 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
                     : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
                 }`}
               >
-                {post.postKind === "organization"
-                  ? "Organization"
+                {editorialAuthor
+                  ? editorialAuthor.isEditor
+                    ? "Editor"
+                    : "Editorial Author"
+                  : post.postKind === "organization"
+                  ? "Organisation"
                   : post.authorRole.replace("_", " ")}
               </span>
+              {editorialAuthor && (
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 font-body">
+                  · {editorialAuthor.role}
+                </span>
+              )}
               {post.category && (
                 <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] font-medium">
                   {post.category}
@@ -206,7 +342,7 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
                 <span>Just now</span>
               ) : (
                 <Link
-                  to={`/blog/${post.id}`}
+                  to={`/journal/${post.id}`}
                   className="hover:underline hover:text-[#0078d4] dark:hover:text-[#04a4ec]"
                 >
                   {formatRelativeTime(post.createdAt)}
@@ -228,73 +364,133 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
 
         {/* Actions Menu */}
         {!isPreview && (
-          <div className="relative shrink-0">
-            <button
-              type="button"
-              onClick={() => setMenuOpen((prev) => !prev)}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-              aria-label="Post options"
-            >
-              <MoreHorizontal className="w-4 h-4" />
-            </button>
-
-            {menuOpen && (
-              <div className="absolute right-0 mt-1 w-44 bg-white dark:bg-[#132838] border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg z-20 py-1 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    handleCopyShareLink();
-                  }}
-                  className="w-full px-3 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center space-x-2 cursor-pointer"
-                >
-                  <Link2 className="w-3.5 h-3.5 text-[#0078d4]" />
-                  <span>Copy post link</span>
-                </button>
-
-                {!isDetailView && (
-                  <Link
-                    to={`/blog/${post.id}`}
-                    onClick={() => setMenuOpen(false)}
-                    className="w-full px-3 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center space-x-2"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
-                    <span>Open full article</span>
-                  </Link>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {canSuperAdminEditImages && !post.coverImage && (
+              <button
+                type="button"
+                disabled={isUpdatingImage}
+                onClick={() => adminImageInputRef.current?.click()}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#f8fafd] dark:bg-[#0a1824] hover:border-[#0078d4] text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                title="Add cover image to journal post"
+              >
+                {isUpdatingImage ? (
+                  <Loader2 className="w-3.5 h-3.5 text-[#0078d4] animate-spin" />
+                ) : (
+                  <ImagePlus className="w-3.5 h-3.5 text-[#0078d4]" />
                 )}
-
-                {canManage && onEdit && onDelete && (
-                  <>
-                    <div className="my-1 border-t border-slate-100 dark:border-slate-700/70" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onEdit(post);
-                      }}
-                      className="w-full px-3 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center space-x-2 cursor-pointer"
-                    >
-                      <Pencil className="w-3.5 h-3.5 text-slate-500" />
-                      <span>Edit post</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onDelete(post.id);
-                      }}
-                      className="w-full px-3 py-2 text-left text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center space-x-2 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete post</span>
-                    </button>
-                  </>
-                )}
-              </div>
+                <span>{isUpdatingImage ? "Uploading..." : "Add Image"}</span>
+              </button>
             )}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setMenuOpen((prev) => !prev)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                aria-label="Post options"
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
+
+              {menuOpen && (
+                <div className="absolute right-0 mt-1 w-48 bg-white dark:bg-[#132838] border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg z-20 py-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      handleCopyShareLink();
+                    }}
+                    className="w-full px-3 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center space-x-2 cursor-pointer"
+                  >
+                    <Link2 className="w-3.5 h-3.5 text-[#0078d4]" />
+                    <span>Copy post link</span>
+                  </button>
+
+                  {!isDetailView && (
+                    <Link
+                      to={`/journal/${post.id}`}
+                      onClick={() => setMenuOpen(false)}
+                      className="w-full px-3 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center space-x-2"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Open full article</span>
+                    </Link>
+                  )}
+
+                  {canSuperAdminEditImages && (
+                    <>
+                      <div className="my-1 border-t border-slate-100 dark:border-slate-700/70" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          adminImageInputRef.current?.click();
+                        }}
+                        className="w-full px-3 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center space-x-2 cursor-pointer"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5 text-[#0078d4]" />
+                        <span>{post.coverImage ? "Replace cover image" : "Add cover image"}</span>
+                      </button>
+                      {(post.coverImage || hasGalleryImages) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            if (hasGalleryImages) {
+                              void handleAdminRemoveAllImages();
+                            } else {
+                              void handleAdminRemoveCoverImage();
+                            }
+                          }}
+                          className="w-full px-3 py-2 text-left text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center space-x-2 cursor-pointer"
+                        >
+                          <ImageOff className="w-3.5 h-3.5" />
+                          <span>
+                            {hasGalleryImages ? "Remove all images" : "Remove cover image"}
+                          </span>
+                        </button>
+                      )}
+                    </>
+                  )}
+
+                  {canManage && onEdit && onDelete && (
+                    <>
+                      <div className="my-1 border-t border-slate-100 dark:border-slate-700/70" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onEdit(post);
+                        }}
+                        className="w-full px-3 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center space-x-2 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5 text-slate-500" />
+                        <span>Edit post</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onDelete(post.id);
+                        }}
+                        className="w-full px-3 py-2 text-left text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center space-x-2 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete post</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
+
+      {imageActionError && (
+        <div className="mx-5 mb-3 px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/70 text-xs text-rose-700 dark:text-rose-300">
+          {imageActionError}
+        </div>
+      )}
 
       {/* Body */}
       <div className="px-5 pb-4">
@@ -313,7 +509,7 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
               </span>
             ) : (
               <span>
-                Pending Super Admin Approval — visible only to you until reviewed and published.
+                Pending Super Admin Approval: visible only to you until reviewed and published.
               </span>
             )}
           </div>
@@ -324,7 +520,7 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
               post.title
             ) : (
               <Link
-                to={`/blog/${post.id}`}
+                to={`/journal/${post.id}`}
                 className="hover:text-[#0078d4] dark:hover:text-[#04a4ec] transition-colors"
               >
                 {post.title}
@@ -399,6 +595,53 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
                 <Download className="w-4 h-4 text-slate-400 group-hover:text-[#0078d4] shrink-0" />
               </a>
             ))}
+          </div>
+        )}
+
+        {isDetailView && (
+          <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-700/70">
+            <div className="rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-[#d6e9f8] dark:border-[#1e3a52] p-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-slate-900 dark:text-white font-heading">
+                  Written by {post.authorName}
+                  {editorialAuthor ? ` · ${editorialAuthor.role}` : ""}
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Published{" "}
+                  {new Date(post.createdAt).toLocaleDateString(undefined, {
+                    year: "numeric",
+                    month: "long",
+                    day: "numeric",
+                  })}
+                  {post.updatedAt && post.updatedAt !== post.createdAt
+                    ? ` · Updated ${new Date(post.updatedAt).toLocaleDateString(undefined, {
+                        year: "numeric",
+                        month: "long",
+                        day: "numeric",
+                      })}`
+                    : ""}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed font-body">
+                {editorialAuthor
+                  ? editorialAuthor.bio
+                  : `Published by ${post.authorName}${post.orgName ? ` (${post.orgName})` : ""} on the Backpack Academic Journal.`}
+              </p>
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] font-semibold">
+                <Link
+                  to="/about-us#team"
+                  className="text-[#0078d4] dark:text-[#04a4ec] hover:underline"
+                >
+                  Meet our Editorial &amp; Engineering Team →
+                </Link>
+                <Link
+                  to="/contact"
+                  className="text-slate-500 dark:text-slate-400 hover:text-[#0078d4] dark:hover:text-[#04a4ec] hover:underline"
+                >
+                  Report a correction
+                </Link>
+              </div>
+            </div>
           </div>
         )}
       </div>
@@ -483,7 +726,7 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
 
       {/* Comments Section */}
       {!isPreview && commentsOpen && (() => {
-        const redirectTarget = encodeURIComponent(`/blog/${post.id}`);
+        const redirectTarget = encodeURIComponent(`/journal/${post.id}`);
         const loginUrl = `/login?redirect=${redirectTarget}`;
         const signupUrl = `/signup?redirect=${redirectTarget}`;
 

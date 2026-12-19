@@ -119,6 +119,29 @@ body.high-contrast-mode {
   animation: float-subtle-3 5.5s ease-in-out infinite 1.8s;
 }
 
+@keyframes bp-reaction-float {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.7);
+  }
+  15% {
+    opacity: 1;
+    transform: translateY(-6px) scale(1.1);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-34px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-210px) scale(0.92);
+  }
+}
+
+.animate-bp-reaction-float {
+  animation: bp-reaction-float 3.1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 .animate-float-orb-3 {
   animation: float-subtle-5 6s ease-in-out infinite 0.7s;
 }

@@ -58,12 +58,12 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
     shortDescription:
       "Create, structure, publish, and deliver modular courses with downloadable materials, student preview mode, and cohort reviews.",
     fullOverview:
-      "Backpack provides a structured course workspace where institutions and instructors design full academic programs, organize lessons into modules, distribute study materials, and manage active cohorts from enrollment through completion.",
+      "Backpack provides a structured course workspace where institutions and instructors design full academic programmes, organise lessons into modules, distribute study materials, and manage active cohorts from enrolment through completion.",
     accent: "blue",
     icon: "book-open",
     availableTo: ["Institutions", "Instructors", "Students"],
     appRoute: "/explore",
-    appRouteLabel: "Explore Course Catalog",
+    appRouteLabel: "Explore Course Catalogue",
     functionalities: [
       {
         title: "Course Authoring & Publishing",
@@ -73,13 +73,13 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
           "Create and publish courses with titles, categories, thumbnails, schedules, and qualification titles.",
           "Edit live course details, pricing, syllabus metadata, and visibility at any time.",
           "Assign course instructors and link courses directly to an institutional workspace.",
-          "Submit courses through platform approval workflows before public catalog listing.",
+          "Submit courses through platform approval workflows before public catalogue listing.",
         ],
       },
       {
         title: "Modular Lessons & Study Materials",
         description:
-          "Organize course content cleanly so learners always know what to study next.",
+          "Organise course content cleanly so learners always know what to study next.",
         items: [
           "Build sequential course modules and track lesson completion progress per student.",
           "Upload, update, and remove lecture notes, slides, PDFs, media files, and external links.",
@@ -92,7 +92,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
           "Ensure classroom clarity for both learners and faculty.",
         items: [
           "Switch into Preview as Student mode to verify exactly how modules, tabs, and materials render for learners.",
-          "Centralized My Courses workspace showing active enrollments, progress bars, and quick classroom entry.",
+          "Centralised My Courses workspace showing active enrolments, progress bars, and quick classroom entry.",
           "Collect verified student ratings and course reviews directly inside the course workspace.",
         ],
       },
@@ -104,7 +104,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
           "Open Upload Course from your dashboard to define the syllabus overview, tuition model, and institutional affiliation.",
       },
       {
-        title: "Organize Modules & Materials",
+        title: "Organise Modules & Materials",
         description:
           "Add structured modules and attach downloadable handouts, decks, and reference links inside the Course Details workspace.",
       },
@@ -128,19 +128,19 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
       {
         role: "Students",
         summary:
-          "Discover courses in the catalog, inspect public curriculum outlines, track lesson progress in My Courses, and submit course reviews.",
+          "Discover courses in the catalogue, inspect public curriculum outlines, track lesson progress in My Courses, and submit course reviews.",
       },
     ],
   },
   {
     slug: "admissions-payments",
     number: "02",
-    title: "Admissions, Enrollment & Tuition Payouts",
-    category: "Enrollment & Finance",
+    title: "Admissions, Enrolment & Tuition Payouts",
+    category: "Enrolment & Finance",
     shortDescription:
-      "Manage admission windows, applicant reviews, member invites, multi-currency Paystack tuition checkout, installments, donations, and direct bank payouts.",
+      "Manage admission windows, applicant reviews, member invites, multi-currency Paystack tuition checkout, instalments, donations, and direct bank payouts.",
     fullOverview:
-      "Handle the complete enrollment and tuition lifecycle in one workflow—from timed admission sessions and application screening to direct institutional bank settlements through Paystack subaccounts.",
+      "Handle the complete enrolment and tuition lifecycle in one workflow—from timed admission sessions and application screening to direct institutional bank settlements through Paystack subaccounts.",
     accent: "emerald",
     icon: "credit-card",
     availableTo: ["Institutions", "Instructors", "Students"],
@@ -153,18 +153,18 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
           "Control exactly when and how learners can apply or join each course.",
         items: [
           "Open or close course admissions on demand and manage named admission sessions with capacity and intake rules.",
-          "Accept formal student enrollment requests with supporting applicant information.",
+          "Accept formal student enrolment requests with supporting applicant information.",
           "Review, approve, or decline applications from the dashboard and allow reapplication when appropriate.",
           "Send direct member invitations to onboard pre-approved students or instructors straight into specific courses.",
         ],
       },
       {
-        title: "Multi-Currency Paystack Checkout & Installments",
+        title: "Multi-Currency Paystack Checkout & Instalments",
         description:
           "Collect tuition cleanly across regional African currencies with flexible payment structures.",
         items: [
           "Support tuition payments in regional currencies (NGN, GHS, KES, ZAR, USD) via verified Paystack checkout.",
-          "Configure upfront single tuition payments or structured installment milestone splits.",
+          "Configure upfront single tuition payments or structured instalment milestone splits.",
           "Accept optional course donations and non-profit tuition support through dedicated donation modals.",
           "Display clear checkout disclosures and automated payment reference verification.",
         ],
@@ -176,7 +176,6 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
         items: [
           "Onboard institutional bank accounts via Paystack Subaccount setup in Settings.",
           "Inspect transparent provider revenue breakdowns before payout.",
-          "Upgrade institutional workspace plans via the plan upgrade modal as cohorts scale.",
         ],
       },
     ],
@@ -189,29 +188,29 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
       {
         title: "Open an Admission Session",
         description:
-          "Configure intake status, tuition pricing, and upfront or installment payment options on each course.",
+          "Configure intake status, tuition pricing, and upfront or instalment payment options on each course.",
       },
       {
-        title: "Approve & Enroll Students",
+        title: "Approve & Enrol Students",
         description:
-          "Review incoming enrollment applications, approve qualified learners, and grant automatic classroom entry upon payment verification.",
+          "Review incoming enrolment applications, approve qualified learners, and grant automatic classroom entry upon payment verification.",
       },
     ],
     roleCapabilities: [
       {
         role: "Institutions",
         summary:
-          "Configure Paystack subaccounts, manage admission windows, approve or reject applicants, invite members, and manage plan tiers.",
+          "Configure Paystack subaccounts, manage admission windows, approve or reject applicants, and invite members.",
       },
       {
         role: "Instructors",
         summary:
-          "Review applicants on assigned courses, monitor enrollment lists, and onboard invited students into classroom cohorts.",
+          "Review applicants on assigned courses, monitor enrolment lists, and onboard invited students into classroom cohorts.",
       },
       {
         role: "Students",
         summary:
-          "Apply to open courses, accept institutional invitations, pay upfront or installment tuition securely, and cancel or reapply when needed.",
+          "Apply to open courses, accept institutional invitations, pay upfront or instalment tuition securely, and cancel or reapply when needed.",
       },
     ],
   },
@@ -235,8 +234,8 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
         description:
           "Keep every enrolled student, instructor, and academy admin aligned on class times.",
         items: [
-          "Schedule sessions with date, synchronized start time, end time, and hours-and-minutes duration.",
-          "Timetables added by an instructor or organization reflect universally to all users on the course.",
+          "Schedule sessions with date, synchronised start time, end time, and hours-and-minutes duration.",
+          "Timetables added by an instructor or organisation reflect universally to all users on the course.",
           "Deliver real-time notifications when sessions are scheduled, automated reminder alerts before class starts, and incoming live class call prompts.",
           "Enforce strict end-time expiration so live class access closes once the scheduled duration passes.",
         ],
@@ -307,7 +306,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
     shortDescription:
       "Host standalone public or private webinars, workshops, seminars, and weekly recurring live events with registrations, invite links, and timed live rooms.",
     fullOverview:
-      "Distinct from course live classes, Backpack Events lets institutions, instructors, and organizers host standalone public or private live sessions, in-person gatherings, and hybrid events with dedicated event pages, registration windows, and automated schedule enforcement.",
+      "Distinct from course live classes, Backpack Events lets institutions, instructors, and organisers host standalone public or private live sessions, in-person gatherings, and hybrid events with dedicated event pages, registration windows, and automated schedule enforcement.",
     accent: "indigo",
     icon: "radio",
     availableTo: ["Institutions", "Instructors", "Students"],
@@ -317,7 +316,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
       {
         title: "Flexible Event Formats & Scheduling",
         description:
-          "Support one-off webinars, recurring weekly series, and multi-format programs.",
+          "Support one-off webinars, recurring weekly series, and multi-format programmes.",
         items: [
           "Create Public or Private events with Fixed Date, Continuous Weekly, or Anytime schedules.",
           "Configure exact start times, end times, and hours-and-minutes event duration.",
@@ -332,7 +331,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
         items: [
           "Generate dedicated speaker invite links and private attendee invite links from the Private Event Invite Panel.",
           "Track attendee RSVPs, registration status, and attendance counts on each event page.",
-          "Automated event reminders delivered ahead of start time to registered participants and organizers.",
+          "Automated event reminders delivered ahead of start time to registered participants and organisers.",
         ],
       },
       {
@@ -367,12 +366,12 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
       {
         role: "Institutions",
         summary:
-          "Host branded open days, summits, workshops, and private briefings with full organizer controls and attendee tracking.",
+          "Host branded open days, summits, workshops, and private briefings with full organiser controls and attendee tracking.",
       },
       {
         role: "Instructors",
         summary:
-          "Organize guest lectures, office-hour series, or public masterclasses and invite co-speakers via secure links.",
+          "Organise guest lectures, office-hour series, or public masterclasses and invite co-speakers via secure links.",
       },
       {
         role: "Students",
@@ -422,7 +421,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
           "Deliver clear, traceable performance records.",
         items: [
           "Review student submissions, apply scores and instructor feedback, and publish grades.",
-          "Consolidated Student Transcript view summarizing scores across course assessments.",
+          "Consolidated Student Transcript view summarising scores across course assessments.",
           "Gradebook alerts and performance updates available to learners and linked guardians.",
         ],
       },
@@ -627,7 +626,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
     shortDescription:
       "Collaborate in multi-channel course discussion spaces featuring rich messages, syntax-highlighted code blocks, file attachments, interactive polls, and activity trends.",
     fullOverview:
-      "Every course includes an interactive community space organized by channels so students and instructors can ask questions, share formatted code snippets, run live polls, and keep cohort discussions structured between live classes.",
+      "Every course includes an interactive community space organised by channels so students and instructors can ask questions, share formatted code snippets, run live polls, and keep cohort discussions structured between live classes.",
     accent: "blue",
     icon: "message-square",
     availableTo: ["Institutions", "Instructors", "Students"],
@@ -641,7 +640,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
         items: [
           "Navigate topic-focused course channels via the collapsible Channel Sidebar.",
           "Inspect channel details, member context, and pinned notes in the Channel Info Panel.",
-          "Visualize recent channel engagement with built-in activity sparklines.",
+          "Visualise recent channel engagement with built-in activity sparklines.",
         ],
       },
       {
@@ -693,12 +692,12 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
   {
     slug: "certificates",
     number: "09",
-    title: "Customizable & Verifiable Course Certificates",
+    title: "Customisable & Verifiable Course Certificates",
     category: "Credentials",
     shortDescription:
       "Design branded institutional completion certificates with custom templates, typography, logos, and grade levels, then export crisp PDF or image credentials.",
     fullOverview:
-      "Reward student achievement with professional digital credentials. Institutions and instructors customize certificate templates per course, and qualifying students preview and download high-resolution PDF or image certificates directly from their course workspace.",
+      "Reward student achievement with professional digital credentials. Institutions and instructors customise certificate templates per course, and qualifying students preview and download high-resolution PDF or image certificates directly from their course workspace.",
     accent: "amber",
     icon: "award",
     availableTo: ["Institutions", "Instructors", "Students"],
@@ -710,7 +709,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
         description:
           "Tailor each course's certificate to reflect your institution's official identity.",
         items: [
-          "Enable or disable certificates per course and customize qualification titles and body text.",
+          "Enable or disable certificates per course and customise qualification titles and body text.",
           "Select layout styles, accent palettes, typography presets, institutional logos, and grade level labels.",
           "Responsive live preview scaled automatically to match the final 800×565 credential layout.",
         ],
@@ -720,7 +719,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
         description:
           "Deliver ready-to-share digital certificates without external design tools.",
         items: [
-          "Automatically personalize certificates with the learner's full name, course title, and organization name.",
+          "Automatically personalise certificates with the learner's full name, course title, and organisation name.",
           "Export completed certificates as crisp PDF documents or high-resolution image files.",
           "Store and manage additional certificates, CVs, and transcripts in the user Settings document vault.",
         ],
@@ -728,9 +727,9 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
     ],
     workflowSteps: [
       {
-        title: "Enable & Customize Template",
+        title: "Enable & Customise Template",
         description:
-          "Open the Certificate tab in a course, enable issuance, and configure your branding, layout, colors, and qualification wording.",
+          "Open the Certificate tab in a course, enable issuance, and configure your branding, layout, colours, and qualification wording.",
       },
       {
         title: "Track Completion Progress",
@@ -740,14 +739,14 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
       {
         title: "Preview & Download Credential",
         description:
-          "Qualifying students preview their personalized certificate and download it as a PDF or image.",
+          "Qualifying students preview their personalised certificate and download it as a PDF or image.",
       },
     ],
     roleCapabilities: [
       {
         role: "Institutions",
         summary:
-          "Define institutional branding, accreditation titles, and certificate standards across all academy programs.",
+          "Define institutional branding, accreditation titles, and certificate standards across all academy programmes.",
       },
       {
         role: "Instructors",
@@ -757,33 +756,33 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
       {
         role: "Students",
         summary:
-          "Unlock personalized certificates upon course completion and export them as PDF or image files.",
+          "Unlock personalised certificates upon course completion and export them as PDF or image files.",
       },
     ],
   },
   {
-    slug: "blog-publishing",
+    slug: "journal-publishing",
     number: "10",
-    title: "Institutional & Community Blog",
+    title: "Institutional & Community Journal",
     category: "Publishing & Community",
     shortDescription:
       "Publish rich institutional announcements and personal academic articles with multi-layout images/videos, categories, likes, comments, and editorial management.",
     fullOverview:
-      "Backpack's integrated Blog gives academies, instructors, and community members a dedicated publishing platform for campus news, educational essays, tutorials, and cohort updates—complete with moderation and engagement controls.",
+      "Backpack's integrated Journal gives academies, instructors, and community members a dedicated publishing platform for campus news, educational essays, tutorials, and cohort updates—complete with moderation and engagement controls.",
     accent: "indigo",
     icon: "newspaper",
     availableTo: ["Institutions", "Instructors", "Students", "Super Admins"],
-    appRoute: "/blog",
-    appRouteLabel: "Read Backpack Blog",
+    appRoute: "/journal",
+    appRouteLabel: "Read Backpack Journal",
     functionalities: [
       {
         title: "Rich Article Editor & Media Layouts",
         description:
           "Craft polished articles without leaving the learning platform.",
         items: [
-          "Create and edit posts via the dedicated Blog Editor with sanitized rich HTML formatting.",
+          "Create and edit posts via the dedicated Journal Editor with sanitized rich HTML formatting.",
           "Attach images and videos with selectable media presentation layouts.",
-          "Tag posts by category, choose Organization vs. Personal post type, and manage drafts/published posts from Blog Manage.",
+          "Tag posts by category, choose Organisation vs. Personal post type, and manage drafts/published posts from Journal Manage.",
         ],
       },
       {
@@ -791,7 +790,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
         description:
           "Connect stories with the right audiences safely.",
         items: [
-          "Filter feeds across All, Organization, Personal, and My Posts tabs with instant keyword search and category filtering.",
+          "Filter feeds across All, Organisation, Personal, and My Posts tabs with instant keyword search and category filtering.",
           "Highlight featured stories, support likes, comments, comment moderation, and share count tracking.",
           "Support organization-scoped private posts alongside public approved articles moderated by Super Admins.",
         ],
@@ -801,12 +800,12 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
       {
         title: "Write & Format Your Post",
         description:
-          "Click Create Post on the Blog page, choose your post kind and category, compose rich content, and add images or videos.",
+          "Click Write a Post on the Journal page, choose your post kind and category, compose rich content, and add images or videos.",
       },
       {
         title: "Publish & Manage",
         description:
-          "Submit your article for listing and edit or organize your published posts anytime from the Blog Manage workspace.",
+          "Submit your article for listing and edit or organise your published posts anytime from the Journal Manage workspace.",
       },
       {
         title: "Engage Readers",
@@ -833,7 +832,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
       {
         role: "Super Admins",
         summary:
-          "Review, approve, reject, or moderate public blog submissions from the Super Admin portal.",
+          "Review, approve, reject, or moderate public journal submissions from the Super Admin portal.",
       },
     ],
   },
@@ -843,7 +842,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
     title: "Universal Accessibility & Student Accommodations",
     category: "Inclusive Learning",
     shortDescription:
-      "Personalize reading with OpenDyslexic fonts, text scaling, color filter overlays, reading focus ruler, built-in text-to-speech, and saved exam accommodation plans.",
+      "Personalise reading with OpenDyslexic fonts, text scaling, colour filter overlays, reading focus ruler, built-in text-to-speech, and saved exam accommodation plans.",
     fullOverview:
       "Backpack embeds inclusive design globally across every screen. Learners and educators can adjust visual comfort, activate assistive reading tools, and save formal disability and health accommodation plans that automatically adapt timed assessments.",
     accent: "cyan",
@@ -859,7 +858,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
         items: [
           "Toggle OpenDyslexic-friendly font rendering, text size scaling, and expanded line spacing.",
           "Activate High-Contrast mode and Reduced Motion mode for sensory comfort.",
-          "Apply customizable tinted Color Filter Overlays with adjustable intensity to reduce glare and visual stress.",
+          "Apply customisable tinted Colour Filter Overlays with adjustable intensity to reduce glare and visual stress.",
           "Enable the interactive Reading Focus Ruler with adjustable band height to track lines easily.",
         ],
       },
@@ -880,7 +879,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
         items: [
           "Document disability categories, requested support services, medical notes, and emergency health notices on the student profile.",
           "Configure exam time multipliers (1.25x, 1.5x, 2x) that automatically extend proctored assessment timers.",
-          "Display clear Accommodation Plan badges to authorized instructors and application reviewers.",
+          "Display clear Accommodation Plan badges to authorised instructors and application reviewers.",
         ],
       },
     ],
@@ -891,7 +890,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
           "Launch the Universal Accessibility modal from the navigation bar or Settings page at any time.",
       },
       {
-        title: "Customize Reading & Audio Tools",
+        title: "Customise Reading & Audio Tools",
         description:
           "Turn on OpenDyslexic font, text scaling, tinted overlays, reading ruler, or Text-to-Speech and see changes apply immediately.",
       },
@@ -905,17 +904,17 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
       {
         role: "Institutions",
         summary:
-          "Review learner accommodation badges during enrollment screening and ensure institutional inclusivity compliance.",
+          "Review learner accommodation badges during enrolment screening and ensure institutional inclusivity compliance.",
       },
       {
         role: "Instructors",
         summary:
-          "View authorized student accommodation plans inside courses so teaching and grading support every learner.",
+          "View authorised student accommodation plans inside courses so teaching and grading support every learner.",
       },
       {
         role: "Students",
         summary:
-          "Customize global reading/audio settings anytime and save formal accommodation plans with automatic exam time extensions.",
+          "Customise global reading/audio settings anytime and save formal accommodation plans with automatic exam time extensions.",
       },
     ],
   },
@@ -940,7 +939,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
           "Establish institutional credibility for prospective students and partners.",
         items: [
           "Guided institution onboarding for Basic, Higher Education, and Vocational academies.",
-          "Public organization profile pages (/org/:orgId) showcasing branding, bio, accreditation status, and active courses.",
+          "Public organisation profile pages (/org/:orgId) showcasing branding, bio, accreditation status, and active courses.",
           "Upload KYC registration documents and accreditation certificates for verification.",
           "Verify official institutional web domains via the Domain Verification card.",
         ],
@@ -950,8 +949,8 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
         description:
           "Coordinate teams and track academy growth clearly.",
         items: [
-          "Manage co-admins, faculty staff, and invited organization members from Staff Management.",
-          "Track enrollments, course activity, assessments, and attendance trends in Analytics Overview.",
+          "Manage co-admins, faculty staff, and invited organisation members from Staff Management.",
+          "Track enrolments, course activity, assessments, and attendance trends in Analytics Overview.",
           "Controlled student/instructor role switching in Settings with eligibility checks and cooldown safeguards.",
           "Discover independent course pathways via the integrated Knowledge City information banner.",
         ],
@@ -959,11 +958,11 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
       {
         title: "Parent & Guardian Alerts + Document Vault",
         description:
-          "Keep families informed and personal credentials organized.",
+          "Keep families informed and personal credentials organised.",
         items: [
           "Students can register parent/guardian contact details and enable attendance, gradebook, and performance summary alerts.",
           "Dispatch formatted progress summaries directly from the student dashboard.",
-          "Upload and organize CVs, certificates, transcripts, and ID documents in Settings.",
+          "Upload and organise CVs, certificates, transcripts, and ID documents in Settings.",
         ],
       },
     ],
@@ -1008,7 +1007,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
     title: "Notifications, Reminders & Platform Governance",
     category: "Trust & Alerts",
     shortDescription:
-      "Stay updated with categorized in-app and browser push notifications, automated class/event reminders, abuse reporting, and Super Admin approval & moderation tools.",
+      "Stay updated with categorised in-app and browser push notifications, automated class/event reminders, abuse reporting, and Super Admin approval & moderation tools.",
     fullOverview:
       "Reliable communication and strong platform trust keep Backpack safe and responsive. Real-time notifications alert users to schedule changes, grades, and live sessions, while comprehensive governance tools protect community standards.",
     accent: "amber",
@@ -1018,11 +1017,11 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
     appRouteLabel: "Open Notifications",
     functionalities: [
       {
-        title: "Real-Time Notification Center & Push Alerts",
+        title: "Real-Time Notification Centre & Push Alerts",
         description:
-          "Never miss a timetable update, grade, enrollment decision, or live call.",
+          "Never miss a timetable update, grade, enrolment decision, or live call.",
         items: [
-          "Filter notifications by Read/Unread status, keyword search, and categories (Live Class, Enrollment, Grade, Material, Info).",
+          "Filter notifications by Read/Unread status, keyword search, and categories (Live Class, Enrolment, Grade, Material, Info).",
           "Enable browser Push Notifications with subtle audio chimes directly from Notifications or Settings.",
           "Automated Event & Timetable Reminder Watcher triggers timely alerts ahead of upcoming live classes and events.",
           "Mark individual or all notifications read, inspect full details, or clear old alerts.",
@@ -1034,7 +1033,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
           "Protect learners and institutions with transparent review workflows.",
         items: [
           "Submit abuse or policy violation reports from courses and content using the Report Abuse modal.",
-          "Super Admin moderation dashboard covering Users & KYC Verification, Course Approvals, Event Approvals, Blog Approvals, Abuse Reports, and Suspension Appeals.",
+          "Super Admin moderation dashboard covering Users & KYC Verification, Course Approvals, Event Approvals, Journal Approvals, Abuse Reports, and Suspension Appeals.",
           "Account suspension protection screen with built-in appeal query messaging and admin response threads.",
         ],
       },
@@ -1048,7 +1047,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
       {
         title: "Filter & Act on Updates",
         description:
-          "Use category filters to jump directly to newly scheduled live classes, enrollment updates, or graded assignments.",
+          "Use category filters to jump directly to newly scheduled live classes, enrolment updates, or graded assignments.",
       },
       {
         title: "Report Issues or Moderate",
@@ -1060,7 +1059,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
       {
         role: "Institutions",
         summary:
-          "Receive enrollment, KYC, course approval, and timetable alerts, and submit reports when needed.",
+          "Receive enrolment, KYC, course approval, and timetable alerts, and submit reports when needed.",
       },
       {
         role: "Instructors",
@@ -1070,12 +1069,12 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
       {
         role: "Students",
         summary:
-          "Receive real-time timetable updates, live class call alerts, event reminders, enrollment outcomes, and grade notifications.",
+          "Receive real-time timetable updates, live class call alerts, event reminders, enrolment outcomes, and grade notifications.",
       },
       {
         role: "Super Admins",
         summary:
-          "Approve or reject courses, events, and blogs, verify institutional KYC, resolve abuse reports, and manage user suspensions and appeals.",
+          "Approve or reject courses, events, and journal posts, verify institutional KYC, resolve abuse reports, and manage user suspensions and appeals.",
       },
     ],
   },

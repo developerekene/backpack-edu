@@ -179,7 +179,7 @@ export const CoursePaymentModal: React.FC<CoursePaymentModalProps> = ({
                   }`}
                 >
                   <span className="font-bold text-slate-900 dark:text-white text-xs block mb-1">
-                    First Installment
+                    First Instalment
                   </span>
                   <span className="text-base font-black text-indigo-500 dark:text-indigo-400 block">
                     {course.currency} {formatPriceWithDecimals(installmentPrice)}

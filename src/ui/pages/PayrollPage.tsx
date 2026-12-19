@@ -29,6 +29,11 @@ import {
 import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import {
+  getOrgIdVariants,
+  getUserAdminOrgs,
+  isOrgMemberAdmin,
+} from "../../lib/orgPermissions";
+import {
   PayrollDisbursement,
   PayrollPayslip,
   PayrollSalaryBreakdown,
@@ -211,17 +216,24 @@ export const PayrollPage: React.FC = () => {
     recordPayrollDisbursement,
   } = useAppContext();
 
+  const adminOrgs = useMemo(
+    () => getUserAdminOrgs(currentUser, organizations, orgMembers),
+    [currentUser, organizations, orgMembers],
+  );
+
   const isAuthorized =
     currentUser?.role === "organization" ||
     currentUser?.role === "org_admin" ||
     currentUser?.role === "super_admin" ||
-    currentUser?.email?.toLowerCase() === "ekenehq@gmail.com";
+    currentUser?.email?.toLowerCase() === "ekenehq@gmail.com" ||
+    adminOrgs.length > 0;
 
   const isInstructorOnly = currentUser?.role === "instructor" && !isAuthorized;
 
   const myOrg = useMemo(() => {
     if (!currentUser) return null;
     return (
+      adminOrgs[0] ||
       organizations.find(
         (o) =>
           o.id === currentUser.id ||
@@ -229,9 +241,10 @@ export const PayrollPage: React.FC = () => {
           o.id === `org_${currentUser.id}` ||
           (currentUser.orgId &&
             (o.id === currentUser.orgId || o.ownerId === currentUser.orgId)),
-      ) || null
+      ) ||
+      null
     );
-  }, [organizations, currentUser]);
+  }, [organizations, currentUser, adminOrgs]);
 
   const orgId =
     myOrg?.id || myOrg?.ownerId || currentUser?.orgId || currentUser?.id || "";
@@ -353,8 +366,7 @@ export const PayrollPage: React.FC = () => {
     const orgIdVariants = new Set(
       [
         orgId,
-        myOrg?.id,
-        myOrg?.ownerId,
+        ...(myOrg ? getOrgIdVariants(myOrg) : []),
         currentUser.orgId,
         currentUser.role === "organization" ? currentUser.id : undefined,
       ].filter(Boolean) as string[],
@@ -432,16 +444,35 @@ export const PayrollPage: React.FC = () => {
       });
     };
 
-    // 1. Organization members with instructor role
+    // 1. Organization members with instructor or institution admin role
     orgMembers
-      .filter((m) => orgIdVariants.has(m.orgId) && m.role === "instructor")
+      .filter(
+        (m) =>
+          orgIdVariants.has(m.orgId) &&
+          (m.role === "instructor" || isOrgMemberAdmin(m)) &&
+          m.status !== "removed" &&
+          m.status !== "ended",
+      )
       .forEach((m) => {
         upsertInstructor({
           id: m.userId || m.id,
           name: m.name,
           email: m.email,
+          courseTitle: isOrgMemberAdmin(m)
+            ? m.adminTitle || "Institution Admin"
+            : undefined,
         });
       });
+
+    // 1b. All appointed or invited Institution Admins on the organization record
+    (myOrg?.admins || []).forEach((admin) => {
+      upsertInstructor({
+        id: admin.userId || admin.id,
+        name: admin.name || admin.email || "Institution Admin",
+        email: admin.email,
+        courseTitle: admin.adminTitle || "Institution Admin",
+      });
+    });
 
     // 2. Instructors assigned directly to org courses
     orgCourses.forEach((course) => {
@@ -631,7 +662,7 @@ export const PayrollPage: React.FC = () => {
     doc.setTextColor(255, 255, 255);
     doc.setFontSize(19);
     doc.setFont("helvetica", "bold");
-    doc.text(slip.organizationName || "Organization Payroll", 40, 42);
+    doc.text(slip.organizationName || "Organisation Payroll", 40, 42);
     doc.setFontSize(10.5);
     doc.setFont("helvetica", "normal");
     doc.text("OFFICIAL DIGITAL SALARY PAYSLIP", 40, 64);
@@ -807,7 +838,7 @@ export const PayrollPage: React.FC = () => {
               reference: disbursement.reference,
               orgId: disbursement.orgId,
               organizationName:
-                myOrg?.name || currentUser?.name || "Organization Payroll",
+                myOrg?.name || currentUser?.name || "Organisation Payroll",
               payerEmail: disbursement.payerEmail,
               currency: disbursement.currency,
               payPeriod: disbursement.payPeriod,
@@ -891,10 +922,10 @@ export const PayrollPage: React.FC = () => {
           <ShieldCheck className="w-6 h-6" />
         </div>
         <h1 className="text-xl font-bold text-slate-900 dark:text-white font-heading">
-          Organization Payroll Access Required
+          Organisation Payroll Access Required
         </h1>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          Only organizations, authorized school administrators, and instructors
+          Only organisations, authorised school administrators, and instructors
           viewing payslips can access this page.
         </p>
         <Link
@@ -941,7 +972,7 @@ export const PayrollPage: React.FC = () => {
               No Digital Payslips Issued Yet
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-              Whenever your organization pays your salary through payroll, your
+              Whenever your organisation pays your salary through payroll, your
               itemized digital payslip will appear here automatically.
             </p>
           </div>
@@ -1248,7 +1279,7 @@ export const PayrollPage: React.FC = () => {
         type: "error",
         title: "Valid Payor Email Required",
         message:
-          "Enter your organization payor receipt email address before starting checkout.",
+          "Enter your organisation payor receipt email address before starting checkout.",
       });
       return;
     }
@@ -1381,7 +1412,7 @@ export const PayrollPage: React.FC = () => {
         type: "error",
         title: "Valid Payor Email Required",
         message:
-          "Enter a valid organization payor email address before paying payroll.",
+          "Enter a valid organisation payor email address before paying payroll.",
       });
       return;
     }
@@ -1792,7 +1823,7 @@ export const PayrollPage: React.FC = () => {
         type: "error",
         title: "Valid Payor Email Required",
         message:
-          "Enter your organization payor email before paying a saved group.",
+          "Enter your organisation payor email before paying a saved group.",
       });
       return;
     }
@@ -2089,7 +2120,7 @@ export const PayrollPage: React.FC = () => {
       ...orgDisbursements.map((d) => [
         d.reference,
         d.paidAt,
-        d.paymentType === "individual" ? "Individual" : "Group Multi-Split",
+        d.paymentType === "individual" ? "Individual" : "Batch Group Payout",
         d.paymentChannel === "bank_transfer"
           ? "Corporate Bank Transfer"
           : "Online Checkout",
@@ -2408,7 +2439,7 @@ export const PayrollPage: React.FC = () => {
                   <div className="py-12 text-center space-y-2 border border-dashed border-slate-200 dark:border-slate-700 rounded-2xl">
                     <Users className="w-8 h-8 text-slate-400 mx-auto" />
                     <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                      No Organization Instructors Found
+                      No Organisation Instructors Found
                     </p>
                     <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                       Invite or assign instructors to your school&apos;s courses.
@@ -2906,7 +2937,7 @@ export const PayrollPage: React.FC = () => {
                             <p className="text-[11px] text-[#0078d4] dark:text-[#04a4ec] font-semibold mt-0.5 tabular-nums">
                               {group.type === "flat"
                                 ? "Fixed Salaries"
-                                : "Percentage Pool Split"}{" "}
+                                : "Percentage Pool Payout"}{" "}
                               • {group.currency} • {group.members.length}{" "}
                               Instructors
                             </p>
@@ -3047,7 +3078,7 @@ export const PayrollPage: React.FC = () => {
                         ? "All Payments"
                         : f === "individual"
                           ? "Single Instructor"
-                          : "Multi-Instructor Splits"}
+                          : "Batch Staff Payouts"}
                     </button>
                   ))}
                 </div>
@@ -3104,7 +3135,7 @@ export const PayrollPage: React.FC = () => {
                                     ? "Single Payment"
                                     : d.splitGroupName
                                       ? d.splitGroupName
-                                      : "Batch Salary Split"}
+                                      : "Batch Salary Payout"}
                               </span>
                               <div>
                                 {d.status === "success" ? (
@@ -4041,8 +4072,8 @@ export const PayrollPage: React.FC = () => {
                   </div>
                   <div className="text-right">
                     <span className="text-xs text-indigo-500 dark:text-indigo-400 font-semibold flex items-center justify-end">
-                      <ShieldCheck className="w-3.5 h-3.5 mr-1" /> Secure Split
-                      Gateway
+                      <ShieldCheck className="w-3.5 h-3.5 mr-1" /> Secure Direct
+                      Payout
                     </span>
                     <span className="text-[10px] text-slate-500">
                       Powered by Secure Gateway
@@ -4083,7 +4114,7 @@ export const PayrollPage: React.FC = () => {
                   <div className="flex justify-between items-center text-[10.5px] text-slate-500 dark:text-slate-400">
                     <span>Settlement Routing:</span>
                     <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                      Direct Bank Split (Zero Platform Custody)
+                      Direct Bank Payout (Sent straight to staff accounts)
                     </span>
                   </div>
 
