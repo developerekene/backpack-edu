@@ -109,7 +109,7 @@ const Contact: React.FC = () => {
                     Legal Entity
                   </div>
                   <p className="mt-0.5">
-                    Backpack Education Technologies Ltd. (operating as Backpack Education Inc.)
+                    Backpack Inc.
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     Registered with the Corporate Affairs Commission (CAC), Federal Republic of Nigeria.
@@ -230,7 +230,7 @@ const Contact: React.FC = () => {
                 <div className="text-xs sm:text-sm text-emerald-800 dark:text-emerald-200 font-body">
                   <div className="font-bold font-heading">Message Received (Ref: {ticketRef})</div>
                   <p className="mt-0.5">
-                    Thank you for contacting Backpack Education Technologies Ltd. Our support team
+                    Thank you for contacting Backpack Inc. Our support team
                     has logged your request and will reply within 48 hours.
                   </p>
                 </div>

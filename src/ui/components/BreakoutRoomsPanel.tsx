@@ -4,7 +4,6 @@ import {
   Clock,
   Crown,
   DoorOpen,
-  LayoutGrid,
   Lock,
   Megaphone,
   Play,
@@ -475,7 +474,7 @@ export const BreakoutRoomsPanel: React.FC<BreakoutRoomsPanelProps> = ({
         <div className="px-5 py-3.5 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center shrink-0">
-              <LayoutGrid className="w-4 h-4 text-indigo-300" />
+              <DoorOpen className="w-4 h-4 text-indigo-300" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">

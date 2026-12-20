@@ -37,16 +37,32 @@ service cloud.firestore {
       allow write: if true;
     }
 
-    // Explicit rule for WebRTC real-time classroom signaling and presence
-    match /webrtc_rooms/{document=**} {
+    // WebRTC Real-Time Classroom Signaling, Presence, and Cloud-Synced Live Chat / Transcripts
+    match /webrtc_rooms/{roomId} {
       allow read, write: if true;
+
+      match /messages/{messageId} {
+        allow read: if true;
+        allow write: if request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 2000;
+      }
+
+      match /transcripts/{entryId} {
+        allow read: if true;
+        allow delete: if true;
+        allow create, update: if request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 3000;
+      }
+
+      match /{subPath=**} {
+        allow read, write: if true;
+      }
     }
 
-    // WebRTC Real-Time Classroom Signaling & Presence (Open to all participants & guest speakers)
+    // Legacy nested signaling path (Open to all participants & guest speakers)
     match /backpack/webrtc_rooms/{document=**} {
-      allow read, write: if true;
-    }
-    match /webrtc_rooms/{document=**} {
       allow read, write: if true;
     }
 

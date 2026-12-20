@@ -1125,7 +1125,7 @@ export const OrgPublicProfile: React.FC<OrgPublicProfileProps> = ({
           )}
         </div>
         <p className="text-[11px] text-slate-400 max-w-xl mx-auto">
-          Powered by Backpack Educational Infrastructure.
+          Powered by Backpack Inc.
           {hasAnyOrgKycVerified(orgData) ? " Verified institutional KYC credentials." : ""}
         </p>
       </footer>

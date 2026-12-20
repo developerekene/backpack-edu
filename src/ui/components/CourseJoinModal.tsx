@@ -372,7 +372,7 @@ export const CourseJoinModal: React.FC<CourseJoinModalProps> = ({
                                                 : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700'
                                         }`}
                                     >
-                                        <div className="font-bold text-slate-900 dark:text-white text-xs mb-0.5">3-Split Instalment</div>
+                                        <div className="font-bold text-slate-900 dark:text-white text-xs mb-0.5">3-Part Instalment</div>
                                         <div className="text-base font-black text-indigo-600 dark:text-indigo-400">
                                             {course.currency} {formatPriceWithDecimals(installmentPrice)}
                                         </div>

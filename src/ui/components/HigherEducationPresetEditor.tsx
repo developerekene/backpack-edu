@@ -1065,7 +1065,7 @@ export const HigherEducationPresetEditor: React.FC<
               },
               {
                 id: "tuition" as const,
-                label: "Tuition, Levies & Paystack Split",
+                label: "Tuition, Levies & Fee Routing",
                 icon: CreditCard,
               },
               {
@@ -2543,7 +2543,7 @@ export const HigherEducationPresetEditor: React.FC<
                 </div>
                 <div>
                   <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
-                    CA / Exam Split (%)
+                    CA / Exam Weighting (%)
                   </label>
                   <div className="flex items-center gap-1">
                     <input

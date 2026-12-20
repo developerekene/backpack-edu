@@ -25,15 +25,11 @@ import type {
 } from "../../types";
 import {
   buildAcademicSetupSettingsUrl,
+  buildRecommendedQuickUnlockPayload,
   canUserCompleteAcademicSetup,
   getAcademicSetupTitle,
   getOrgAdminRecipientIds,
 } from "../../lib/academicSetup";
-import {
-  createBasicEducationConfigFromPreset,
-  inferCountryCodeFromLocation,
-} from "../../data/basicEducationPresets";
-import { createHigherEducationConfigFromPreset } from "../../data/higherEducationPresets";
 import { buildBasicCourseTitle } from "../../lib/basicEnrollment";
 
 export interface BasicAcademicSelection {
@@ -54,53 +50,6 @@ export interface HigherAcademicSelection {
   catalogCourseId: string;
 }
 
-function buildRecommendedQuickUnlockPayload(
-  organization: Organization | null | undefined,
-  effectiveOrgType: "basic" | "higher",
-  fallbackName?: string,
-  fallbackLocation?: string,
-  fallbackCurrency?: string,
-) {
-  const savedAtIso = new Date().toISOString();
-  const countryCode =
-    organization?.country ||
-    inferCountryCodeFromLocation(
-      organization?.location || fallbackLocation || "Nigeria",
-    );
-  const currency = organization?.baseCurrency || fallbackCurrency || "NGN";
-  const orgName = organization?.name || fallbackName || "My Institution";
-  const phase =
-    organization?.institutionPhase ||
-    (effectiveOrgType === "higher" ? "university" : "combined");
-
-  if (effectiveOrgType === "higher") {
-    const config: HigherEducationConfig =
-      organization?.higherEducationConfig ||
-      createHigherEducationConfigFromPreset(countryCode, {
-        institutionPhase: phase,
-        institutionName: orgName,
-        currency,
-      });
-    return {
-      higherEducationConfig: { ...config, updatedAt: savedAtIso },
-      academicSetupCompleted: true,
-      academicSetupCompletedAt: savedAtIso,
-    };
-  }
-
-  const config: BasicEducationConfig =
-    organization?.basicEducationConfig ||
-    createBasicEducationConfigFromPreset(countryCode, {
-      institutionPhase: phase,
-      schoolName: orgName,
-      currency,
-    });
-  return {
-    basicEducationConfig: { ...config, updatedAt: savedAtIso },
-    academicSetupCompleted: true,
-    academicSetupCompletedAt: savedAtIso,
-  };
-}
 
 interface AcademicSetupRequiredPromptProps {
   organization?: Organization | null;

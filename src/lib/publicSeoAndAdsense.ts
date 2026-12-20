@@ -6,7 +6,7 @@ import {
 
 export const ADSENSE_CLIENT_ID = "ca-pub-5528750606185925";
 export const SITE_NAME = "Backpack";
-export const LEGAL_ENTITY_NAME = "Backpack Education Technologies Ltd.";
+export const LEGAL_ENTITY_NAME = "Backpack Inc.";
 export const PHYSICAL_ADDRESS =
   "Plot 14, Independence Layout, Enugu, Enugu State, Nigeria";
 export const SUPPORT_EMAIL = "hello@backpack-edu.com";
@@ -121,7 +121,7 @@ function buildOrganizationJsonLd(origin: string): Record<string, unknown> {
     "@context": "https://schema.org",
     "@type": "EducationalOrganization",
     name: LEGAL_ENTITY_NAME,
-    alternateName: "Backpack Education Inc.",
+    alternateName: "Backpack",
     url: origin,
     logo: `${origin}/backpack-logo.png`,
     email: SUPPORT_EMAIL,
@@ -184,7 +184,7 @@ export function getRouteSeoMeta(
     return {
       title: "About Backpack – Mission, Team, Registration & Editorial Policy",
       description:
-        "Learn about Backpack Education Technologies Ltd., our engineering team, registered office in Nigeria, platform guides, and editorial standards.",
+        "Learn about Backpack Inc., our engineering team, registered office in Nigeria, platform guides, and editorial standards.",
       canonicalUrl,
       robots,
       ogType: "website",
@@ -194,7 +194,7 @@ export function getRouteSeoMeta(
         {
           "@context": "https://schema.org",
           "@type": "AboutPage",
-          name: "About Backpack Education Technologies Ltd.",
+          name: "About Backpack Inc.",
           url: canonicalUrl,
         },
       ],
@@ -333,7 +333,7 @@ export function getRouteSeoMeta(
     return {
       title: "Privacy Policy, Cookies & Advertising Disclosure – Backpack",
       description:
-        "Read how Backpack Education Technologies Ltd. protects learner data, manages cookies and Google AdSense disclosures, and honours your privacy rights.",
+        "Read how Backpack Inc. protects learner data, manages cookies and Google AdSense disclosures, and honours your privacy rights.",
       canonicalUrl,
       robots,
       ogType: "website",
@@ -346,7 +346,7 @@ export function getRouteSeoMeta(
     return {
       title: "Terms of Service & Platform Governance – Backpack",
       description:
-        "Review the Terms of Service governing students, instructors, and educational institutions using Backpack Education Technologies Ltd.",
+        "Review the Terms of Service governing students, instructors, and educational institutions using Backpack Inc.",
       canonicalUrl,
       robots,
       ogType: "website",
@@ -359,7 +359,7 @@ export function getRouteSeoMeta(
     return {
       title: "Contact Backpack – Support, Office Address & Legal Enquiries",
       description:
-        "Contact Backpack Education Technologies Ltd. in Enugu & Lagos, Nigeria for school onboarding, learner support, privacy rights, or editorial enquiries.",
+        "Contact Backpack Inc. in Enugu & Lagos, Nigeria for school onboarding, learner support, privacy rights, or editorial enquiries.",
       canonicalUrl,
       robots,
       ogType: "website",
@@ -369,7 +369,7 @@ export function getRouteSeoMeta(
         {
           "@context": "https://schema.org",
           "@type": "ContactPage",
-          name: "Contact Backpack Education Technologies Ltd.",
+          name: "Contact Backpack Inc.",
           url: canonicalUrl,
         },
       ],
@@ -476,10 +476,10 @@ export function renderPublicSsrHtml(rawPathname: string): string {
 
     return renderSsrShell(`
       <article>
-        <h1>About Backpack Education Technologies Ltd.</h1>
+        <h1>About Backpack Inc.</h1>
         <p>We build modern educational technology infrastructure for African primary &amp; secondary schools, universities, polytechnics, and vocational academies, simplifying curriculum delivery, live instruction, academic record-keeping, and direct institutional tuition settlements.</p>
         <h2>Corporate Registration &amp; Physical Office</h2>
-        <p><strong>Legal Entity:</strong> ${escapeHtml(LEGAL_ENTITY_NAME)} (operating as Backpack Education Inc.), incorporated in the Federal Republic of Nigeria under the Corporate Affairs Commission (CAC) framework.</p>
+        <p><strong>Legal Entity:</strong> ${escapeHtml(LEGAL_ENTITY_NAME)}, incorporated in the Federal Republic of Nigeria under the Corporate Affairs Commission (CAC) framework.</p>
         <p><strong>Head Office:</strong> ${escapeHtml(PHYSICAL_ADDRESS)}.</p>
         <p><strong>Lagos Liaison Office:</strong> Admiralty Way, Lekki Phase 1, Lagos, Nigeria.</p>
         <p><strong>Official Contact:</strong> <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a> · <a href="/contact">Contact Form</a></p>
@@ -624,14 +624,14 @@ export function renderPublicSsrHtml(rawPathname: string): string {
   if (path === "/terms") {
     return renderSsrShell(`
       <article>
-        <h1>Terms of Service — Backpack Education Technologies Ltd.</h1>
+        <h1>Terms of Service — Backpack Inc.</h1>
         <p>Effective Date: January 1, 2026 · Governing Law: Federal Republic of Nigeria.</p>
         <p>These Terms of Service govern access to the Backpack learning platform, public course catalogue, Backpack Journal, and institutional management tools for students, instructors, and accredited institutions.</p>
         <h2>Key Terms Summary</h2>
         <ul>
           <li><strong>Eligibility &amp; Accounts:</strong> Institutions and instructors warrant accurate accreditation and credential details; minors participate under school or parental/guardian supervision.</li>
           <li><strong>Content Ownership:</strong> Institutions and educators retain ownership of their original syllabi, lessons, and publications.</li>
-          <li><strong>Transparent Tuition &amp; Refunds:</strong> Itemized tuition fees settle directly to verified institutional bank subaccounts via licensed payment providers, with consumer protection refund review via ${SUPPORT_EMAIL}.</li>
+          <li><strong>Transparent Tuition &amp; Refunds:</strong> Itemized tuition fees settle directly to verified institutional bank accounts via licensed payment providers, with consumer protection refund review via ${SUPPORT_EMAIL}.</li>
           <li><strong>Public-Page Advertising:</strong> Third-party advertising appears only on public informational pages and never inside logged-in academic classrooms.</li>
         </ul>
         <p>For legal enquiries, contact <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a> or visit our <a href="/contact">Contact page</a>.</p>
@@ -642,11 +642,11 @@ export function renderPublicSsrHtml(rawPathname: string): string {
   if (path === "/contact") {
     return renderSsrShell(`
       <article>
-        <h1>Contact Backpack Education Technologies Ltd.</h1>
+        <h1>Contact Backpack Inc.</h1>
         <p>Reach our support, institutional onboarding, privacy, legal, or editorial teams.</p>
         <h2>Registered Office &amp; Direct Contact</h2>
         <ul>
-          <li><strong>Legal Entity:</strong> ${escapeHtml(LEGAL_ENTITY_NAME)} (operating as Backpack Education Inc.)</li>
+          <li><strong>Legal Entity:</strong> ${escapeHtml(LEGAL_ENTITY_NAME)}</li>
           <li><strong>Head Office Address:</strong> ${escapeHtml(PHYSICAL_ADDRESS)}</li>
           <li><strong>Lagos Liaison Office:</strong> Admiralty Way, Lekki Phase 1, Lagos, Nigeria</li>
           <li><strong>Email:</strong> <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a></li>

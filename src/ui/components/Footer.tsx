@@ -7,7 +7,7 @@ const Footer: React.FC = () => {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8 mb-10 text-xs">
         <div className="space-y-3">
           <h3 className="text-base font-bold font-heading text-slate-900 dark:text-white">
-            Backpack Education Technologies Ltd.
+            Backpack Inc.
           </h3>
           <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
             Empowering educational organisations, educators, and students across Africa through accessible, borderless digital learning.
@@ -61,7 +61,7 @@ const Footer: React.FC = () => {
       </div>
 
       <div className="pt-6 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 text-center sm:text-left">
-        <p>© {new Date().getFullYear()} Backpack Education Technologies Ltd. All rights reserved.</p>
+        <p>© {new Date().getFullYear()} Backpack Inc. All rights reserved.</p>
         <div className="flex flex-wrap items-center justify-center gap-4">
           <Link to="/about-us" className="hover:text-[#0078d4]">About Us</Link>
           <Link to="/contact" className="hover:text-[#0078d4]">Contact</Link>

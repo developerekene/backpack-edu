@@ -79,7 +79,8 @@ export const Settings = () => {
         isOrgAccountOwner ||
         (adminOrgs.length > 0 &&
             (searchParams.get('tab') === 'institution' ||
-                requestedSection === 'academic-setup'))
+                requestedSection === 'academic-setup' ||
+                requestedSection === 'paystack'))
             ? 'institution'
             : 'personal'
     );
@@ -94,6 +95,15 @@ export const Settings = () => {
             const timer = setTimeout(() => {
                 setIsEditingAcademicSetup(true);
                 const el = document.getElementById('academic-setup-section');
+                if (el) {
+                    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+            }, 120);
+            return () => clearTimeout(timer);
+        }
+        if (requestedSection === 'paystack') {
+            const timer = setTimeout(() => {
+                const el = document.getElementById('paystack-subaccount-section');
                 if (el) {
                     el.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }
@@ -1228,7 +1238,10 @@ export const Settings = () => {
                 )}
 
                 {/* Direct Payout Bank Account Section */}
-                <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 sm:p-8 shadow-sm">
+                <div
+                    id="paystack-subaccount-section"
+                    className="scroll-mt-24 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 sm:p-8 shadow-sm"
+                >
                     <PaystackSubaccountOnboarding />
                 </div>
 

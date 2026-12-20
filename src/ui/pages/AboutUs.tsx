@@ -635,7 +635,7 @@ const AboutUs: React.FC = () => {
                           Publish Courses &amp; Define Tuition Pricing
                         </h4>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                          Upload modules, assign instructors, and set flexible payment options (single upfront or instalment milestone splits).
+                          Upload modules, assign instructors, and set flexible payment options (single upfront or flexible instalment plans).
                         </p>
                       </div>
                     </div>
@@ -1085,7 +1085,7 @@ const AboutUs: React.FC = () => {
                 Registered Entity
               </h3>
               <p className="leading-relaxed">
-                <strong>Backpack Education Technologies Ltd.</strong> (operating as Backpack Education Inc.), incorporated in the Federal Republic of Nigeria under the Corporate Affairs Commission (CAC) framework.
+                <strong>Backpack Inc.</strong>, incorporated in the Federal Republic of Nigeria under the Corporate Affairs Commission (CAC) framework.
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Institutional verification &amp; compliance enquiries:{" "}

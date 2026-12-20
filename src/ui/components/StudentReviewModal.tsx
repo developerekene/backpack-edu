@@ -258,7 +258,7 @@ export const StudentReviewModal: React.FC<StudentReviewModalProps> = ({
                             <span className="text-xs text-slate-400 font-semibold uppercase block">Selected Tuition Plan</span>
                             <span className="font-medium text-slate-800 dark:text-slate-200 capitalize flex items-center mt-0.5">
                                 <CreditCard className="w-4 h-4 mr-1.5 text-indigo-400" />
-                                {isWaived ? 'Tuition Waiver' : request.paymentMethod === 'installment' ? 'Instalments (3-Split)' : 'Full Payment'}
+                                {isWaived ? 'Tuition Waiver' : request.paymentMethod === 'installment' ? 'Instalments (3-Part)' : 'Full Payment'}
                             </span>
                         </div>
                         <div>

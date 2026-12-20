@@ -1280,7 +1280,7 @@ export const PublicCourseDetails: React.FC<PublicCourseDetailsProps> = ({
                 {installmentAllowed && !isFree && (
                   <div className="p-5 rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/20 space-y-3">
                     <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider block">
-                      Option B: 3-Split Instalments
+                      Option B: 3-Part Instalments
                     </span>
                     <div className="text-2xl font-black text-indigo-600 dark:text-indigo-400">
                       {course.currency} {formatPriceWithDecimals(installmentAmount)}

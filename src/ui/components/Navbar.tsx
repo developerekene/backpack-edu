@@ -15,7 +15,7 @@ import {
   X,
   Bell,
   ShieldCheck,
-  UtensilsCrossed,
+  Rocket,
   ChevronDown,
   MoreHorizontal,
   Settings,
@@ -461,7 +461,7 @@ export const Navbar = () => {
                         onClick={closeMore}
                         className={moreItemStyle("/about-us")}
                       >
-                        <Info className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                        <Info className="w-4 h-4 text-indigo-500 dark:text-indigo-400" />
                         <span>About Us</span>
                       </Link>
 
@@ -483,7 +483,7 @@ export const Navbar = () => {
                           onClick={closeMore}
                           className={moreItemStyle("/report-cards")}
                         >
-                          <FileSpreadsheet className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                          <FileSpreadsheet className="w-4 h-4 text-amber-500 dark:text-amber-400" />
                           <span>Report Cards</span>
                         </Link>
                       )}
@@ -494,7 +494,7 @@ export const Navbar = () => {
                           onClick={closeMore}
                           className={moreItemStyle("/higher-ed")}
                         >
-                          <GraduationCap className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                          <GraduationCap className="w-4 h-4 text-violet-500 dark:text-violet-400" />
                           <span>Higher Ed Portal</span>
                         </Link>
                       )}
@@ -526,7 +526,7 @@ export const Navbar = () => {
                         onClick={closeMore}
                         className={moreItemStyle("/lunch")}
                       >
-                        <UtensilsCrossed className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
+                        <Rocket className="w-4 h-4 text-pink-500" />
                         <span>Lunch Box</span>
                       </Link>
 
@@ -668,7 +668,7 @@ export const Navbar = () => {
               onClick={closeMenu}
               className={getMobileLinkStyle("/dashboard")}
             >
-              <LayoutDashboard className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] mr-2 shrink-0" />
+              <LayoutDashboard className="w-4 h-4 text-emerald-500 dark:text-emerald-400 mr-2 shrink-0" />
               <span>Dashboard</span>
             </Link>
           )}
@@ -679,7 +679,7 @@ export const Navbar = () => {
               onClick={closeMenu}
               className={getMobileLinkStyle("/my-courses")}
             >
-              <BookOpen className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] mr-2 shrink-0" />
+              <BookOpen className="w-4 h-4 text-pink-500 dark:text-pink-400 mr-2 shrink-0" />
               <span>My Courses</span>
             </Link>
           )}
@@ -701,7 +701,7 @@ export const Navbar = () => {
               onClick={closeMenu}
               className={getMobileLinkStyle("/report-cards")}
             >
-              <FileSpreadsheet className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] mr-2 shrink-0" />
+              <FileSpreadsheet className="w-4 h-4 text-amber-500 dark:text-amber-400 mr-2 shrink-0" />
               <span>Report Cards</span>
             </Link>
           )}
@@ -712,7 +712,7 @@ export const Navbar = () => {
               onClick={closeMenu}
               className={getMobileLinkStyle("/higher-ed")}
             >
-              <GraduationCap className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] mr-2 shrink-0" />
+              <GraduationCap className="w-4 h-4 text-violet-500 dark:text-violet-400 mr-2 shrink-0" />
               <span>Higher Ed Portal</span>
             </Link>
           )}
@@ -755,7 +755,7 @@ export const Navbar = () => {
               onClick={closeMenu}
               className={getMobileLinkStyle("/explore")}
             >
-              <GraduationCap className="w-4 h-4 text-emerald-500 dark:text-emerald-400 mr-2 shrink-0" />
+              <GraduationCap className="w-4 h-4 text-green-500 dark:text-green-400 mr-2 shrink-0" />
               <span>Explore Orgs</span>
             </Link>
           )}
@@ -800,7 +800,7 @@ export const Navbar = () => {
             onClick={closeMenu}
             className={`${getMobileLinkStyle("/events")} flex items-center space-x-2`}
           >
-            <CalendarDays className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
+            <CalendarDays className="w-4 h-4 text-emerald-500 dark:text-emerald-400 shrink-0" />
             <span>Events</span>
           </Link>
 
@@ -810,7 +810,7 @@ export const Navbar = () => {
               onClick={closeMenu}
               className={`${getMobileLinkStyle("/lunch")} flex items-center space-x-2`}
             >
-              <UtensilsCrossed className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
+              <Rocket className="w-4 h-4 text-pink-500 shrink-0" />
               <span>Lunch Box</span>
             </Link>
           )}
@@ -820,7 +820,7 @@ export const Navbar = () => {
             onClick={closeMenu}
             className={`${getMobileLinkStyle("/about-us")} flex items-center space-x-2`}
           >
-            <User className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
+            <User className="w-4 h-4 text-indigo-500 dark:text-indigo-400 shrink-0" />
             <span>About Us</span>
           </Link>
 

@@ -1,4 +1,13 @@
 import { normalizeLiveRoomName } from './liveClass';
+import {
+  clearCloudRoomTranscript,
+  fetchCloudRoomChat,
+  fetchCloudRoomTranscript,
+  saveCloudRoomChatMessage,
+  saveCloudRoomTranscriptEntry,
+  subscribeCloudRoomChat,
+  subscribeCloudRoomTranscript,
+} from './liveSessionCloudSync';
 
 export interface WebRtcParticipant {
   id: string;
@@ -30,6 +39,8 @@ export interface WebRtcSignal {
     | 'screen-state'
     | 'speaking-state'
     | 'hand-state'
+    | 'lower-hand'
+    | 'reaction'
     | 'camera-orientation'
     | 'chat'
     | 'caption'
@@ -123,21 +134,43 @@ export async function fetchPersistentRoomChat(
   scope?: { courseId?: string; eventId?: string }
 ): Promise<PersistedRoomChatMessage[]> {
   const cleanRoom = normalizeLiveRoomName(roomName);
-  try {
-    const qs = new URLSearchParams({ room: cleanRoom });
-    if (scope?.courseId) qs.set('courseId', scope.courseId);
-    if (scope?.eventId) qs.set('eventId', scope.eventId);
-    const res = await fetch(`/api/webrtc/chat?${qs.toString()}`);
-    if (res.ok) {
-      const json = await res.json();
-      if (Array.isArray(json?.messages)) {
-        return json.messages as PersistedRoomChatMessage[];
+  const fetchFromServer = async (): Promise<PersistedRoomChatMessage[]> => {
+    try {
+      const qs = new URLSearchParams({ room: cleanRoom });
+      if (scope?.courseId) qs.set('courseId', scope.courseId);
+      if (scope?.eventId) qs.set('eventId', scope.eventId);
+      const res = await fetch(`/api/webrtc/chat?${qs.toString()}`);
+      if (res.ok) {
+        const json = await res.json();
+        if (Array.isArray(json?.messages)) {
+          return json.messages as PersistedRoomChatMessage[];
+        }
+      }
+    } catch {
+      /* ignore transient signaling fetch errors */
+    }
+    return [];
+  };
+
+  const [serverRes, cloudRes] = await Promise.allSettled([
+    fetchFromServer(),
+    fetchCloudRoomChat(cleanRoom),
+  ]);
+
+  const byId = new Map<string, PersistedRoomChatMessage>();
+  const addItems = (items: PersistedRoomChatMessage[]) => {
+    for (const m of items) {
+      if (!m || !m.text) continue;
+      const key = m.id || `${m.createdAt || 0}_${m.sender}_${m.text}`;
+      if (!byId.has(key)) {
+        byId.set(key, { ...m, id: key, createdAt: Number(m.createdAt || 0) });
       }
     }
-  } catch {
-    /* ignore */
-  }
-  return [];
+  };
+  if (cloudRes.status === 'fulfilled') addItems(cloudRes.value);
+  if (serverRes.status === 'fulfilled') addItems(serverRes.value);
+
+  return Array.from(byId.values()).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
 }
 
 export async function postPersistentRoomChat(
@@ -146,18 +179,29 @@ export async function postPersistentRoomChat(
   scope?: { courseId?: string; eventId?: string }
 ): Promise<void> {
   const cleanRoom = normalizeLiveRoomName(roomName);
-  await postJson('/api/webrtc/chat', {
-    room: cleanRoom,
-    courseId: scope?.courseId,
-    eventId: scope?.eventId,
-    id: message.id,
-    sender: message.sender,
-    senderId: message.senderId,
-    role: message.role,
-    text: message.text,
-    time: message.time,
-    createdAt: message.createdAt,
-  });
+  await Promise.allSettled([
+    postJson('/api/webrtc/chat', {
+      room: cleanRoom,
+      courseId: scope?.courseId,
+      eventId: scope?.eventId,
+      id: message.id,
+      sender: message.sender,
+      senderId: message.senderId,
+      role: message.role,
+      text: message.text,
+      time: message.time,
+      createdAt: message.createdAt,
+    }),
+    saveCloudRoomChatMessage(cleanRoom, message, scope),
+  ]);
+}
+
+export function subscribePersistentRoomChat(
+  roomName: string,
+  onMessages: (messages: PersistedRoomChatMessage[]) => void
+): () => void {
+  const cleanRoom = normalizeLiveRoomName(roomName);
+  return subscribeCloudRoomChat(cleanRoom, onMessages);
 }
 
 export async function fetchPersistentRoomTranscript(
@@ -165,21 +209,43 @@ export async function fetchPersistentRoomTranscript(
   scope?: { courseId?: string; eventId?: string }
 ): Promise<PersistedRoomTranscriptEntry[]> {
   const cleanRoom = normalizeLiveRoomName(roomName);
-  try {
-    const qs = new URLSearchParams({ room: cleanRoom });
-    if (scope?.courseId) qs.set('courseId', scope.courseId);
-    if (scope?.eventId) qs.set('eventId', scope.eventId);
-    const res = await fetch(`/api/webrtc/transcript?${qs.toString()}`);
-    if (res.ok) {
-      const json = await res.json();
-      if (Array.isArray(json?.entries)) {
-        return json.entries as PersistedRoomTranscriptEntry[];
+  const fetchFromServer = async (): Promise<PersistedRoomTranscriptEntry[]> => {
+    try {
+      const qs = new URLSearchParams({ room: cleanRoom });
+      if (scope?.courseId) qs.set('courseId', scope.courseId);
+      if (scope?.eventId) qs.set('eventId', scope.eventId);
+      const res = await fetch(`/api/webrtc/transcript?${qs.toString()}`);
+      if (res.ok) {
+        const json = await res.json();
+        if (Array.isArray(json?.entries)) {
+          return json.entries as PersistedRoomTranscriptEntry[];
+        }
+      }
+    } catch {
+      /* ignore transient signaling fetch errors */
+    }
+    return [];
+  };
+
+  const [serverRes, cloudRes] = await Promise.allSettled([
+    fetchFromServer(),
+    fetchCloudRoomTranscript(cleanRoom),
+  ]);
+
+  const byId = new Map<string, PersistedRoomTranscriptEntry>();
+  const addItems = (items: PersistedRoomTranscriptEntry[]) => {
+    for (const entry of items) {
+      if (!entry || !entry.text) continue;
+      const key = entry.id || `${entry.createdAt || 0}_${entry.speaker}_${entry.text}`;
+      if (!byId.has(key)) {
+        byId.set(key, { ...entry, id: key, isFinal: entry.isFinal !== false });
       }
     }
-  } catch {
-    /* ignore */
-  }
-  return [];
+  };
+  if (cloudRes.status === 'fulfilled') addItems(cloudRes.value);
+  if (serverRes.status === 'fulfilled') addItems(serverRes.value);
+
+  return Array.from(byId.values()).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
 }
 
 export async function postPersistentRoomTranscript(
@@ -189,19 +255,40 @@ export async function postPersistentRoomTranscript(
   scope?: { courseId?: string; eventId?: string }
 ): Promise<void> {
   const cleanRoom = normalizeLiveRoomName(roomName);
-  await postJson('/api/webrtc/transcript', {
-    room: cleanRoom,
-    courseId: scope?.courseId,
-    eventId: scope?.eventId,
-    id: entry.id,
-    speaker: entry.speaker,
-    role: entry.role,
-    text: entry.text,
-    timestamp: entry.timestamp,
+  const normalizedEntry: PersistedRoomTranscriptEntry = {
+    ...entry,
     createdAt: entry.createdAt ?? Date.now(),
     isFinal: entry.isFinal !== false,
-    senderId,
-  });
+  };
+  await Promise.allSettled([
+    postJson('/api/webrtc/transcript', {
+      room: cleanRoom,
+      courseId: scope?.courseId,
+      eventId: scope?.eventId,
+      id: normalizedEntry.id,
+      speaker: normalizedEntry.speaker,
+      role: normalizedEntry.role,
+      text: normalizedEntry.text,
+      timestamp: normalizedEntry.timestamp,
+      createdAt: normalizedEntry.createdAt,
+      isFinal: normalizedEntry.isFinal,
+      senderId,
+    }),
+    saveCloudRoomTranscriptEntry(cleanRoom, normalizedEntry, scope),
+  ]);
+}
+
+export function subscribePersistentRoomTranscript(
+  roomName: string,
+  onEntries: (entries: PersistedRoomTranscriptEntry[]) => void
+): () => void {
+  const cleanRoom = normalizeLiveRoomName(roomName);
+  return subscribeCloudRoomTranscript(cleanRoom, onEntries);
+}
+
+export async function clearPersistentRoomTranscript(roomName: string): Promise<void> {
+  const cleanRoom = normalizeLiveRoomName(roomName);
+  await clearCloudRoomTranscript(cleanRoom);
 }
 
 export async function postLiveRoomCaption(
@@ -285,6 +372,9 @@ export async function transcribeLiveRoomAudio(
     };
     const text = typeof json?.text === 'string' ? json.text.trim() : '';
     if (!text) return null;
+    if (payload.persist !== false && json.entry) {
+      void saveCloudRoomTranscriptEntry(cleanRoom, json.entry, scope);
+    }
     return { text, entry: json.entry };
   } catch {
     return null;

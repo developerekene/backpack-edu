@@ -81,6 +81,7 @@ import {
   type BasicAcademicSelection,
   type HigherAcademicSelection,
 } from "../components/AcademicSetupGateAndBar";
+import { SchoolOnboardingChecklist } from "../components/SchoolOnboardingChecklist";
 
 const Dashboard = () => {
   const {
@@ -1686,8 +1687,33 @@ const Dashboard = () => {
         )}
       </div>
 
-      {/* Academic Setup Reminder Banner (shown when Basic or Higher Ed org skipped or has not completed Academic Setup) */}
+      {/* Guided 8-Step School Setup Checklist for Basic & Higher Education Admins */}
+      {isOrganizationOrAdmin &&
+        myOrg &&
+        requiresAcademicSetup(myOrg.orgType) && (
+          <SchoolOnboardingChecklist
+            organization={myOrg}
+            currentUser={currentUser}
+            courses={courses}
+            orgMembers={orgMembers}
+            enrollmentRequests={enrollmentRequests}
+            onQuickApplyAcademicPreset={async (orgId, payload) => {
+              await updateOrganization(orgId, payload);
+              if (
+                currentUser.role === "organization" &&
+                (myOrg.ownerId === currentUser.id || myOrg.id === currentUser.id)
+              ) {
+                await updateCurrentUser(payload);
+              }
+            }}
+          />
+        )}
+
+      {/* Academic Setup Reminder Banner (for non-admin instructors affiliated with a Basic or Higher Ed org that has not completed setup) */}
       {(() => {
+        if (isOrganizationOrAdmin && myOrg && requiresAcademicSetup(myOrg.orgType)) {
+          return null;
+        }
         const affiliatedAcademicOrg =
           myOrg ||
           organizations.find(
@@ -2003,7 +2029,7 @@ const Dashboard = () => {
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                 Manage Faculty → Department → Degree Programmes, semester Course
                 Registration with credit-load caps &amp; automatic carryover
-                flagging, itemized Paystack split levies &amp; Exam Clearance
+                flagging, itemized departmental fees &amp; Exam Clearance
                 Dockets, Lecturer → HOD → Senate grade approval, Senate
                 Broadsheets, and QR-verifiable Transcripts &amp; Degree
                 Certificates.
@@ -2022,7 +2048,10 @@ const Dashboard = () => {
         )}
 
       {/* Student Applications & Review Board */}
-      <div className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-sm">
+      <div
+        id="dashboard-admissions-section"
+        className="scroll-mt-24 bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-sm"
+      >
         <div className="p-6 sm:p-8 border-b border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center">
@@ -2238,7 +2267,10 @@ const Dashboard = () => {
 
       {/* Organization Administration: Staff & Domain */}
       {isOrganizationOrAdmin && myOrg && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+        <div
+          id="dashboard-staff-section"
+          className="scroll-mt-24 grid grid-cols-1 lg:grid-cols-2 gap-8"
+        >
           <StaffManagement organization={myOrg} />
           <DomainVerificationCard organization={myOrg} />
         </div>

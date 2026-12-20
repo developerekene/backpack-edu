@@ -1669,7 +1669,7 @@ export const PayrollPage: React.FC = () => {
       message:
         group.type === "flat"
           ? `${loadedIds.length} instructors and their salary amounts are loaded into this payroll run. Adjust any breakdown or click Pay when ready.`
-          : `${loadedIds.length} instructors loaded. Enter this month's salary amounts or use "Pay Now" on the Saved Pay Group for percentage pool split.`,
+          : `${loadedIds.length} instructors loaded. Enter this month's salary amounts or use "Pay Now" on the Saved Pay Group for percentage pool payouts.`,
     });
   };
 
@@ -2076,7 +2076,7 @@ export const PayrollPage: React.FC = () => {
       setStatusBanner({
         type: "error",
         title: "Outdated Pay Group Member",
-        message: `${removedMember.instructorName} disconnected their payout bank account. Remove them or load this group into Run Payroll to rebuild the split.`,
+        message: `${removedMember.instructorName} disconnected their payout bank account. Remove them or load this group into Run Payroll to update the pay group.`,
       });
       return;
     }
@@ -2850,7 +2850,7 @@ export const PayrollPage: React.FC = () => {
                     </button>
 
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed text-center">
-                      One lump-sum payment automatically splits each
+                      One lump-sum payment automatically distributes each
                       instructor&apos;s exact salary to their bank account and
                       issues itemized PDF payslips.
                     </p>

@@ -210,7 +210,7 @@ export const CoursePaymentModal: React.FC<CoursePaymentModalProps> = ({
               </div>
               <div className="text-right">
                 <span className="text-xs text-indigo-400 font-semibold block flex items-center justify-end">
-                  <ShieldCheck className="w-3.5 h-3.5 mr-1" /> Secure Split
+                  <ShieldCheck className="w-3.5 h-3.5 mr-1" /> Secure Payment
                   Gateway
                 </span>
                 <span className="text-[10px] text-slate-500">

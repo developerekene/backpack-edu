@@ -95,7 +95,8 @@ import {
   isEventLiveActive,
   normalizeLiveRoomName,
 } from "../../lib/liveClass";
-import { endWebRtcClassroom, markWebRtcRoomActive, watchWebRtcRoomEnd } from "../../lib/webrtcSignaling";
+import { endWebRtcClassroom, markWebRtcRoomActive } from "../../lib/webrtcSignaling";
+import { subscribeCloudRoomStatus } from "../../lib/liveSessionCloudSync";
 import {
   formatShortYmd,
   getEffectiveCourseAdmissionState,
@@ -150,7 +151,7 @@ const CourseDetails = () => {
     return "classroom";
   });
 
-  const [activeTab, setActiveTab] = useState<
+  type CourseTab =
     | "info"
     | "modules"
     | "materials"
@@ -163,11 +164,15 @@ const CourseDetails = () => {
     | "certificate"
     | "report-cards"
     | "higher-ed"
-    | "donations"
-  >(() => {
+    | "donations";
+
+  const [tabSelection, setTabSelection] = useState<{
+    courseId: string | undefined;
+    tab: CourseTab | null;
+  }>(() => {
     if (typeof window !== "undefined") {
       const tabParam = new URLSearchParams(window.location.search).get("tab");
-      const allowedTabs = [
+      const allowedTabs: readonly CourseTab[] = [
         "info",
         "modules",
         "materials",
@@ -181,13 +186,20 @@ const CourseDetails = () => {
         "report-cards",
         "higher-ed",
         "donations",
-      ] as const;
+      ];
       if (tabParam && (allowedTabs as readonly string[]).includes(tabParam)) {
-        return tabParam as (typeof allowedTabs)[number];
+        return { courseId, tab: tabParam as CourseTab };
       }
     }
-    return "info";
+    return { courseId, tab: null };
   });
+
+  const setActiveTab = useCallback(
+    (tab: CourseTab) => {
+      setTabSelection({ courseId, tab });
+    },
+    [courseId],
+  );
   
   const [showEnrollModal, setShowEnrollModal] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
@@ -526,6 +538,13 @@ const CourseDetails = () => {
     isPreviewAsStudent ||
     (!hasOrgAccess && !hasInstructorAccess && !isSuperAdmin && isEnrolledStudent);
 
+  const activeTab: CourseTab =
+    tabSelection.courseId === courseId && tabSelection.tab
+      ? tabSelection.tab
+      : isStudentAccount && hasStudentAccess
+        ? "modules"
+        : "info";
+
   const canStartVideoCall =
     !isStudent &&
     !isStudentAccount &&
@@ -679,37 +698,38 @@ const CourseDetails = () => {
     [liveCallActiveEvent, courseId]
   );
 
-  // Watch the live room status when a live call is active on this course (zero Firestore):
-  // Never unmount the call UI while the user is inside the call—show the in-call notice instead so they can rejoin or leave safely.
+  // Watch the durable Firestore live room status when a live call is active on this course
+  // (scales to 10,000+ concurrent students without opening Express SSE sockets).
   useEffect(() => {
     if (!liveCallRoomToWatch || !courseId || isStartingCall) return;
-    return watchWebRtcRoomEnd(
-      liveCallRoomToWatch,
-      () => {
-        if (isCallActiveInAppRef.current) {
-          setExternalCallEndedNotice(true);
-          return;
-        }
-        // Only reflect remote room closure in local UI state — never send end-room from a passive watcher.
-        const now = Date.now();
-        if (typeof window !== "undefined") {
-          try {
-            localStorage.setItem(`bp_course_live_ended_${courseId}`, String(now));
-            sessionStorage.removeItem(`bp_active_room_${courseId}`);
-          } catch {
-            /* ignore */
-          }
-        }
-        setActiveCallRoomName(null);
-        setScheduleEvents((prev) =>
-          prev.map((e) =>
-            e.courseId === courseId && e.isActive
-              ? { ...e, isActive: false, endedAt: now, updatedAt: now }
-              : e
-          )
-        );
+    const watchStartedAt = Date.now();
+    return subscribeCloudRoomStatus(liveCallRoomToWatch, (cloudState) => {
+      if (cloudState.status !== "ended") return;
+      const endedTs = cloudState.endedAt || cloudState.updatedAt || 0;
+      if (endedTs < watchStartedAt - 5_000) return;
+
+      if (isCallActiveInAppRef.current) {
+        setExternalCallEndedNotice(true);
+        return;
       }
-    );
+      const now = Date.now();
+      if (typeof window !== "undefined") {
+        try {
+          localStorage.setItem(`bp_course_live_ended_${courseId}`, String(now));
+          sessionStorage.removeItem(`bp_active_room_${courseId}`);
+        } catch {
+          /* ignore */
+        }
+      }
+      setActiveCallRoomName(null);
+      setScheduleEvents((prev) =>
+        prev.map((e) =>
+          e.courseId === courseId && e.isActive
+            ? { ...e, isActive: false, endedAt: now, updatedAt: now }
+            : e
+        )
+      );
+    });
   }, [liveCallRoomToWatch, courseId, isStartingCall, setScheduleEvents]);
 
   const handleStartCall = async (targetEventId?: string) => {

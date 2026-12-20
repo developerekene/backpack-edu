@@ -702,7 +702,7 @@ export const createDefaultFeeItems = (currency: string): HigherFeeItem[] => {
       cadence: "per_session",
       requiredForRegistration: false,
       requiredForExamClearance: true,
-      paystackAccountLabel: "Faculty & Dept Subaccount",
+      paystackAccountLabel: "Faculty & Dept Account",
     },
     {
       id: "fee_lab_studio",
@@ -722,7 +722,7 @@ export const createDefaultFeeItems = (currency: string): HigherFeeItem[] => {
       cadence: "per_session",
       requiredForRegistration: true,
       requiredForExamClearance: true,
-      paystackAccountLabel: "ICT / Library Subaccount",
+      paystackAccountLabel: "ICT / Library Account",
     },
     {
       id: "fee_hostel",

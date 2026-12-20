@@ -204,7 +204,8 @@ body.high-contrast-mode {
   border-bottom-right-radius: 0 !important;
   font-size: 0 !important;
   gap: 0 !important;
-  padding: 0 0.5rem !important;
+  padding: 0 !important;
+  width: 32px !important;
   min-width: 32px !important;
 }
 
@@ -223,6 +224,29 @@ body.high-contrast-mode {
   border-radius: 0.5rem !important;
   -webkit-touch-callout: none;
   user-select: none;
+}
+
+.lk-video-conference .lk-control-bar .lk-button[data-bp-preset-trigger="true"] {
+  padding: 0 !important;
+  width: 20px !important;
+  min-width: 20px !important;
+  border-top-left-radius: 0 !important;
+  border-bottom-left-radius: 0 !important;
+}
+
+.lk-video-conference .lk-control-bar .lk-button[data-bp-preset-trigger="true"][data-bp-middle="true"] {
+  border-radius: 0 !important;
+}
+
+.lk-video-conference .lk-control-bar .lk-button[data-bp-icon-btn="true"] {
+  padding: 0 !important;
+  width: 32px !important;
+  min-width: 32px !important;
+}
+
+.lk-video-conference .lk-control-bar .lk-button[data-bp-speaker-btn="true"] {
+  border-top-left-radius: 0 !important;
+  border-bottom-left-radius: 0 !important;
 }
 
 /* Instant hover & touch tooltip popovers for call interface icon buttons */
@@ -360,34 +384,34 @@ body.high-contrast-mode {
 
 @media (max-width: 640px) {
   .lk-video-conference {
-    --lk-control-bar-height: 48px;
+    --lk-control-bar-height: 44px;
   }
 
   .lk-video-conference .lk-control-bar {
-    padding: 0.4rem 0.5rem !important;
-    gap: 0.35rem !important;
-    min-height: 46px !important;
+    padding: 0.3rem 0.375rem !important;
+    gap: 0.25rem !important;
+    min-height: 42px !important;
     height: auto !important;
     max-height: none !important;
-    flex-wrap: wrap !important;
+    flex-wrap: nowrap !important;
     justify-content: center !important;
     overflow: visible !important;
   }
 
   .lk-video-conference .lk-control-bar .lk-button-group {
-    height: 32px !important;
+    height: 28px !important;
     align-items: center !important;
     flex-shrink: 0 !important;
   }
 
   .lk-video-conference .lk-control-bar .lk-button,
   .lk-video-conference .lk-control-bar .lk-chat-toggle {
-    height: 32px !important;
-    min-height: 32px !important;
-    padding: 0 0.45rem !important;
-    gap: 0.2rem !important;
-    font-size: 0.7rem !important;
-    border-radius: 0.5rem !important;
+    height: 28px !important;
+    min-height: 28px !important;
+    padding: 0 0.35rem !important;
+    gap: 0.15rem !important;
+    font-size: 0.6875rem !important;
+    border-radius: 0.45rem !important;
   }
 
   .lk-video-conference .lk-control-bar .lk-button-group > .lk-button:first-child {
@@ -395,14 +419,43 @@ body.high-contrast-mode {
     border-bottom-right-radius: 0 !important;
     font-size: 0 !important;
     gap: 0 !important;
-    padding: 0 0.45rem !important;
-    min-width: 30px !important;
+    padding: 0 !important;
+    width: 28px !important;
+    min-width: 28px !important;
+  }
+
+  .lk-video-conference .lk-control-bar .lk-button[data-bp-preset-trigger="true"] {
+    padding: 0 !important;
+    width: 18px !important;
+    min-width: 18px !important;
+    border-top-left-radius: 0 !important;
+    border-bottom-left-radius: 0 !important;
+  }
+
+  .lk-video-conference .lk-control-bar .lk-button[data-bp-preset-trigger="true"][data-bp-middle="true"] {
+    border-radius: 0 !important;
+  }
+
+  .lk-video-conference .lk-control-bar .lk-button[data-bp-icon-btn="true"] {
+    padding: 0 !important;
+    width: 28px !important;
+    min-width: 28px !important;
+  }
+
+  .lk-video-conference .lk-control-bar .lk-button[data-bp-speaker-btn="true"] {
+    border-top-left-radius: 0 !important;
+    border-bottom-left-radius: 0 !important;
   }
 
   .lk-video-conference .lk-control-bar .lk-button svg,
   .lk-video-conference .lk-control-bar .lk-chat-toggle svg {
-    width: 0.875rem !important;
-    height: 0.875rem !important;
+    width: 0.8125rem !important;
+    height: 0.8125rem !important;
+  }
+
+  .lk-video-conference .lk-control-bar .lk-button[data-bp-preset-trigger="true"] svg {
+    width: 0.6875rem !important;
+    height: 0.6875rem !important;
   }
 }
 

@@ -2024,6 +2024,147 @@ app.get("/api/paystack/verify/:reference", async (req, res) => {
 // --- LiveKit Token helper & endpoints (strictly via keysafe-ntia.onrender.com without fallbacks) ---
 const KEYSAFE_LIVEKIT_TOKEN_URL = `${KEYSAFE_PROXY_BASE}/api/livekit/token`;
 
+const FIRESTORE_PROJECT_ID =
+  process.env.VITE_FIREBASE_PROJECT_ID ||
+  process.env.FIREBASE_PROJECT_ID ||
+  "backpack-9e1e0";
+
+const getFirestoreRoomDocKey = (roomName: string): string =>
+  sanitizeWebRtcRoom(roomName).replace(/[/#?[\]*]+/g, "_").slice(0, 120) || "default_room";
+
+const firestoreRoomStatusCache = new Map<
+  string,
+  { status: "active" | "ended" | null; startedAt?: number; endedAt?: number; updatedAt: number; fetchedAt: number }
+>();
+const inFlightFirestoreRoomReads = new Map<
+  string,
+  Promise<{ status: "active" | "ended" | null; startedAt?: number; endedAt?: number; updatedAt: number } | null>
+>();
+
+async function readFirestoreRoomStatus(
+  roomName: string,
+): Promise<{ status: "active" | "ended" | null; startedAt?: number; endedAt?: number; updatedAt: number } | null> {
+  const roomKey = getFirestoreRoomDocKey(roomName);
+  const now = Date.now();
+  const cached = firestoreRoomStatusCache.get(roomKey);
+  if (cached && now - cached.fetchedAt < 5_000) {
+    return cached;
+  }
+  const existingPromise = inFlightFirestoreRoomReads.get(roomKey);
+  if (existingPromise) return existingPromise;
+
+  const task = (async () => {
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIRESTORE_PROJECT_ID)}/databases/(default)/documents/webrtc_rooms/${encodeURIComponent(roomKey)}`;
+      const res = await fetch(url, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (res.status === 404) {
+        const entry = { status: null, updatedAt: now, fetchedAt: now };
+        firestoreRoomStatusCache.set(roomKey, entry);
+        return entry;
+      }
+      if (!res.ok) return null;
+      const doc = (await res.json().catch(() => null)) as {
+        fields?: Record<string, { stringValue?: string; integerValue?: string; doubleValue?: number }>;
+      } | null;
+      const fields = doc?.fields || {};
+      const rawStatus = fields.status?.stringValue;
+      const status: "active" | "ended" | null =
+        rawStatus === "active" || rawStatus === "ended" ? rawStatus : null;
+      const parseNum = (f?: { integerValue?: string; doubleValue?: number }): number | undefined => {
+        if (!f) return undefined;
+        if (typeof f.doubleValue === "number" && Number.isFinite(f.doubleValue)) return f.doubleValue;
+        if (typeof f.integerValue === "string") {
+          const n = Number(f.integerValue);
+          if (Number.isFinite(n)) return n;
+        }
+        return undefined;
+      };
+      const entry = {
+        status,
+        startedAt: parseNum(fields.startedAt),
+        endedAt: parseNum(fields.endedAt),
+        updatedAt: parseNum(fields.updatedAt) || now,
+        fetchedAt: now,
+      };
+      firestoreRoomStatusCache.set(roomKey, entry);
+      return entry;
+    } catch {
+      return null;
+    } finally {
+      inFlightFirestoreRoomReads.delete(roomKey);
+    }
+  })();
+
+  inFlightFirestoreRoomReads.set(roomKey, task);
+  return task;
+}
+
+async function writeFirestoreRoomStatus(
+  roomName: string,
+  payload: {
+    status: "active" | "ended";
+    startedAt?: number;
+    endedAt?: number | null;
+    updatedAt?: number;
+    courseId?: string;
+    eventId?: string;
+  },
+): Promise<void> {
+  const roomKey = getFirestoreRoomDocKey(roomName);
+  const now = payload.updatedAt ?? Date.now();
+  firestoreRoomStatusCache.set(roomKey, {
+    status: payload.status,
+    startedAt: payload.startedAt,
+    endedAt: payload.endedAt ?? undefined,
+    updatedAt: now,
+    fetchedAt: now,
+  });
+  try {
+    const fields: Record<string, unknown> = {
+      roomName: { stringValue: sanitizeWebRtcRoom(roomName) || roomKey },
+      status: { stringValue: payload.status },
+      updatedAt: { integerValue: String(Math.round(now)) },
+      lastActivityAt: { integerValue: String(Math.round(now)) },
+    };
+    const updateMask = ["roomName", "status", "updatedAt", "lastActivityAt"];
+    if (typeof payload.startedAt === "number" && Number.isFinite(payload.startedAt)) {
+      fields.startedAt = { integerValue: String(Math.round(payload.startedAt)) };
+      updateMask.push("startedAt");
+    }
+    if (typeof payload.endedAt === "number" && Number.isFinite(payload.endedAt)) {
+      fields.endedAt = { integerValue: String(Math.round(payload.endedAt)) };
+      updateMask.push("endedAt");
+    } else if (payload.endedAt === null) {
+      fields.endedAt = { nullValue: null };
+      updateMask.push("endedAt");
+    }
+    if (payload.courseId) {
+      fields.courseId = { stringValue: payload.courseId };
+      updateMask.push("courseId");
+    }
+    if (payload.eventId) {
+      fields.eventId = { stringValue: payload.eventId };
+      updateMask.push("eventId");
+    }
+    const maskParams = updateMask
+      .map((field) => `updateMask.fieldPaths=${encodeURIComponent(field)}`)
+      .join("&");
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIRESTORE_PROJECT_ID)}/databases/(default)/documents/webrtc_rooms/${encodeURIComponent(roomKey)}?${maskParams}`;
+    await fetch(url, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(4000),
+      body: JSON.stringify({ fields }),
+    });
+  } catch {
+    /* non-fatal Firestore sync */
+  }
+}
+
 async function resolveLiveKitTokenPayload(params: {
   roomName: string;
   participantName: string;
@@ -2032,12 +2173,31 @@ async function resolveLiveKitTokenPayload(params: {
   isGuest: boolean;
   isHost?: boolean;
   identity?: string;
+  cameraOrientation?: "landscape" | "portrait";
 }) {
   const effectiveRoom = params.roomName || "backpack-live-class";
   const effectiveName = (params.participantName || "Guest Participant").trim();
   const participantIdentity =
     (params.identity || "").trim() ||
     `${params.isGuest ? "guest_" : ""}${(effectiveName || "user").replace(/[^a-zA-Z0-9_-]/g, "_")}_${Math.random().toString(36).substring(2, 7)}`;
+
+  const effectiveRole = params.isGuestSpeaker ? "guest_speaker" : params.role;
+  const orientation: "landscape" | "portrait" =
+    params.cameraOrientation === "portrait" ? "portrait" : "landscape";
+  const participantAttributes: Record<string, string> = {
+    bp_name: effectiveName.slice(0, 80),
+    bp_role: String(effectiveRole || "student").slice(0, 40),
+    bp_speaker: params.isGuestSpeaker ? "1" : "0",
+    bp_guest: params.isGuest ? "1" : "0",
+    bp_orient: orientation,
+  };
+  const participantMetadata = JSON.stringify({
+    displayName: effectiveName.slice(0, 80),
+    role: effectiveRole,
+    isGuestSpeaker: Boolean(params.isGuestSpeaker),
+    isGuest: Boolean(params.isGuest),
+    cameraOrientation: orientation,
+  });
 
   // Mint LiveKit token strictly through keysafe-ntia.onrender.com without changing the API call
   const requestBody = JSON.stringify({
@@ -2046,11 +2206,14 @@ async function resolveLiveKitTokenPayload(params: {
     identity: participantIdentity,
     participantName: effectiveName,
     name: effectiveName,
-    role: params.isGuestSpeaker ? "guest_speaker" : params.role,
+    role: effectiveRole,
     isHost: Boolean(params.isHost),
+    metadata: participantMetadata,
+    attributes: participantAttributes,
     canPublish: true,
     canPublishData: true,
     canSubscribe: true,
+    canUpdateOwnMetadata: true,
   });
 
   let lastError = "Unable to reach KeySafe LiveKit API";
@@ -2185,38 +2348,15 @@ app.post("/api/livekit/token", async (req, res) => {
 
     const userIdParam = req.body.userId ? String(req.body.userId).trim() : undefined;
     const rawUserIdParam = req.body.rawUserId ? String(req.body.rawUserId).trim() : undefined;
-    const participantEmail = normalizeLiveEmail(req.body.email);
-    const sessionIdParam =
-      normalizeLiveSessionId(req.body.sessionId) ||
-      normalizeLiveSessionId(userIdParam) ||
-      normalizeLiveSessionId(identity) ||
-      `sess_${Date.now()}`;
+    const rawOrientation = String(req.body.cameraOrientation || "").trim().toLowerCase();
+    const cameraOrientation: "landscape" | "portrait" | undefined =
+      rawOrientation === "portrait" || rawOrientation === "landscape"
+        ? (rawOrientation as "landscape" | "portrait")
+        : undefined;
 
-    if (
-      participantEmail &&
-      hasDuplicateActiveEmailInRoom(
-        canonicalEntityRoom,
-        participantEmail,
-        sessionIdParam,
-        userIdParam || rawUserIdParam,
-        identity,
-      )
-    ) {
-      if (isHostCaller) {
-        // Allow a disconnected host to seamlessly rejoin their own live room from a refreshed tab or backup device
-        // by superseding their stale claim rather than locking them out with 409.
-        roomActiveEmailsMap.get(canonicalEntityRoom)?.delete(participantEmail);
-      } else {
-        return res.status(409).json({
-          token: null,
-          wsUrl: null,
-          livekitUrl: null,
-          roomName: canonicalEntityRoom,
-          status: "DUPLICATE_EMAIL_IN_CALL",
-          error: "This email address is already active in this live call. You cannot join the same live call twice.",
-        });
-      }
-    }
+    // Duplicate-join prevention for LiveKit calls is enforced natively across all nodes by
+    // LiveKit Cloud's distributed DUPLICATE_IDENTITY handling (using deterministic account identities),
+    // eliminating single-instance RAM lockouts (roomActiveEmailsMap 409 races) at scale.
 
     if (isHostCaller) {
       await activateSingleEntityRoom(canonicalEntityRoom, { courseId, eventId });
@@ -2225,7 +2365,25 @@ app.post("/api/livekit/token", async (req, res) => {
         isParticipantAdmittedOnServer(canonicalEntityRoom, rawUserIdParam) ||
         isParticipantAdmittedOnServer(canonicalEntityRoom, userIdParam) ||
         isParticipantAdmittedOnServer(canonicalEntityRoom, identity);
-      if (existingMeta?.status === "ended") {
+
+      // Hydrate room status from durable Firestore state when local RAM cache is missing or cold
+      // (multi-instance autoscaling or server restart).
+      let effectiveStatus = existingMeta?.status;
+      if (!effectiveStatus) {
+        const cloudStatus = await readFirestoreRoomStatus(canonicalEntityRoom);
+        if (cloudStatus?.status) {
+          effectiveStatus = cloudStatus.status;
+          roomMetaMap.set(canonicalEntityRoom, {
+            status: cloudStatus.status,
+            startedAt: cloudStatus.startedAt || cloudStatus.updatedAt,
+            endedAt: cloudStatus.endedAt,
+            updatedAt: cloudStatus.updatedAt,
+            isEventRoom,
+          });
+        }
+      }
+
+      if (effectiveStatus === "ended") {
         return res.status(403).json({
           token: null,
           wsUrl: null,
@@ -2235,7 +2393,7 @@ app.post("/api/livekit/token", async (req, res) => {
           error: "This live session has been ended by the host.",
         });
       }
-      if (!isAdmittedInWaitingRoom && (!existingMeta || existingMeta.status !== "active")) {
+      if (!isAdmittedInWaitingRoom && effectiveStatus !== "active") {
         return res.status(403).json({
           token: null,
           wsUrl: null,
@@ -2255,19 +2413,10 @@ app.post("/api/livekit/token", async (req, res) => {
       isGuest,
       isHost: isHostCaller,
       identity,
+      cameraOrientation,
     });
     if (!payload.token || !payload.livekitUrl) {
       return res.status(502).json(payload);
-    }
-    if (participantEmail) {
-      claimRoomEmail(
-        canonicalEntityRoom,
-        participantEmail,
-        sessionIdParam,
-        userIdParam || rawUserIdParam || identity || "participant",
-        identity,
-        false,
-      );
     }
     liveKitActiveRooms.add(canonicalEntityRoom);
     scheduleRoomStateFlush();
@@ -2910,14 +3059,25 @@ async function activateSingleEntityRoom(
   const existingMeta = roomMetaMap.get(cleanRoom);
   const wasActive = existingMeta?.status === "active";
   const wasHostAway = wasActive && !existingMeta?.lastHostSeenAt;
+  const startedAt = wasActive ? existingMeta.startedAt : now;
   roomMetaMap.set(cleanRoom, {
     status: "active",
-    startedAt: wasActive ? existingMeta.startedAt : now,
+    startedAt,
     updatedAt: now,
     lastHostSeenAt: now,
     isEventRoom,
   });
   scheduleRoomStateFlush();
+  if (!wasActive) {
+    void writeFirestoreRoomStatus(cleanRoom, {
+      status: "active",
+      startedAt,
+      endedAt: null,
+      updatedAt: now,
+      courseId: opts?.courseId,
+      eventId: opts?.eventId,
+    });
+  }
 
   if (!wasActive || wasHostAway) {
     const roomMap = webrtcRooms.get(cleanRoom);
@@ -4584,6 +4744,12 @@ function closeWebRtcRoom(room: string, senderId?: string) {
     isEventRoom: prev?.isEventRoom,
   });
   scheduleRoomStateFlush();
+  void writeFirestoreRoomStatus(room, {
+    status: "ended",
+    startedAt: prev?.startedAt || now,
+    endedAt: now,
+    updatedAt: now,
+  });
 
   if (webrtcRooms.has(room)) {
     const roomMap = webrtcRooms.get(room)!;

@@ -969,78 +969,86 @@ export const LiveClassRecorder: React.FC<LiveClassRecorderProps> = ({
     }
   };
 
+  const hasInlineControls =
+    (!hideIdleTrigger && recordingState === 'idle') ||
+    recordingState === 'recording' ||
+    recordingState === 'paused' ||
+    (!hideIdleTrigger && Boolean(recordedBlobUrl) && recordingState === 'stopped');
+
   return (
     <>
-      <div className="flex items-center space-x-2">
-        {!hideIdleTrigger && recordingState === 'idle' && (
-          <button
-            type="button"
-            onClick={startRecording}
-            className="px-2.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center space-x-1.5 bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 cursor-pointer"
-            title={
-              isEvent
-                ? 'Screen-record your live event call interface with audio'
-                : 'Screen-record your live class interface with audio'
-            }
-          >
-            <Circle className="w-3.5 h-3.5 fill-rose-500 text-rose-500" />
-            <span className="hidden sm:inline">{isEvent ? 'Record Event' : 'Record Class'}</span>
-          </button>
-        )}
-
-        {(recordingState === 'recording' || recordingState === 'paused') && (
-          <div className="flex items-center space-x-1.5 bg-slate-900/95 border border-red-500/50 rounded-xl px-2.5 py-1 shadow-lg animate-in fade-in duration-200">
-            <span className="flex items-center space-x-1 text-red-400 text-xs font-mono font-bold">
-              <span
-                className={`w-2.5 h-2.5 rounded-full bg-red-500 ${
-                  recordingState === 'recording' ? 'animate-ping' : 'opacity-50'
-                }`}
-              />
-              <span>{formatTimer(recordingTimeSec)}</span>
-            </span>
-
-            {recordingState === 'recording' ? (
-              <button
-                type="button"
-                onClick={pauseRecording}
-                className="p-1 rounded-md hover:bg-slate-800 text-slate-300 hover:text-white transition cursor-pointer"
-                title="Pause recording"
-              >
-                <Pause className="w-3 h-3" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={resumeRecording}
-                className="p-1 rounded-md hover:bg-slate-800 text-emerald-400 hover:text-emerald-300 transition cursor-pointer"
-                title="Resume recording"
-              >
-                <Play className="w-3 h-3 fill-current" />
-              </button>
-            )}
-
+      {hasInlineControls && (
+        <div className="flex items-center space-x-2">
+          {!hideIdleTrigger && recordingState === 'idle' && (
             <button
               type="button"
-              onClick={stopRecording}
-              className="p-1 rounded-md bg-red-600/80 hover:bg-red-600 text-white transition cursor-pointer"
-              title="Stop & Save recording"
+              onClick={startRecording}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center space-x-1.5 bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 cursor-pointer"
+              title={
+                isEvent
+                  ? 'Screen-record your live event call interface with audio'
+                  : 'Screen-record your live class interface with audio'
+              }
             >
-              <Square className="w-3 h-3 fill-current" />
+              <Circle className="w-3.5 h-3.5 fill-rose-500 text-rose-500" />
+              <span className="hidden sm:inline">{isEvent ? 'Record Event' : 'Record Class'}</span>
             </button>
-          </div>
-        )}
+          )}
 
-        {!hideIdleTrigger && recordedBlobUrl && recordingState === 'stopped' && (
-          <button
-            type="button"
-            onClick={() => setIsPreviewModalOpen(true)}
-            className="px-2.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center space-x-1.5 bg-indigo-600/30 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/40 cursor-pointer"
-          >
-            <Eye className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">View Recording</span>
-          </button>
-        )}
-      </div>
+          {(recordingState === 'recording' || recordingState === 'paused') && (
+            <div className="flex items-center space-x-1.5 bg-slate-900/95 border border-red-500/50 rounded-xl px-2.5 py-1 shadow-lg animate-in fade-in duration-200">
+              <span className="flex items-center space-x-1 text-red-400 text-xs font-mono font-bold">
+                <span
+                  className={`w-2.5 h-2.5 rounded-full bg-red-500 ${
+                    recordingState === 'recording' ? 'animate-ping' : 'opacity-50'
+                  }`}
+                />
+                <span>{formatTimer(recordingTimeSec)}</span>
+              </span>
+
+              {recordingState === 'recording' ? (
+                <button
+                  type="button"
+                  onClick={pauseRecording}
+                  className="p-1 rounded-md hover:bg-slate-800 text-slate-300 hover:text-white transition cursor-pointer"
+                  title="Pause recording"
+                >
+                  <Pause className="w-3 h-3" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={resumeRecording}
+                  className="p-1 rounded-md hover:bg-slate-800 text-emerald-400 hover:text-emerald-300 transition cursor-pointer"
+                  title="Resume recording"
+                >
+                  <Play className="w-3 h-3 fill-current" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={stopRecording}
+                className="p-1 rounded-md bg-red-600/80 hover:bg-red-600 text-white transition cursor-pointer"
+                title="Stop & Save recording"
+              >
+                <Square className="w-3 h-3 fill-current" />
+              </button>
+            </div>
+          )}
+
+          {!hideIdleTrigger && recordedBlobUrl && recordingState === 'stopped' && (
+            <button
+              type="button"
+              onClick={() => setIsPreviewModalOpen(true)}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center space-x-1.5 bg-indigo-600/30 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/40 cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">View Recording</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {errorMessage && (
         <div className="absolute top-14 right-4 z-50 bg-red-950/90 border border-red-500/50 p-3 rounded-xl text-red-200 text-xs shadow-xl flex items-center space-x-2 max-w-sm">

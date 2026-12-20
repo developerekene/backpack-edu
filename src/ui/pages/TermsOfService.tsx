@@ -28,7 +28,7 @@ const TERMS_SECTIONS: TermsSection[] = [
     number: "01",
     title: "Acceptance of Terms & Eligibility",
     paragraphs: [
-      "Welcome to Backpack, an education technology and institutional learning management platform operated by Backpack Education Technologies Ltd. (“Backpack”, “we”, “us”, or “our”). By accessing our public website, creating an account, enrolling in a course, publishing educational content, or onboarding an educational institution, you agree to be bound by these Terms of Service (“Terms”) and our Privacy Policy.",
+      "Welcome to Backpack, an education technology and institutional learning management platform operated by Backpack Inc. (“Backpack”, “we”, “us”, or “our”). By accessing our public website, creating an account, enrolling in a course, publishing educational content, or onboarding an educational institution, you agree to be bound by these Terms of Service (“Terms”) and our Privacy Policy.",
       "You must be at least 18 years old—or the age of majority in your jurisdiction—to create an independent instructor or institutional administrator account. Students under the applicable minimum age may only use Backpack under the supervision of a parent, legal guardian, or accredited educational institution that has obtained required parental consent.",
     ],
   },
@@ -51,7 +51,7 @@ const TERMS_SECTIONS: TermsSection[] = [
     title: "Educational Content, Ownership & Editorial Standards",
     paragraphs: [
       "Institutions, instructors, and learners retain ownership of the original syllabi, lecture notes, assignments, journal articles, and media they upload to Backpack. By posting content to the Platform, you grant Backpack a limited, worldwide, non-exclusive, royalty-free licence to host, format, transmit, display, and back up your content solely as necessary to operate and promote the services you configure (including public catalogue listings or public Backpack Journal articles when you select Public visibility).",
-      "All Backpack platform software, trademarks, documentation, and Backpack Editorial Desk articles are the intellectual property of Backpack Education Technologies Ltd. and may not be scraped, redistributed, or resold without prior written authorisation.",
+      "All Backpack platform software, trademarks, documentation, and Backpack Editorial Desk articles are the intellectual property of Backpack Inc. and may not be scraped, redistributed, or resold without prior written authorisation.",
     ],
   },
   {
@@ -105,7 +105,7 @@ const TERMS_SECTIONS: TermsSection[] = [
     title: "Disclaimers & Limitation of Liability",
     paragraphs: [
       "Backpack provides the Platform on an “as is” and “as available” basis. While we maintain rigorous engineering reliability and verify institutional documentation submitted during onboarding, individual institutions and instructors remain solely responsible for curriculum accreditation, instructional quality, grading decisions, and diploma conferral.",
-      "To the fullest extent permitted by applicable law, Backpack Education Technologies Ltd. and its officers, engineers, and affiliates shall not be liable for indirect, incidental, special, or consequential damages arising from network outages, third-party payment delays, or user-generated content.",
+      "To the fullest extent permitted by applicable law, Backpack Inc. and its officers, engineers, and affiliates shall not be liable for indirect, incidental, special, or consequential damages arising from network outages, third-party payment delays, or user-generated content.",
     ],
   },
   {
@@ -134,7 +134,7 @@ const TermsOfService: React.FC = () => {
           <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed font-body">
             These Terms govern your access to the Backpack learning platform, public educational
             directory, Backpack Journal, and institutional administration tools operated by Backpack
-            Education Technologies Ltd.
+            Inc.
           </p>
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-1 text-xs text-slate-500 dark:text-slate-400 font-body">
             <span className="inline-flex items-center gap-1.5">
@@ -147,7 +147,7 @@ const TermsOfService: React.FC = () => {
             </span>
             <span className="inline-flex items-center gap-1.5">
               <Building2 className="w-3.5 h-3.5 text-[#0078d4] dark:text-[#04a4ec]" />
-              Backpack Education Technologies Ltd.
+              Backpack Inc.
             </span>
           </div>
         </div>
@@ -240,7 +240,7 @@ const TermsOfService: React.FC = () => {
                 Questions about these Terms?
               </h3>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-body">
-                Backpack Education Technologies Ltd. · Plot 14, Independence Layout, Enugu, Nigeria ·{" "}
+                Backpack Inc. · Plot 14, Independence Layout, Enugu, Nigeria ·{" "}
                 <a href="mailto:hello@backpack-edu.com" className="text-[#0078d4] dark:text-[#04a4ec] font-semibold hover:underline">
                   hello@backpack-edu.com
                 </a>

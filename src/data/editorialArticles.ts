@@ -15,7 +15,7 @@ export const EDITORIAL_AUTHORS: Record<string, EditorialAuthorProfile> = {
     name: "Ekenedilichukwu Okoli",
     role: "Lead Software Engineer",
     credentials: "System Architecture & Distributed Systems",
-    bio: "Lead Software Engineer at Backpack Education Technologies, leading overall platform engineering, distributed system design, and secure cloud infrastructure.",
+    bio: "Lead Software Engineer at Backpack Inc., leading overall platform engineering, distributed system design, and secure cloud infrastructure.",
     isEditor: true,
   },
   "Ogochukwu Okoli": {
@@ -23,7 +23,7 @@ export const EDITORIAL_AUTHORS: Record<string, EditorialAuthorProfile> = {
     name: "Ogochukwu Okoli",
     role: "AI Developer",
     credentials: "Intelligent Systems & Academic Technology",
-    bio: "AI Developer at Backpack Education Technologies, engineering intelligent automated grading models, classroom tools, and accessible learning systems.",
+    bio: "AI Developer at Backpack Inc., engineering intelligent automated grading models, classroom tools, and accessible learning systems.",
     isEditor: true,
   },
   "Richard Onyekachi": {
@@ -31,7 +31,7 @@ export const EDITORIAL_AUTHORS: Record<string, EditorialAuthorProfile> = {
     name: "Richard Onyekachi",
     role: "Backend Engineer",
     credentials: "Backend Architecture & Real-Time Classrooms",
-    bio: "Backend Engineer at Backpack Education Technologies, building scalable backend architecture and reliable live classroom services.",
+    bio: "Backend Engineer at Backpack Inc., building scalable backend architecture and reliable live classroom services.",
     isEditor: false,
   },
 };
@@ -193,9 +193,9 @@ export const CURATED_EDITORIAL_ARTICLES: CuratedEditorialArticle[] = [
   {
     id: "guide-transparent-tuition-collection-direct-settlements",
     title:
-      "Itemized Tuition Collection, Direct Subaccount Settlements, and Instructor Payroll on Backpack",
+      "Itemized Tuition Collection, Direct Bank Payouts, and Instructor Payroll on Backpack",
     subtitle:
-      "How schools stop chasing bank deposit slips, split fees automatically to departmental accounts, and pay instructors with itemized PDF payslips.",
+      "How schools stop chasing bank deposit slips, route fees automatically to departmental accounts, and pay instructors with itemized PDF payslips.",
     category: "Campus News",
     tags: ["School Finance", "Tuition", "Instructor Payroll", "Bursary"],
     authorName: "Ekenedilichukwu Okoli",
@@ -205,13 +205,13 @@ export const CURATED_EDITORIAL_ARTICLES: CuratedEditorialArticle[] = [
     updatedAt: "2026-12-17T14:30:00.000Z",
     readTime: "6 min read",
     summary:
-      "How Backpack handles itemized multi-currency tuition, instalment plans, Paystack subaccount split routing, exam-docket clearance holds, and batch instructor payroll with automated payslips.",
+      "How Backpack handles itemized multi-currency tuition, instalment plans, direct institutional bank payouts and departmental fee routing, exam-docket clearance holds, and batch instructor payroll with automated payslips.",
     contentHtml: `
       <p>At the start of every term or semester, school bursaries and university finance offices deal with the same two headaches: verifying stacks of bank transfer screenshots from parents and students, and then calculating monthly instructor salaries across separate spreadsheets at the end of the month.</p>
       <h2>Itemized Tuition and Multi-Currency Checkout</h2>
       <p>Instead of posting one lump figure with no explanation, schools on Backpack configure itemized fee schedules covering base tuition, laboratory or studio fees, library and ICT levies, and optional hostel or convocation charges. Checkout runs through Paystack with multi-currency support (NGN, KES, GHS, ZAR, GBP, and USD), and institutions can allow either one-time payment or structured instalment milestones.</p>
-      <h2>Direct Subaccount Splits and Automatic Clearance</h2>
-      <p>In universities and multi-department institutes, tuition does not all sit in one bank account. Backpack supports direct Paystack subaccount settlements and departmental split routing, sending central tuition, faculty dues, and hostel charges straight to their designated institutional accounts. For higher education institutions, fee status also ties cleanly into exam-docket clearance holds, so cleared students can print verifiable dockets right away without lining up at the bursary.</p>
+      <h2>Direct Institutional Payouts and Automatic Clearance</h2>
+      <p>In universities and multi-department institutes, tuition does not all sit in one bank account. Backpack supports direct bank payouts and automatic departmental fee routing, sending central tuition, faculty dues, and hostel charges straight to their designated institutional accounts. For higher education institutions, fee status also ties cleanly into exam-docket clearance holds, so cleared students can print verifiable dockets right away without lining up at the bursary.</p>
       <h2>Batch Instructor Payroll with Automated Payslips</h2>
       <p>Paying staff is handled inside the same finance suite through Backpack's Instructor Payroll tool:</p>
       <ul>

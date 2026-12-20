@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useNavigate, Link, useSearchParams } from "react-router-dom";
 import { useAppContext } from "../../store/AppContext";
 import { useAuth, getRoleSwitchCooldown, getRoleSwitchEligibility } from "../../store/AuthContext";
@@ -71,22 +71,22 @@ import {
   Loader2,
   Search,
   Award,
+  FolderOpen,
+  SlidersHorizontal,
+  Sparkles,
 } from "lucide-react";
-
-const COURSE_UPLOAD_DRAFT_KEY = "bp_draft_course_upload";
-
-const getCourseUploadDraft = () => {
-  try {
-    const raw = localStorage.getItem(COURSE_UPLOAD_DRAFT_KEY);
-    if (raw) {
-      const data = JSON.parse(raw);
-      if (data && typeof data === "object") return data;
-    }
-  } catch (err) {
-    console.error("Failed to parse course upload draft", err);
-  }
-  return null;
-};
+import {
+  createFreshTabDraftId,
+  deleteScopedCourseDraft,
+  getScopedCourseDraft,
+  listScopedCourseDrafts,
+  migrateLegacyCourseDraft,
+  releaseDraftLock,
+  resolveInitialTabDraftId,
+  saveScopedCourseDraft,
+  setTabActiveDraftId,
+  touchDraftLock,
+} from "../../lib/courseDrafts";
 
 const CourseUpload = () => {
   const navigate = useNavigate();
@@ -95,8 +95,27 @@ const CourseUpload = () => {
   const { currentUser } = useAuth();
   const [showRoleSwitchModal, setShowRoleSwitchModal] = useState(false);
 
-  const initialDraft = getCourseUploadDraft();
   const paramOrgId = searchParams.get("orgId") || "";
+  const draftUserId = currentUser?.id || "anon";
+  const initialOrgScope =
+    currentUser?.role === "organization"
+      ? currentUser.id
+      : paramOrgId || "default";
+
+  const [initialBootstrap] = useState(() => {
+    migrateLegacyCourseDraft(draftUserId, initialOrgScope);
+    const draftId = resolveInitialTabDraftId(draftUserId, initialOrgScope);
+    const record = getScopedCourseDraft<any>(draftUserId, initialOrgScope, draftId);
+    return {
+      draftId,
+      draft: record?.data || null,
+    };
+  });
+  const initialDraft = initialBootstrap.draft;
+  const [activeDraftId, setActiveDraftId] = useState<string>(initialBootstrap.draftId);
+  const [draftListVersion, setDraftListVersion] = useState<number>(0);
+  const [showDraftsMenu, setShowDraftsMenu] = useState<boolean>(false);
+  const [showOptionalSettings, setShowOptionalSettings] = useState<boolean>(false);
   const paramSessionId = searchParams.get("sessionId") || "";
   const paramClassId = searchParams.get("classId") || "";
   const paramArmId = searchParams.get("armId") || "";
@@ -257,8 +276,40 @@ const CourseUpload = () => {
   const [currentStep, setCurrentStep] = useState<number>(1);
   const [showStepMenu, setShowStepMenu] = useState<boolean>(false);
 
-  // Auto-save form draft whenever any field changes
+  // Scoped draft key for the currently selected organisation & signed-in user
+  const draftOrgScope =
+    currentUser?.role === "organization"
+      ? currentUser.id
+      : selectedOrgId || paramOrgId || "default";
+
+  // Keep a lightweight tab lock heartbeat so multiple open tabs on the same org get isolated drafts
   useEffect(() => {
+    if (!activeDraftId) return;
+    touchDraftLock(draftUserId, draftOrgScope, activeDraftId);
+    const interval = window.setInterval(() => {
+      touchDraftLock(draftUserId, draftOrgScope, activeDraftId);
+    }, 10_000);
+    const handleBeforeUnload = () => {
+      releaseDraftLock(draftUserId, draftOrgScope, activeDraftId);
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      releaseDraftLock(draftUserId, draftOrgScope, activeDraftId);
+    };
+  }, [draftUserId, draftOrgScope, activeDraftId]);
+
+  const scopedDrafts = useMemo(() => {
+    // draftListVersion & showDraftsMenu intentionally refresh the draft list snapshot
+    void draftListVersion;
+    void showDraftsMenu;
+    return listScopedCourseDrafts<any>(draftUserId, draftOrgScope);
+  }, [draftUserId, draftOrgScope, draftListVersion, showDraftsMenu]);
+
+  // Auto-save form draft into this user + org + tab's isolated draft slot
+  useEffect(() => {
+    if (!activeDraftId) return;
     const draftData = {
       title,
       description,
@@ -289,6 +340,8 @@ const CourseUpload = () => {
       higherLevel,
       higherPeriodId,
       higherCatalogCourseId,
+      examAttendanceGateEnabled,
+      minAttendanceForExamPercent,
       studentReqList,
       requiredDocList,
       qualificationTitle,
@@ -325,12 +378,17 @@ const CourseUpload = () => {
       Boolean(price) ||
       Boolean(subtitle.trim()) ||
       learningObjectives.length > 0 ||
-      studentReqList.length > 0;
+      studentReqList.length > 0 ||
+      requiredDocList.length > 0 ||
+      modules.length > 0;
 
     if (isAnyFieldFilled) {
-      localStorage.setItem(COURSE_UPLOAD_DRAFT_KEY, JSON.stringify(draftData));
+      saveScopedCourseDraft(draftUserId, draftOrgScope, activeDraftId, draftData);
     }
   }, [
+    draftUserId,
+    draftOrgScope,
+    activeDraftId,
     title,
     description,
     price,
@@ -360,6 +418,8 @@ const CourseUpload = () => {
     higherLevel,
     higherPeriodId,
     higherCatalogCourseId,
+    examAttendanceGateEnabled,
+    minAttendanceForExamPercent,
     studentReqList,
     requiredDocList,
     qualificationTitle,
@@ -389,41 +449,127 @@ const CourseUpload = () => {
     modules,
   ]);
 
-  const clearDraft = () => {
-    localStorage.removeItem(COURSE_UPLOAD_DRAFT_KEY);
-    setTitle("");
-    setDescription("");
-    setPrice("");
-    setSubtitle("");
-    setWhyItMatters("");
-    setStudentReqList([]);
-    setRequiredDocList([]);
-    setQualificationTitle("");
-    setLearningObjectives([]);
-    setCertificationDetails("");
-    setRefundPolicy("");
-    setFaqs([]);
-    setModules([]);
-    setBasicTuitionBilling("");
-    setBasicSessionId("");
-    setBasicClassId("");
-    setBasicArmId("");
-    setBasicTermId("");
-    setBasicSubjectName("");
-    setUseCustomBasicPlacement(false);
-    setCustomBasicClass("");
-    setCustomBasicArm("");
-    setCustomBasicTerm("");
-    setCustomBasicSubject("");
-    setHigherSessionId("");
-    setHigherFacultyId("");
-    setHigherDepartmentId("");
-    setHigherProgramId("");
-    setHigherLevel("");
-    setHigherPeriodId("");
-    setHigherCatalogCourseId("");
+  const applyDraftToForm = (draft: any | null, targetOrgId?: string) => {
+    const year = new Date().getFullYear();
+    setTitle(draft?.title || "");
+    setDescription(draft?.description || "");
+    setPrice(draft?.price || "");
+    setCurrency(draft?.currency || "NGN");
+    setAllowPayInFull(draft?.allowPayInFull ?? true);
+    setAllowInstallments(draft?.allowInstallments ?? true);
+    setInstallmentInterval(draft?.installmentInterval || "monthly");
+    setCustomMilestonesText(draft?.customMilestonesText || "");
+    setFundingModel(draft?.fundingModel || "direct_tuition");
+    setTuitionCostPerStudent(draft?.tuitionCostPerStudent || "");
+    setBasicTuitionBilling(draft?.basicTuitionBilling || "");
+    setBasicSessionId(draft?.basicSessionId || "");
+    setBasicClassId(draft?.basicClassId || "");
+    setBasicArmId(draft?.basicArmId || "");
+    setBasicTermId(draft?.basicTermId || "");
+    setBasicSubjectName(draft?.basicSubjectName || "");
+    setBasicTermOverviews(draft?.basicTermOverviews || {});
+    setUseCustomBasicPlacement(Boolean(draft?.useCustomBasicPlacement));
+    setCustomBasicClass(draft?.customBasicClass || "");
+    setCustomBasicArm(draft?.customBasicArm || "");
+    setCustomBasicTerm(draft?.customBasicTerm || "");
+    setCustomBasicSubject(draft?.customBasicSubject || "");
+    setHigherSessionId(draft?.higherSessionId || "");
+    setHigherFacultyId(draft?.higherFacultyId || "");
+    setHigherDepartmentId(draft?.higherDepartmentId || "");
+    setHigherProgramId(draft?.higherProgramId || "");
+    setHigherLevel(draft?.higherLevel || "");
+    setHigherPeriodId(draft?.higherPeriodId || "");
+    setHigherCatalogCourseId(draft?.higherCatalogCourseId || "");
+    setExamAttendanceGateEnabled(Boolean(draft?.examAttendanceGateEnabled));
+    setMinAttendanceForExamPercent(Number(draft?.minAttendanceForExamPercent ?? 75));
+    setStudentReqList(Array.isArray(draft?.studentReqList) ? draft.studentReqList : []);
+    setRequiredDocList(Array.isArray(draft?.requiredDocList) ? draft.requiredDocList : []);
+    setQualificationTitle(draft?.qualificationTitle || "");
+    setQualificationType(draft?.qualificationType || "certificate");
+    if (typeof targetOrgId === "string") {
+      setSelectedOrgId(targetOrgId);
+    }
+    setInitialAdmissionStatus(draft?.initialAdmissionStatus || "open");
+    setSessionName(draft?.sessionName || `${year}/${year + 1} Academic Session`);
+    setApplicationDeadline(draft?.applicationDeadline || "");
+    setSubtitle(draft?.subtitle || "");
+    setWhyItMatters(draft?.whyItMatters || "");
+    setPacing(draft?.pacing || "blended");
+    setDurationWeeks(draft?.durationWeeks || "8 Weeks");
+    setTimeCommitment(draft?.timeCommitment || "6–8 hours / week");
+    setLanguage(draft?.language || "English");
+    setSubtitlesInput(draft?.subtitlesInput || "English [CC]");
+    setAccessDuration(draft?.accessDuration || "Allows student removal once they graduate");
+    setStudentRemovalOnGraduation(draft?.studentRemovalOnGraduation ?? true);
+    setLearningObjectives(Array.isArray(draft?.learningObjectives) ? draft.learningObjectives : []);
+    setInstructorName(
+      draft?.instructorName || (currentUser?.role === "instructor" ? currentUser.name : ""),
+    );
+    setSelectedInstructorMemberId(draft?.selectedInstructorMemberId || "");
+    setInstructorTitle(draft?.instructorTitle || "");
+    setInstructorBio(draft?.instructorBio || "");
+    setCertificationDetails(draft?.certificationDetails || "");
+    setRefundPolicy(draft?.refundPolicy || "");
+    setFaqs(Array.isArray(draft?.faqs) ? draft.faqs : []);
+    setModules(Array.isArray(draft?.modules) ? draft.modules : []);
     setSubmitError("");
-    setIsDraftRestored(false);
+    setIsDraftRestored(Boolean(draft));
+  };
+
+  const handleSelectOrgScope = (nextOrgId: string) => {
+    const nextScope =
+      currentUser?.role === "organization"
+        ? currentUser.id
+        : nextOrgId || paramOrgId || "default";
+    releaseDraftLock(draftUserId, draftOrgScope, activeDraftId);
+    const nextDraftId = resolveInitialTabDraftId(draftUserId, nextScope);
+    const record = getScopedCourseDraft<any>(draftUserId, nextScope, nextDraftId);
+    setActiveDraftId(nextDraftId);
+    applyDraftToForm(record?.data || null, nextOrgId);
+    setCurrentStep(1);
+    setDraftListVersion((v) => v + 1);
+  };
+
+  const handleStartNewDraft = () => {
+    releaseDraftLock(draftUserId, draftOrgScope, activeDraftId);
+    const freshId = createFreshTabDraftId(draftUserId, draftOrgScope);
+    setActiveDraftId(freshId);
+    applyDraftToForm(null, selectedOrgId);
+    setCurrentStep(1);
+    setShowDraftsMenu(false);
+    setDraftListVersion((v) => v + 1);
+  };
+
+  const handleSwitchDraft = (targetDraftId: string) => {
+    const record = getScopedCourseDraft<any>(draftUserId, draftOrgScope, targetDraftId);
+    if (!record) return;
+    releaseDraftLock(draftUserId, draftOrgScope, activeDraftId);
+    setTabActiveDraftId(draftUserId, draftOrgScope, targetDraftId);
+    touchDraftLock(draftUserId, draftOrgScope, targetDraftId);
+    setActiveDraftId(targetDraftId);
+    applyDraftToForm(record.data, selectedOrgId);
+    setCurrentStep(1);
+    setShowDraftsMenu(false);
+    setDraftListVersion((v) => v + 1);
+  };
+
+  const handleDeleteDraft = (targetDraftId: string) => {
+    deleteScopedCourseDraft(draftUserId, draftOrgScope, targetDraftId);
+    if (targetDraftId === activeDraftId) {
+      const freshId = createFreshTabDraftId(draftUserId, draftOrgScope);
+      setActiveDraftId(freshId);
+      applyDraftToForm(null, selectedOrgId);
+      setCurrentStep(1);
+    }
+    setDraftListVersion((v) => v + 1);
+  };
+
+  const clearDraft = () => {
+    deleteScopedCourseDraft(draftUserId, draftOrgScope, activeDraftId);
+    const freshId = createFreshTabDraftId(draftUserId, draftOrgScope);
+    setActiveDraftId(freshId);
+    applyDraftToForm(null, selectedOrgId);
+    setDraftListVersion((v) => v + 1);
   };
 
   const isSuperAdmin = isSuperAdminUser(currentUser);
@@ -568,19 +714,13 @@ const CourseUpload = () => {
     : qualificationTypeOptions[0]?.value || "certificate";
   const visibleSteps = isFormalAcademicOrg
     ? [
-        { id: 1, title: "Basic Information" },
-        { id: 4, title: "Pacing & Language" },
-        { id: 5, title: "Learning & Instructor" },
-        { id: 6, title: "Curriculum Builder" },
+        { id: 1, title: "Course Details & Instructor" },
+        { id: 6, title: "Curriculum & Publish" },
       ]
     : [
-        { id: 1, title: "Basic Information" },
-        { id: 2, title: "Pricing & Admissions" },
-        { id: 3, title: "Requirements & Docs" },
-        { id: 4, title: "Pacing & Language" },
-        { id: 5, title: "Learning & Instructor" },
-        { id: 7, title: "Credentials & Policies" },
-        { id: 6, title: "Curriculum Builder" },
+        { id: 1, title: "Essentials & Pricing" },
+        { id: 2, title: "Instructor, Credentials & Options" },
+        { id: 6, title: "Curriculum & Publish" },
       ];
   const matchedVisibleIndex = visibleSteps.findIndex((s) => s.id === currentStep);
   const currentVisibleStepIndex = matchedVisibleIndex >= 0 ? matchedVisibleIndex : 0;
@@ -981,14 +1121,14 @@ const CourseUpload = () => {
     ) {
       const msg = "Please enter a valid tuition cost per student greater than 0.";
       setSubmitError(msg);
-      setCurrentStep(2);
+      setCurrentStep(1);
       setAlertConfig({
         isOpen: true,
         title: "Tuition Cost Required",
         message: msg,
-        confirmText: "Go to Step 2",
+        confirmText: "Go to Step 1",
         type: "warning",
-        onConfirm: () => setCurrentStep(2),
+        onConfirm: () => setCurrentStep(1),
       });
       return;
     }
@@ -996,14 +1136,14 @@ const CourseUpload = () => {
     if (!targetIsFormalAcademicOrg && price !== "" && Number(price) < 0) {
       const msg = "Tuition fee cannot be negative.";
       setSubmitError(msg);
-      setCurrentStep(2);
+      setCurrentStep(1);
       setAlertConfig({
         isOpen: true,
         title: "Invalid Tuition Fee",
         message: msg,
-        confirmText: "Go to Step 2",
+        confirmText: "Go to Step 1",
         type: "warning",
-        onConfirm: () => setCurrentStep(2),
+        onConfirm: () => setCurrentStep(1),
       });
       return;
     }
@@ -1016,14 +1156,14 @@ const CourseUpload = () => {
       const msg =
         "You selected 'Other Qualification / Credential'. Please explicitly type the custom qualification or credential type in Credentials & Policies.";
       setSubmitError(msg);
-      setCurrentStep(7);
+      setCurrentStep(2);
       setAlertConfig({
         isOpen: true,
         title: "Custom Qualification Type Required",
         message: msg,
-        confirmText: "Go to Credentials & Policies",
+        confirmText: "Go to Step 2",
         type: "warning",
-        onConfirm: () => setCurrentStep(7),
+        onConfirm: () => setCurrentStep(2),
       });
       return;
     }
@@ -1371,7 +1511,7 @@ const CourseUpload = () => {
         }
       }
 
-      localStorage.removeItem(COURSE_UPLOAD_DRAFT_KEY);
+      deleteScopedCourseDraft(draftUserId, draftOrgScope, activeDraftId);
       navigate("/dashboard");
     } catch (err) {
       console.error("Failed to upload course", err);
@@ -1663,28 +1803,126 @@ const CourseUpload = () => {
             </h1>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
             {isDraftRestored && (
-              <span className="hidden sm:inline-flex text-[10px] text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-md border border-emerald-200 dark:border-emerald-800/60 uppercase tracking-wider font-heading">
-                Draft Auto-Saved
+              <span className="hidden md:inline-flex text-[10px] text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-md border border-emerald-200 dark:border-emerald-800/60 uppercase tracking-wider font-heading">
+                Auto-Saved
               </span>
             )}
-            {isDraftRestored && (
+            <button
+              type="button"
+              onClick={() => {
+                setDraftListVersion((v) => v + 1);
+                setShowDraftsMenu((prev) => !prev);
+              }}
+              className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-[#0078d4]/40 text-slate-700 dark:text-slate-200 text-[11px] font-bold rounded-lg transition inline-flex items-center gap-1.5 cursor-pointer font-heading"
+              title="Manage drafts for this organisation (isolated per tab and school)"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-[#0078d4] dark:text-[#04a4ec]" />
+              <span>Drafts</span>
+              {scopedDrafts.length > 0 && (
+                <span className="px-1.5 py-0.5 text-[10px] rounded-full bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec]">
+                  {scopedDrafts.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={handleStartNewDraft}
+              className="px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-[#0078d4] hover:text-[#0078d4] text-slate-600 dark:text-slate-300 text-[11px] font-bold rounded-lg transition inline-flex items-center gap-1 cursor-pointer font-heading"
+              title="Start a blank course draft without overwriting existing drafts"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">New Draft</span>
+            </button>
+            {(isDraftRestored || Boolean(title.trim()) || Boolean(description.trim())) && (
               <button
                 type="button"
                 onClick={clearDraft}
-                className="px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-red-50 dark:hover:bg-red-950/50 hover:border-red-200 hover:text-red-600 text-slate-500 text-[11px] font-bold rounded-lg transition flex items-center space-x-1 cursor-pointer font-heading"
+                className="px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-red-50 dark:hover:bg-red-950/50 hover:border-red-200 hover:text-red-600 text-slate-500 text-[11px] font-bold rounded-lg transition inline-flex items-center gap-1 cursor-pointer font-heading"
+                title="Discard this draft"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Discard Draft</span>
+                <span className="hidden md:inline">Discard</span>
               </button>
             )}
           </div>
         </div>
 
+        {/* Scoped Drafts Manager Panel (Per Organisation & Tab-Isolated) */}
+        {showDraftsMenu && (
+          <div className="px-4 sm:px-6 py-3.5 bg-slate-50 dark:bg-slate-900/70 border-t border-slate-100 dark:border-slate-700/70 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-extrabold text-slate-800 dark:text-slate-100 font-heading">
+                  Saved Drafts — {activeOrg?.name || "Current Workspace"}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Drafts are isolated per organisation and per browser tab so switching schools or opening multiple tabs never overwrites your work.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleStartNewDraft}
+                className="px-3 py-1.5 bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold rounded-lg transition inline-flex items-center gap-1.5 cursor-pointer font-heading"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Start Fresh Draft
+              </button>
+            </div>
+            {scopedDrafts.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400 italic py-1">
+                No saved drafts for this organisation yet. Start typing below and your draft will auto-save automatically.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {scopedDrafts.map((d) => {
+                  const isCurrent = d.draftId === activeDraftId;
+                  return (
+                    <div
+                      key={d.draftId}
+                      className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs ${
+                        isCurrent
+                          ? "bg-[#0078d4]/10 border-[#0078d4]/40 text-slate-900 dark:text-white"
+                          : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleSwitchDraft(d.draftId)}
+                        className="flex-1 min-w-0 text-left cursor-pointer"
+                      >
+                        <p className="font-bold truncate">
+                          {d.title || "Untitled Draft"}
+                          {isCurrent && (
+                            <span className="ml-1.5 text-[10px] font-bold text-[#0078d4] dark:text-[#04a4ec]">
+                              (Active)
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Updated {new Date(d.updatedAt).toLocaleString()}
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteDraft(d.draftId)}
+                        className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg transition cursor-pointer shrink-0"
+                        title="Delete draft"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Hamburger Section Jump Menu */}
         {showStepMenu && (
-          <div className="px-4 sm:px-6 py-3 bg-slate-50 dark:bg-slate-900/70 border-t border-slate-100 dark:border-slate-700/70 grid grid-cols-2 sm:grid-cols-3 gap-2">
+          <div className="px-4 sm:px-6 py-3 bg-slate-50 dark:bg-slate-900/70 border-t border-slate-100 dark:border-slate-700/70 grid grid-cols-1 sm:grid-cols-3 gap-2">
             {visibleSteps.map((stepObj, idx) => {
               const displayNum = idx + 1;
               const isActive = effectiveStepId === stepObj.id;
@@ -1712,28 +1950,46 @@ const CourseUpload = () => {
           </div>
         )}
 
-        {/* Integrated Progress Bar in Header */}
+        {/* Streamlined Stepper Bar in Header */}
         <div className="bg-slate-50 dark:bg-slate-900/50 px-4 sm:px-6 py-3 border-t border-slate-100 dark:border-slate-700/70">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-[#0078d4] dark:text-[#04a4ec] font-heading">
-                Step {currentVisibleStepIndex + 1} of {visibleSteps.length}
-              </span>
-              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white font-heading mt-0.5">
-                {visibleSteps[currentVisibleStepIndex]?.title}
-              </h2>
-            </div>
-            <div className="flex items-center space-x-1.5 w-full sm:w-64">
-              {visibleSteps.map((stepObj, i) => (
+          <div
+            className={`grid grid-cols-1 gap-2 ${
+              visibleSteps.length === 2 ? "sm:grid-cols-2" : "sm:grid-cols-3"
+            }`}
+          >
+            {visibleSteps.map((stepObj, i) => {
+              const isActive = effectiveStepId === stepObj.id;
+              const isPassed = currentVisibleStepIndex > i;
+              return (
                 <button
                   key={stepObj.id}
                   type="button"
                   onClick={() => setCurrentStep(stepObj.id)}
-                  title={`Step ${i + 1}: ${stepObj.title}`}
-                  className={`h-1.5 flex-1 rounded-full transition-colors cursor-pointer ${currentVisibleStepIndex >= i ? 'bg-[#0078d4]' : 'bg-slate-200 dark:bg-slate-700'}`}
-                />
-              ))}
-            </div>
+                  className={`px-3 py-2 rounded-xl border text-left transition flex items-center gap-2.5 cursor-pointer ${
+                    isActive
+                      ? "bg-[#0078d4] text-white border-[#0078d4] shadow-2xs"
+                      : isPassed
+                        ? "bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300"
+                        : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-[#0078d4]/40"
+                  }`}
+                >
+                  <span
+                    className={`w-5 h-5 rounded-full text-[11px] font-extrabold flex items-center justify-center shrink-0 ${
+                      isActive
+                        ? "bg-white/20 text-white"
+                        : isPassed
+                          ? "bg-emerald-600 text-white"
+                          : "bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    {isPassed ? <Check className="w-3 h-3" /> : i + 1}
+                  </span>
+                  <span className="text-xs font-bold font-heading truncate">
+                    {stepObj.title}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -1847,7 +2103,7 @@ const CourseUpload = () => {
                 </label>
                 <select
                   value={selectedOrgId || activeOrg?.id || ""}
-                  onChange={(e) => setSelectedOrgId(e.target.value)}
+                  onChange={(e) => handleSelectOrgScope(e.target.value)}
                   className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 text-sm"
                 >
                   {approvedOrgs.map((org) => (
@@ -1869,9 +2125,9 @@ const CourseUpload = () => {
       <div className="w-full bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-md overflow-hidden">
           
           <div className="p-6 sm:p-8">
-            <form onSubmit={handleSubmit} noValidate>
+            <form onSubmit={handleSubmit} noValidate className="flex flex-col">
               {submitError && (
-                <div className="mb-6 p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-300 text-sm font-semibold flex items-start justify-between gap-3">
+                <div className="order-0 mb-6 p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-300 text-sm font-semibold flex items-start justify-between gap-3">
                   <div className="flex items-start gap-2.5">
                     <ShieldAlert className="w-5 h-5 shrink-0 mt-0.5 text-red-500" />
                     <span>{submitError}</span>
@@ -1887,7 +2143,7 @@ const CourseUpload = () => {
               )}
               
               {/* STEP 1: Basic Information */}
-              <div className={effectiveStepId === 1 ? 'block animate-in fade-in slide-in-from-right-4 space-y-6' : 'hidden'}>
+              <div className={effectiveStepId === 1 ? 'order-1 block animate-in fade-in slide-in-from-right-4 space-y-6' : 'hidden'}>
                 
                 {(currentUser.role === "instructor" || isSuperAdmin) && (
                   <div>
@@ -1896,7 +2152,7 @@ const CourseUpload = () => {
                     </label>
                     <select
                       value={selectedOrgId || (isSuperAdmin ? "org_backpack_global" : "")}
-                      onChange={(e) => setSelectedOrgId(e.target.value)}
+                      onChange={(e) => handleSelectOrgScope(e.target.value)}
                       className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#0078d4]/40 focus:border-[#0078d4] transition shadow-2xs appearance-none cursor-pointer"
                     >
                       {isSuperAdmin && (
@@ -2082,9 +2338,19 @@ const CourseUpload = () => {
                 )}
               </div>
 
-              {/* STEP 2: Pricing & Admissions (Vocational / Non-Formal Only) */}
+              {/* STEP 1 (Part 2): Pricing & Admissions (Vocational / Non-Formal Only) */}
               {!isFormalAcademicOrg && (
-              <div className={effectiveStepId === 2 ? 'block animate-in fade-in slide-in-from-right-4 space-y-6' : 'hidden'}>
+              <div className={effectiveStepId === 1 ? 'order-2 block animate-in fade-in slide-in-from-right-4 space-y-6 mt-8 pt-6 border-t border-slate-200/80 dark:border-slate-700/80' : 'hidden'}>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900 dark:text-white font-heading">
+                      Pricing, Funding &amp; Admissions
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Set tuition or leave blank for a free course. Admissions default to Open.
+                    </p>
+                  </div>
+                </div>
                 
                 {isVocationalOrg && (
                   <div className="p-6 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xs space-y-5">
@@ -2514,9 +2780,52 @@ const CourseUpload = () => {
               </div>
               )}
 
-              {/* STEP 3: Requirements & Docs (Vocational / Non-Formal Only) */}
+              {/* Collapsible Optional Settings Toggle (Requirements, Docs, Pacing & Language) */}
+              {((isFormalAcademicOrg && effectiveStepId === 1) ||
+                (!isFormalAcademicOrg && effectiveStepId === 2)) && (
+                <div className="order-4 mt-6 pt-5 border-t border-slate-200/80 dark:border-slate-700/80">
+                  <button
+                    type="button"
+                    onClick={() => setShowOptionalSettings((prev) => !prev)}
+                    className="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 hover:border-[#0078d4]/40 transition cursor-pointer text-left"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] flex items-center justify-center shrink-0">
+                        <SlidersHorizontal className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-slate-900 dark:text-white font-heading">
+                          {isFormalAcademicOrg
+                            ? "Optional: Pacing, Duration & Language"
+                            : "Optional: Admission Requirements, Documents & Pacing"}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          Smart defaults applied ({pacing} · {durationWeeks || "8 Weeks"} · {language || "English"}
+                          {!isFormalAcademicOrg && (requiredDocList.length > 0 || studentReqList.length > 0)
+                            ? ` · ${requiredDocList.length} doc(s), ${studentReqList.length} req(s)`
+                            : ""}
+                          )
+                        </p>
+                      </div>
+                    </div>
+                    <span className="text-xs font-bold text-[#0078d4] dark:text-[#04a4ec] inline-flex items-center gap-1 shrink-0 font-heading">
+                      {showOptionalSettings ? (
+                        <>
+                          Hide <ChevronUp className="w-4 h-4" />
+                        </>
+                      ) : (
+                        <>
+                          Customise <ChevronDown className="w-4 h-4" />
+                        </>
+                      )}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {/* OPTIONAL: Requirements & Docs (Vocational / Non-Formal Only) */}
               {!isFormalAcademicOrg && (
-              <div className={effectiveStepId === 3 ? 'block animate-in fade-in slide-in-from-right-4 space-y-6' : 'hidden'}>
+              <div className={effectiveStepId === 2 && showOptionalSettings ? 'order-5 block animate-in fade-in slide-in-from-top-2 space-y-6 mt-4' : 'hidden'}>
                 
                 <div className="bg-slate-50 dark:bg-slate-900/50 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xs space-y-5">
                   <div>
@@ -2620,8 +2929,8 @@ const CourseUpload = () => {
               </div>
               )}
 
-              {/* STEP 4: Pacing & Language */}
-              <div className={effectiveStepId === 4 ? 'block animate-in fade-in slide-in-from-right-4 space-y-6' : 'hidden'}>
+              {/* OPTIONAL: Pacing & Language */}
+              <div className={((isFormalAcademicOrg && effectiveStepId === 1) || (!isFormalAcademicOrg && effectiveStepId === 2)) && showOptionalSettings ? 'order-6 block animate-in fade-in slide-in-from-top-2 space-y-6 mt-4' : 'hidden'}>
                 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
                   <div>
@@ -2756,8 +3065,16 @@ const CourseUpload = () => {
                 </div>
               </div>
 
-              {/* STEP 5: Learning & Instructor */}
-              <div className={effectiveStepId === 5 ? 'block animate-in fade-in slide-in-from-right-4 space-y-6' : 'hidden'}>
+              {/* Learning & Instructor (Step 1 for Formal Academic, Step 2 for Vocational) */}
+              <div
+                className={
+                  (isFormalAcademicOrg && effectiveStepId === 1)
+                    ? 'order-2 block animate-in fade-in slide-in-from-right-4 space-y-6 mt-8 pt-6 border-t border-slate-200/80 dark:border-slate-700/80'
+                    : (!isFormalAcademicOrg && effectiveStepId === 2)
+                      ? 'order-2 block animate-in fade-in slide-in-from-right-4 space-y-6'
+                      : 'hidden'
+                }
+              >
                 
                 <div className="bg-slate-50 dark:bg-slate-900/50 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xs space-y-5">
                   <div>
@@ -2974,9 +3291,9 @@ const CourseUpload = () => {
                 </div>
               </div>
 
-              {/* STEP 7: Credentials & Policies (Vocational / Non-Formal Only) */}
+              {/* Credentials & Policies (Step 2 for Vocational / Non-Formal Only) */}
               {!isFormalAcademicOrg && (
-                <div className={effectiveStepId === 7 ? 'block animate-in fade-in slide-in-from-right-4 space-y-6' : 'hidden'}>
+                <div className={effectiveStepId === 2 ? 'order-3 block animate-in fade-in slide-in-from-right-4 space-y-6 mt-6' : 'hidden'}>
                   <div className="p-6 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xs space-y-5">
                     <div>
                       <h3 className="text-sm font-bold text-slate-900 dark:text-white font-heading flex items-center">
@@ -3118,7 +3435,7 @@ const CourseUpload = () => {
               )}
 
               {/* STEP 6: Curriculum Builder (Module -> Section -> Lectures) */}
-              <div className={effectiveStepId === 6 ? 'block animate-in fade-in slide-in-from-right-4 space-y-6' : 'hidden'}>
+              <div className={effectiveStepId === 6 ? 'order-7 block animate-in fade-in slide-in-from-right-4 space-y-6' : 'hidden'}>
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-slate-200 dark:border-slate-700">
                   <div>
                     <h3 className="text-sm font-bold text-slate-900 dark:text-white font-heading flex items-center">
@@ -3866,9 +4183,9 @@ const CourseUpload = () => {
                 </div>
               </div>
               
-              {/* Common Action Buttons below forms (Not on Step 6 because it has its own Publish button) */}
+              {/* Common Action Buttons below forms (Not on Curriculum step because it has its own Publish button) */}
               {currentVisibleStepIndex < visibleSteps.length - 1 && (
-                <div className="flex gap-3 pt-8 mt-4 border-t border-slate-100 dark:border-slate-700">
+                <div className="order-8 flex flex-col sm:flex-row gap-3 pt-8 mt-6 border-t border-slate-100 dark:border-slate-700">
                   {currentVisibleStepIndex > 0 && (
                     <button 
                       type="button" 
@@ -3876,11 +4193,40 @@ const CourseUpload = () => {
                         setSubmitError("");
                         goToPreviousStep();
                       }} 
-                      className="px-6 py-3.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-sm font-bold transition shadow-2xs cursor-pointer font-heading flex items-center justify-center"
+                      className="px-5 py-3.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-sm font-bold transition shadow-2xs cursor-pointer font-heading flex items-center justify-center"
                     >
                       <ArrowLeft className="w-4 h-4 mr-1.5" /> Back
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      handleSubmit(e);
+                    }}
+                    disabled={
+                      loading ||
+                      !description.trim() ||
+                      (isBasicEduOrg
+                        ? !resolvedBasicClassLabel || !resolvedBasicSubjectLabel
+                        : !title.trim()) ||
+                      (isHigherEduInstitution && !selectedHigherCatalogCourseObj)
+                    }
+                    className="px-5 py-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white rounded-xl text-sm font-bold flex items-center justify-center gap-2 transition shadow-2xs cursor-pointer font-heading"
+                    title="Publish right away with smart defaults and add syllabus lessons later"
+                  >
+                    {loading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Publishing...
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-4 h-4" />
+                        Quick Publish Now
+                      </>
+                    )}
+                  </button>
                   <button 
                     type="button" 
                     onClick={() => {
@@ -3889,13 +4235,16 @@ const CourseUpload = () => {
                     }}
                     disabled={
                       effectiveStepId === 1 &&
-                      (!title.trim() ||
-                        !description.trim() ||
+                      (!description.trim() ||
+                        (isBasicEduOrg
+                          ? !resolvedBasicClassLabel || !resolvedBasicSubjectLabel
+                          : !title.trim()) ||
                         (isHigherEduInstitution && !selectedHigherCatalogCourseObj))
                     }
-                    className="flex-1 bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white rounded-xl py-3.5 text-sm font-bold flex items-center justify-center transition shadow-sm cursor-pointer font-heading ml-auto"
+                    className="flex-1 bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white rounded-xl py-3.5 px-6 text-sm font-bold flex items-center justify-center transition shadow-sm cursor-pointer font-heading"
                   >
-                    Next Step <ArrowRight className="w-4 h-4 ml-2" />
+                    Next: {visibleSteps[currentVisibleStepIndex + 1]?.title || "Continue"}{" "}
+                    <ArrowRight className="w-4 h-4 ml-2" />
                   </button>
                 </div>
               )}

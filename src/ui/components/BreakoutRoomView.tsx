@@ -15,7 +15,7 @@ import {
   ArrowLeftRight,
   ChevronDown,
   Clock,
-  LayoutGrid,
+  DoorOpen,
   LogOut,
   Megaphone,
   Mic,
@@ -234,7 +234,7 @@ const BreakoutStageInner: React.FC<BreakoutStageInnerProps> = ({
       <div className="h-12 px-3 sm:px-4 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-7 h-7 rounded-lg bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center shrink-0">
-            <LayoutGrid className="w-3.5 h-3.5 text-indigo-300" />
+            <DoorOpen className="w-3.5 h-3.5 text-indigo-300" />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
@@ -550,46 +550,49 @@ const BreakoutStageInner: React.FC<BreakoutStageInnerProps> = ({
       </div>
 
       {/* Bottom Media Control Bar */}
-      <div className="h-16 px-4 bg-slate-900/95 border-t border-slate-800 flex items-center justify-center gap-3 shrink-0">
+      <div className="h-[46px] sm:h-14 px-2 sm:px-4 bg-slate-900/95 border-t border-slate-800 flex items-center justify-center gap-1.5 sm:gap-2.5 shrink-0">
         <button
           type="button"
           onClick={toggleMic}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-colors border ${
+          aria-label={isMicrophoneEnabled ? 'Mute' : 'Unmute'}
+          className={`flex items-center justify-center gap-1.5 h-[30px] px-2.5 sm:h-auto sm:px-3.5 sm:py-2 rounded-lg sm:rounded-xl font-bold text-[11px] sm:text-xs transition-colors border cursor-pointer ${
             isMicrophoneEnabled
               ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-white'
               : 'bg-rose-600/20 hover:bg-rose-600/30 border-rose-500/40 text-rose-200'
           }`}
         >
-          {isMicrophoneEnabled ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-          <span>{isMicrophoneEnabled ? 'Mute' : 'Unmute'}</span>
+          {isMicrophoneEnabled ? <Mic className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <MicOff className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
+          <span className="hidden sm:inline">{isMicrophoneEnabled ? 'Mute' : 'Unmute'}</span>
         </button>
 
         <button
           type="button"
           onClick={toggleCam}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-colors border ${
+          aria-label={isCameraEnabled ? 'Stop Video' : 'Start Video'}
+          className={`flex items-center justify-center gap-1.5 h-[30px] px-2.5 sm:h-auto sm:px-3.5 sm:py-2 rounded-lg sm:rounded-xl font-bold text-[11px] sm:text-xs transition-colors border cursor-pointer ${
             isCameraEnabled
               ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-white'
               : 'bg-rose-600/20 hover:bg-rose-600/30 border-rose-500/40 text-rose-200'
           }`}
         >
-          {isCameraEnabled ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
-          <span>{isCameraEnabled ? 'Stop Video' : 'Start Video'}</span>
+          {isCameraEnabled ? <Video className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <VideoOff className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
+          <span className="hidden sm:inline">{isCameraEnabled ? 'Stop Video' : 'Start Video'}</span>
         </button>
 
         <button
           type="button"
           onClick={toggleScreenShare}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-colors border ${
+          aria-label={isScreenShareEnabled ? 'Stop Share' : 'Share Screen'}
+          className={`flex items-center justify-center gap-1.5 h-[30px] px-2.5 sm:h-auto sm:px-3.5 sm:py-2 rounded-lg sm:rounded-xl font-bold text-[11px] sm:text-xs transition-colors border cursor-pointer ${
             isScreenShareEnabled
               ? 'bg-[#04a4ec]/20 hover:bg-[#04a4ec]/30 border-[#04a4ec]/50 text-[#04a4ec]'
               : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
           }`}
         >
           {isScreenShareEnabled ? (
-            <MonitorOff className="w-4 h-4" />
+            <MonitorOff className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           ) : (
-            <Monitor className="w-4 h-4" />
+            <Monitor className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           )}
           <span className="hidden sm:inline">
             {isScreenShareEnabled ? 'Stop Share' : 'Share Screen'}
@@ -599,10 +602,11 @@ const BreakoutStageInner: React.FC<BreakoutStageInnerProps> = ({
         <button
           type="button"
           onClick={handleSafeLeave}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs bg-rose-600 hover:bg-rose-500 text-white transition-colors"
+          aria-label={session.usedDualConnection ? 'Back to Main Call' : 'Leave Breakout'}
+          className="flex items-center justify-center gap-1.5 h-[30px] px-2.5 sm:h-auto sm:px-3.5 sm:py-2 rounded-lg sm:rounded-xl font-bold text-[11px] sm:text-xs bg-rose-600 hover:bg-rose-500 text-white transition-colors cursor-pointer"
         >
-          <LogOut className="w-4 h-4" />
-          <span>{session.usedDualConnection ? 'Back to Main Call' : 'Leave Breakout'}</span>
+          <LogOut className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+          <span className="hidden xs:inline sm:inline">{session.usedDualConnection ? 'Main Call' : 'Leave'}</span>
         </button>
       </div>
     </div>
@@ -666,6 +670,18 @@ export const BreakoutRoomView: React.FC<BreakoutRoomViewProps> = ({
     }
   };
 
+  const handleError = (err: Error) => {
+    const msg = err?.message?.toLowerCase() || '';
+    if (
+      msg.includes('error reading from signal stream') ||
+      msg.includes('received leave request while trying to') ||
+      msg.includes('websocket')
+    ) {
+      return;
+    }
+    console.warn('[BreakoutRoom] LiveKit warning:', err);
+  };
+
   return (
     <LiveKitRoom
       key={session.livekitRoomName}
@@ -676,6 +692,7 @@ export const BreakoutRoomView: React.FC<BreakoutRoomViewProps> = ({
       audio={false}
       video={false}
       onDisconnected={handleDisconnected}
+      onError={handleError}
     >
       <BreakoutStageInner
         session={session}

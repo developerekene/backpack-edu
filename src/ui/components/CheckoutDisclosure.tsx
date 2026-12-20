@@ -131,7 +131,7 @@ export const CheckoutDisclosure: React.FC<CheckoutDisclosureProps> = ({
             <strong>Supplier of Record:</strong>{" "}
             {transactionType === "payroll"
               ? `${providerName ? `${providerName} Payroll via ` : ""}Backpack Verified Salary Settlement.`
-              : `${providerName ? `${providerName} via ` : ""}Backpack Digital Educational Services.`}{" "}
+              : `${providerName ? `${providerName} via ` : ""}Backpack Inc.`}{" "}
             Billing is a transparent one-time transaction; no recurring subscriptions or unauthorised debits will occur.
           </span>
         </div>

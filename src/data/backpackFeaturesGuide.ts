@@ -140,7 +140,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
     shortDescription:
       "Manage admission windows, applicant reviews, member invites, multi-currency Paystack tuition checkout, instalments, donations, and direct bank payouts.",
     fullOverview:
-      "Handle the complete enrolment and tuition lifecycle in one workflow—from timed admission sessions and application screening to direct institutional bank settlements through Paystack subaccounts.",
+      "Handle the complete enrolment and tuition lifecycle in one workflow—from timed admission sessions and application screening to direct institutional bank payouts.",
     accent: "emerald",
     icon: "credit-card",
     availableTo: ["Institutions", "Instructors", "Students"],
@@ -164,24 +164,24 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
           "Collect tuition cleanly across regional African currencies with flexible payment structures.",
         items: [
           "Support tuition payments in regional currencies (NGN, GHS, KES, ZAR, USD) via verified Paystack checkout.",
-          "Configure upfront single tuition payments or structured instalment milestone splits.",
+          "Configure upfront single tuition payments or structured instalment payment plans.",
           "Accept optional course donations and non-profit tuition support through dedicated donation modals.",
           "Display clear checkout disclosures and automated payment reference verification.",
         ],
       },
       {
-        title: "Direct Subaccount Bank Settlements",
+        title: "Direct Institutional Bank Payouts",
         description:
           "Route tuition revenue directly to institutional bank accounts without manual reconciliation.",
         items: [
-          "Onboard institutional bank accounts via Paystack Subaccount setup in Settings.",
+          "Onboard institutional bank accounts via Payout Bank Account setup in Settings.",
           "Inspect transparent provider revenue breakdowns before payout.",
         ],
       },
     ],
     workflowSteps: [
       {
-        title: "Connect Payout Subaccount",
+        title: "Connect Payout Bank Account",
         description:
           "Link your institutional bank account in Settings so approved tuition payments settle directly to your academy.",
       },
@@ -200,7 +200,7 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
       {
         role: "Institutions",
         summary:
-          "Configure Paystack subaccounts, manage admission windows, approve or reject applicants, and invite members.",
+          "Connect institutional payout bank accounts, manage admission windows, approve or reject applicants, and invite members.",
       },
       {
         role: "Instructors",
@@ -545,12 +545,12 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
   {
     slug: "payroll-disbursements",
     number: "07",
-    title: "Staff Payroll, Split Groups & Payslips",
+    title: "Staff Payroll, Pay Groups & Payslips",
     category: "Institutional Finance",
     shortDescription:
-      "Disburse instructor salaries individually, in batches, or via Paystack split groups across multiple currencies with itemized allowances, deductions, and PDF payslips.",
+      "Disburse instructor salaries individually, in batches, or via saved Pay Groups across multiple currencies with itemized allowances, deductions, and PDF payslips.",
     fullOverview:
-      "Eliminate manual salary spreadsheets. Institutions configure itemized instructor compensation packages, execute verified Paystack disbursements individually or in bulk split groups, and automatically issue downloadable PDF payslips.",
+      "Eliminate manual salary spreadsheets. Institutions configure itemized instructor compensation packages, execute verified Paystack disbursements individually or in bulk Pay Groups, and automatically issue downloadable PDF payslips.",
     accent: "emerald",
     icon: "banknote",
     availableTo: ["Institutions", "Instructors"],
@@ -558,11 +558,11 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
     appRouteLabel: "Open Payroll Portal",
     functionalities: [
       {
-        title: "Individual, Batch & Split-Group Disbursements",
+        title: "Individual, Batch & Pay-Group Disbursements",
         description:
           "Pay one instructor or an entire department in a single verified checkout.",
         items: [
-          "Execute individual payouts, ad-hoc multi-staff batch splits, or reusable Paystack Split Groups.",
+          "Execute individual payouts, ad-hoc multi-staff batch payouts, or reusable Pay Groups.",
           "Support five payroll currencies: NGN, GHS, KES, ZAR, and USD.",
           "Verify every payout transaction reference against Paystack with transparent fee breakdowns.",
         ],
@@ -590,14 +590,14 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
     ],
     workflowSteps: [
       {
-        title: "Verify Instructor Bank Subaccounts",
+        title: "Verify Instructor Payout Bank Accounts",
         description:
           "Instructors connect their bank payout details in Settings so they appear ready for payout in the institutional Payroll roster.",
       },
       {
-        title: "Configure Breakdown or Split Group",
+        title: "Configure Breakdown or Pay Group",
         description:
-          "Set basic salary, allowances, and deductions for each staff member, and optionally group faculty into reusable Split Groups.",
+          "Set basic salary, allowances, and deductions for each staff member, and optionally group faculty into reusable Pay Groups.",
       },
       {
         title: "Run Payroll & Issue PDF Payslips",
@@ -609,12 +609,12 @@ export const BACKPACK_FEATURES_GUIDE: BackpackFeatureGuide[] = [
       {
         role: "Institutions",
         summary:
-          "Manage instructor salary breakdowns, create split groups, disburse single or batch payroll via Paystack, and audit payout records.",
+          "Manage instructor salary breakdowns, create Pay Groups, disburse single or batch payroll via Paystack, and audit payout records.",
       },
       {
         role: "Instructors",
         summary:
-          "Link a verified bank subaccount in Settings, receive direct salary disbursements, and view or download official PDF payslips.",
+          "Link a verified payout bank account in Settings, receive direct salary disbursements, and view or download official PDF payslips.",
       },
     ],
   },

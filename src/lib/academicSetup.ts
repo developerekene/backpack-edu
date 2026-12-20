@@ -1,4 +1,5 @@
 import type {
+  BasicEducationConfig,
   Course,
   EnrollmentRequest,
   HigherEducationConfig,
@@ -6,6 +7,11 @@ import type {
   OrgMember,
   User,
 } from "../types";
+import {
+  createBasicEducationConfigFromPreset,
+  inferCountryCodeFromLocation,
+} from "../data/basicEducationPresets";
+import { createHigherEducationConfigFromPreset } from "../data/higherEducationPresets";
 import {
   doesOrgMatchId,
   getUserAdminOrgs,
@@ -529,4 +535,56 @@ export function buildAcademicSetupSettingsUrl(orgId?: string): string {
   params.set("section", "academic-setup");
   if (orgId) params.set("orgId", orgId);
   return `/settings?${params.toString()}`;
+}
+
+/**
+ * Builds a recommended 1-click Academic Setup payload from the institution's
+ * country/phase preset so new Basic & Higher Ed schools can launch immediately.
+ */
+export function buildRecommendedQuickUnlockPayload(
+  organization: Organization | null | undefined,
+  effectiveOrgType: "basic" | "higher",
+  fallbackName?: string,
+  fallbackLocation?: string,
+  fallbackCurrency?: string,
+) {
+  const savedAtIso = new Date().toISOString();
+  const countryCode =
+    organization?.country ||
+    inferCountryCodeFromLocation(
+      organization?.location || fallbackLocation || "Nigeria",
+    );
+  const currency = organization?.baseCurrency || fallbackCurrency || "NGN";
+  const orgName = organization?.name || fallbackName || "My Institution";
+  const phase =
+    organization?.institutionPhase ||
+    (effectiveOrgType === "higher" ? "university" : "combined");
+
+  if (effectiveOrgType === "higher") {
+    const config: HigherEducationConfig =
+      organization?.higherEducationConfig ||
+      createHigherEducationConfigFromPreset(countryCode, {
+        institutionPhase: phase,
+        institutionName: orgName,
+        currency,
+      });
+    return {
+      higherEducationConfig: { ...config, updatedAt: savedAtIso },
+      academicSetupCompleted: true,
+      academicSetupCompletedAt: savedAtIso,
+    };
+  }
+
+  const config: BasicEducationConfig =
+    organization?.basicEducationConfig ||
+    createBasicEducationConfigFromPreset(countryCode, {
+      institutionPhase: phase,
+      schoolName: orgName,
+      currency,
+    });
+  return {
+    basicEducationConfig: { ...config, updatedAt: savedAtIso },
+    academicSetupCompleted: true,
+    academicSetupCompletedAt: savedAtIso,
+  };
 }

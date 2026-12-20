@@ -770,7 +770,7 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({
                                                 /{course.installmentInterval === 'weekly' ? 'wk' : 'mo'}
                                             </span>
                                         </div>
-                                        <div className="text-[10px] text-slate-500 mt-1">Split tuition upon acceptance</div>
+                                        <div className="text-[10px] text-slate-500 mt-1">Pay in instalments upon acceptance</div>
                                     </button>
                                 )}
                             </div>
