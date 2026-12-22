@@ -29,6 +29,7 @@ import {
   ArrowLeftRight,
   BookOpen,
   Newspaper,
+  BarChart3,
   FileSpreadsheet,
   Home as HomeIcon,
   Info,
@@ -326,6 +327,10 @@ export const Navbar = () => {
                   Journal
                 </Link>
 
+                <Link to="/polls" className={getLinkStyle("/polls")}>
+                  Polls
+                </Link>
+
                 {(currentUser.role === "organization" ||
                   currentUser.role === "instructor" ||
                   currentUser.role === "super_admin" ||
@@ -595,6 +600,10 @@ export const Navbar = () => {
                   Journal
                 </Link>
 
+                <Link to="/polls" className={getLinkStyle("/polls")}>
+                  Polls
+                </Link>
+
                 <div className="flex items-center space-x-2 pl-2">
                   <Link
                     to={loginUrl}
@@ -785,6 +794,15 @@ export const Navbar = () => {
               <span>Settings</span>
             </Link>
           )}
+
+          <Link
+            to="/polls"
+            onClick={closeMenu}
+            className={`${getMobileLinkStyle("/polls")} flex items-center space-x-2`}
+          >
+            <BarChart3 className="w-4 h-4 text-pink-500 dark:text-pink-400 shrink-0" />
+            <span>Polls</span>
+          </Link>
 
           <Link
             to="/journal"

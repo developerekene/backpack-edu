@@ -16,6 +16,7 @@ import {
   warnFirestoreQuotaOnce,
 } from "../lib/firebase";
 import { deactivateAndDeleteSubaccount } from "../lib/paystackGateway";
+import { authFetch } from "../lib/authFetch";
 import {
   collection,
   getDocs,
@@ -532,6 +533,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [abuseReports, setAbuseReports] = useState<AbuseReport[]>(() =>
     loadCache("abuseReports", []),
   );
+  // In-memory document cache kept incrementally warm from onSnapshot docChanges()
+  // so helper sweeps avoid redundant full-collection Firestore reads.
+  const backpackDocCacheRef = useRef<Map<string, Record<string, unknown>>>(new Map());
+  const snapshotDebounceRef = useRef<number | null>(null);
 
   // Helper to update personalInformation within the user object of a backpack document
   const updateBackpackPersonalInfo = async (
@@ -642,12 +647,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
     if (isFirestoreQuotaCooldownActive()) return;
     try {
-      const snap = await getDocs(collection(db, "backpack"));
       const fieldParts = field.split(".");
-      for (const docSnap of snap.docs) {
-        if (updatedUids.has(docSnap.id)) continue;
-        const data = docSnap.data();
-        const userObj = getUserData(data);
+      const cachedEntries: Array<{ id: string; data: Record<string, unknown> }> =
+        backpackDocCacheRef.current.size > 0
+          ? Array.from(backpackDocCacheRef.current.entries()).map(([id, data]) => ({ id, data }))
+          : (await getDocs(collection(db, "backpack"))).docs.map((d) => ({
+              id: d.id,
+              data: d.data() as Record<string, unknown>,
+            }));
+      for (const entry of cachedEntries) {
+        if (updatedUids.has(entry.id)) continue;
+        const userObj = getUserData(entry.data);
         let list: T[] = [];
         if (fieldParts.length === 2) {
           const parentObj = (userObj[fieldParts[0]] as Record<string, any>) || {};
@@ -658,7 +668,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           list = userObj[field] as T[];
         }
         if (list.some((item) => item.id === itemId)) {
-          await updateBackpackUserField<T>(docSnap.id, field, (cur) =>
+          await updateBackpackUserField<T>(entry.id, field, (cur) =>
             cur.filter((item) => item.id !== itemId),
           );
         }
@@ -799,6 +809,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
       backpackSnap.docs.forEach((docSnap: any) => {
         const data = docSnap.data();
+        backpackDocCacheRef.current.set(docSnap.id, data as Record<string, unknown>);
         const userObj = getUserData(data);
 
         const personalInfo =
@@ -1273,7 +1284,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         setPayrollPayslips,
       );
       try {
-        const repRes = await fetch("/api/reports");
+        const repRes = await authFetch("/api/reports");
         if (repRes.ok) {
           const repJson = await repRes.json();
           if (Array.isArray(repJson?.reports)) {
@@ -2217,6 +2228,39 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     let deliveredInitial = false;
     let disposed = false;
 
+    const scheduleSnapshotApply = (snap: any, immediate: boolean) => {
+      try {
+        if (typeof snap?.docChanges === "function") {
+          for (const change of snap.docChanges()) {
+            if (change.type === "removed") {
+              backpackDocCacheRef.current.delete(change.doc.id);
+            } else {
+              backpackDocCacheRef.current.set(
+                change.doc.id,
+                change.doc.data() as Record<string, unknown>,
+              );
+            }
+          }
+        }
+      } catch {
+        /* ignore docChanges parse notice */
+      }
+      if (snapshotDebounceRef.current !== null) {
+        window.clearTimeout(snapshotDebounceRef.current);
+        snapshotDebounceRef.current = null;
+      }
+      if (immediate) {
+        void loadAllBackpackData(snap);
+        return;
+      }
+      snapshotDebounceRef.current = window.setTimeout(() => {
+        snapshotDebounceRef.current = null;
+        if (!disposed) {
+          void loadAllBackpackData(snap);
+        }
+      }, 200);
+    };
+
     // Defer stream binding by one tick so React StrictMode double-mounts don't open
     // and immediately abort an in-flight Firestore WebChannel Listen connection.
     const startTimer = window.setTimeout(() => {
@@ -2225,14 +2269,24 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         setIsLoadingApp(false);
         return;
       }
+
+      // Unauthenticated visitors use a single cached one-shot read (backed by IndexedDB
+      // persistent cache) instead of holding open permanent real-time WebChannel streams.
+      if (!currentUser?.id) {
+        deliveredInitial = true;
+        void loadAllBackpackData();
+        return;
+      }
+
       try {
         unsubscribe = onSnapshot(
           collection(db, "backpack"),
           (snap) => {
+            const isFirst = !deliveredInitial;
             deliveredInitial = true;
             hasRealtimeCollectionSyncRef.current = true;
             lastCollectionReadAtRef.current = Date.now();
-            loadAllBackpackData(snap);
+            scheduleSnapshotApply(snap, isFirst);
           },
           (err) => {
             hasRealtimeCollectionSyncRef.current = false;
@@ -2275,10 +2329,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       hasRealtimeCollectionSyncRef.current = false;
       window.clearTimeout(startTimer);
       window.clearTimeout(fallbackTimer);
+      if (snapshotDebounceRef.current !== null) {
+        window.clearTimeout(snapshotDebounceRef.current);
+        snapshotDebounceRef.current = null;
+      }
       window.removeEventListener("online", handleOnline);
       if (unsubscribe) unsubscribe();
     };
-  }, [loadAllBackpackData]);
+  }, [loadAllBackpackData, currentUser?.id]);
 
   // Organization Operations (stored inside backpack/{userId} -> user -> personalInformation)
   const updateOrganization = async (
@@ -2511,7 +2569,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       );
     }
     try {
-      await fetch("/api/reports", {
+      await authFetch("/api/reports", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(cleaned),
@@ -2577,7 +2635,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       ).catch(() => {});
     }
     try {
-      await fetch(`/api/reports/${encodeURIComponent(reportId)}`, {
+      await authFetch(`/api/reports/${encodeURIComponent(reportId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

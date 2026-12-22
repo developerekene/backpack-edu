@@ -38,9 +38,25 @@ import {
 } from "../../../lib/approval";
 import { uploadToCloudinary } from "../../../lib/upload";
 import { BlogMediaViewer } from "./BlogMediaViewer";
+import { PlatformPollCard } from "../polls/PlatformPollCard";
+import { usePollContext } from "../../../store/PollContext";
 import { LoadingImage } from "../LoadingImage";
 import { EDITORIAL_AUTHORS } from "../../../data/editorialArticles";
 import { normaliseEventBannerSize } from "../../../lib/eventMeta";
+
+const EmbeddedJournalPoll: React.FC<{ pollId: string; isPreview?: boolean }> = ({
+  pollId,
+  isPreview,
+}) => {
+  const { polls } = usePollContext();
+  const poll = polls.find((p) => p.id === pollId);
+  if (!poll) return null;
+  return (
+    <div className="mt-4">
+      <PlatformPollCard poll={poll} mode="embedded" previewOnly={isPreview} />
+    </div>
+  );
+};
 
 interface BlogPostCardProps {
   post: BlogPost;
@@ -597,6 +613,9 @@ export const BlogPostCard: React.FC<BlogPostCardProps> = ({
             ))}
           </div>
         )}
+
+        {/* Embedded Interactive Poll */}
+        {post.embeddedPollId && <EmbeddedJournalPoll pollId={post.embeddedPollId} isPreview={isPreview} />}
 
         {isDetailView && (
           <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-700/70">

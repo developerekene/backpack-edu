@@ -1,5 +1,11 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
-import { initializeFirestore, getFirestore, Firestore } from "firebase/firestore";
+import {
+  initializeFirestore,
+  getFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  Firestore,
+} from "firebase/firestore";
 import { getAuth } from "firebase/auth";
 import { getStorage } from "firebase/storage";
 import { getAnalytics } from "firebase/analytics";
@@ -16,16 +22,26 @@ const firebaseConfig = {
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
-// Use auto-detect long polling (allows fast fetch streams when available and falls back smoothly)
-// instead of forcing legacy XHR long-polling on every initial WebChannel handshake.
+// Enable persistent multi-tab IndexedDB caching + auto-detect long polling
+// so repeat loads and multi-tab sessions reuse cached docs and cut Firestore reads drastically.
 let dbInstance: Firestore;
 try {
   dbInstance = initializeFirestore(app, {
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager(),
+    }),
     experimentalAutoDetectLongPolling: true,
     ignoreUndefinedProperties: true,
   });
 } catch {
-  dbInstance = getFirestore(app);
+  try {
+    dbInstance = initializeFirestore(app, {
+      experimentalAutoDetectLongPolling: true,
+      ignoreUndefinedProperties: true,
+    });
+  } catch {
+    dbInstance = getFirestore(app);
+  }
 }
 export const db = dbInstance;
 

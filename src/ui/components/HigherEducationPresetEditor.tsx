@@ -892,15 +892,15 @@ export const HigherEducationPresetEditor: React.FC<
   return (
     <div className="rounded-2xl border border-[#b8daf4] dark:border-[#1e3a52] bg-[#f8fbfe] dark:bg-[#0d1f2d] p-5 space-y-5">
       {/* Header Summary */}
-      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-        <div className="space-y-1">
+      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+        <div className="space-y-1 min-w-0 flex-1">
           <div className="flex items-center gap-2 text-[#0078d4] dark:text-[#04a4ec]">
-            <GraduationCap className="w-5 h-5" />
-            <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white font-heading">
+            <GraduationCap className="w-5 h-5 shrink-0" />
+            <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white font-heading leading-snug">
               Higher Education Academic Structure &amp; Governance
             </h3>
           </div>
-          <p className="text-xs text-slate-600 dark:text-slate-300">
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
             Nothing is pre-filled for you. Use the examples below to add your
             organisation&apos;s own {config.labels.facultyLabel.toLowerCase()}s,
             departments, programmes, grading scale, exam rules, and fees.
@@ -912,11 +912,11 @@ export const HigherEducationPresetEditor: React.FC<
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="px-3 py-1.5 rounded-lg bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-1.5 rounded-lg bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Sliders className="w-3.5 h-3.5" />
             <span>{expanded ? "Hide Details" : "Configure Structure"}</span>

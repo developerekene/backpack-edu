@@ -124,10 +124,7 @@ const Contact: React.FC = () => {
                     Physical Office Address
                   </div>
                   <p className="mt-0.5">
-                    Plot 14, Independence Layout, Enugu, Enugu State, Nigeria
-                  </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Lagos Liaison Office: Admiralty Way, Lekki Phase 1, Lagos, Nigeria
+                    17 Okokifor Street, off Okominor street, Niger cat., Ekpan, Warri, Delta State, Nigeria.
                   </p>
                 </div>
               </div>

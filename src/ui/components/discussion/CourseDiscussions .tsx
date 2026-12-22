@@ -1,24 +1,32 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { useAppContext } from "../../../store/AppContext";
 import { useAuth } from "../../../store/AuthContext";
+import { usePollContext } from "../../../store/PollContext";
 import {
   DiscussionChannel,
   DiscussionMessage,
-  DiscussionPoll,
+  PollFormat,
+  PollResultVisibility,
 } from "../../../types";
 import { generateId } from "../../../lib/id";
+import {
+  POLL_FORMAT_META,
+  getDefaultOptionsForFormat,
+} from "../../../lib/pollStore";
 import { ChannelSidebar } from "./ChannelSideBar";
 import { ChannelInfoPanel } from "./ChannelInfoPanel";
 import { MessageItem } from "./MessageItem";
 import { MessageComposer } from "./MessageComposer";
 import { PollCard } from "./PollCard";
+import { PlatformPollCard } from "../polls/PlatformPollCard";
 import {
   getLastRead,
   markChannelRead,
   getSavedMessageIds,
   toggleSavedMessage,
 } from "./DisscussionUtils";
-import { Search, Bookmark, Bell, BellOff, Users, X } from "lucide-react";
+import { Search, Bookmark, Bell, BellOff, Users, X, BarChart3 } from "lucide-react";
 
 const POLL_INTERVAL_MS = 30_000;
 const PRESENCE_PING_MS = 90_000;
@@ -37,6 +45,7 @@ export function CourseDiscussions({
     discussionChannels,
     discussionMessages,
     discussionPolls,
+    courses,
     coursePresence,
     orgMembers,
     addDiscussionChannel,
@@ -45,11 +54,15 @@ export function CourseDiscussions({
     setMessageVerified,
     togglePinMessage,
     toggleChannelSubscription,
-    addPoll,
     voteOnPoll,
     pingPresence,
   } = useAppContext();
   const { currentUser } = useAuth();
+  const { polls: platformPolls, createPoll } = usePollContext();
+  const currentCourse = useMemo(
+    () => courses.find((c) => c.id === courseId),
+    [courses, courseId],
+  );
 
   const courseChannels = discussionChannels
     .filter((c) => c.courseId === courseId)
@@ -70,7 +83,13 @@ export function CourseDiscussions({
   );
   const [showPollForm, setShowPollForm] = useState(false);
   const [pollQuestion, setPollQuestion] = useState("");
+  const [pollFormat, setPollFormat] = useState<PollFormat>("single_choice");
   const [pollOptions, setPollOptions] = useState(["", ""]);
+  const [pollDurationHours, setPollDurationHours] = useState<number>(24);
+  const [pollIsAnonymous, setPollIsAnonymous] = useState<boolean>(true);
+  const [pollResultVisibility, setPollResultVisibility] =
+    useState<PollResultVisibility>("after_vote");
+  const [creatingPoll, setCreatingPoll] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   // Provision a default channel once, if this course has none yet.
@@ -214,9 +233,24 @@ export function CourseDiscussions({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [discussionMessages, activeChannelId, searchQuery, filterTab, savedIds]);
 
-  const activePolls = discussionPolls
+  const activeLegacyPolls = discussionPolls
     .filter((p) => p.channelId === activeChannelId)
     .sort((a, b) => b.createdAt - a.createdAt);
+
+  const activePlatformPolls = useMemo(
+    () =>
+      platformPolls
+        .filter(
+          (p) =>
+            p.courseId === courseId &&
+            (!p.channelId || p.channelId === activeChannelId),
+        )
+        .sort(
+          (a, b) =>
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+        ),
+    [platformPolls, courseId, activeChannelId],
+  );
 
   const handleSend = useCallback(
     async (
@@ -277,33 +311,70 @@ export function CourseDiscussions({
   };
 
   const handleCreatePoll = useCallback(async () => {
-    if (!currentUser || !activeChannelId) return;
-    const cleanOptions = pollOptions.map((o) => o.trim()).filter(Boolean);
-    if (!pollQuestion.trim() || cleanOptions.length < 2) return;
-    const poll: DiscussionPoll = {
-      id: generateId("poll"),
-      channelId: activeChannelId,
-      courseId,
-      question: pollQuestion.trim(),
-      options: cleanOptions.map((label) => ({
-        id: generateId("popt"),
-        label,
-        votes: [],
-      })),
-      closesAt: Date.now() + 4 * 60 * 60 * 1000,
-      createdAt: Date.now(),
-    };
-    await addPoll(poll);
-    setPollQuestion("");
-    setPollOptions(["", ""]);
-    setShowPollForm(false);
+    if (!currentUser || !activeChannelId || creatingPoll) return;
+    if (!pollQuestion.trim()) return;
+    const builtOptions =
+      pollFormat === "yes_no" || pollFormat === "rating"
+        ? getDefaultOptionsForFormat(pollFormat)
+        : pollOptions
+            .map((label) => label.trim())
+            .filter(Boolean)
+            .map((label) => ({
+              id: generateId("popt"),
+              label,
+              voteCount: 0,
+            }));
+    if (builtOptions.length < 2) return;
+
+    setCreatingPoll(true);
+    try {
+      await createPoll({
+        postKind: currentCourse?.orgId ? "organization" : "personal",
+        question: pollQuestion.trim(),
+        format: pollFormat,
+        options: builtOptions,
+        maxSelections:
+          pollFormat === "multiple_choice"
+            ? Math.min(3, builtOptions.length)
+            : undefined,
+        category: "Education & Campus",
+        authorId: currentUser.id,
+        authorName: currentUser.name,
+        authorRole: currentUser.role,
+        orgId: currentCourse?.orgId,
+        courseId,
+        courseTitle: currentCourse?.title,
+        channelId: activeChannelId,
+        visibility: "course",
+        resultVisibility: pollResultVisibility,
+        requireSignIn: true,
+        isAnonymous: pollIsAnonymous,
+        allowVoteChange: true,
+        closesAt:
+          pollDurationHours > 0
+            ? new Date(Date.now() + pollDurationHours * 3_600_000).toISOString()
+            : undefined,
+      });
+      setPollQuestion("");
+      setPollFormat("single_choice");
+      setPollOptions(["", ""]);
+      setShowPollForm(false);
+    } finally {
+      setCreatingPoll(false);
+    }
   }, [
     currentUser,
     activeChannelId,
+    creatingPoll,
+    pollFormat,
     pollOptions,
     pollQuestion,
+    pollDurationHours,
+    pollIsAnonymous,
+    pollResultVisibility,
+    currentCourse,
     courseId,
-    addPoll,
+    createPoll,
   ]);
 
   const isSubscribed =
@@ -437,51 +508,145 @@ export function CourseDiscussions({
               </div>
               {!isStudent && (
                 <button
+                  type="button"
                   onClick={() => setShowPollForm((s) => !s)}
-                  className="ml-auto px-3 py-1.5 bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-300 border border-purple-200 dark:border-purple-800 rounded-lg text-xs font-bold transition"
+                  className="ml-auto px-3 py-1.5 bg-[#e2f0fb] dark:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec] border border-[#b9dcf7] dark:border-[#244e6d] rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
                 >
-                  + Poll
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  <span>{showPollForm ? "Close Poll Builder" : "New Classroom Poll"}</span>
                 </button>
               )}
             </div>
 
             {showPollForm && (
-              <div className="p-3 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2">
+              <div className="p-4 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    Create Classroom Poll (Synced with Backpack Polls)
+                  </span>
+                  <Link
+                    to={`/polls/create?courseId=${courseId}`}
+                    className="text-[11px] font-semibold text-[#0078d4] dark:text-[#04a4ec] hover:underline"
+                  >
+                    Open full poll builder →
+                  </Link>
+                </div>
+
                 <input
                   type="text"
                   value={pollQuestion}
                   onChange={(e) => setPollQuestion(e.target.value)}
-                  placeholder="Poll question"
-                  className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                  placeholder="Ask your class a question..."
+                  className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0078d4]"
                 />
-                {pollOptions.map((opt, i) => (
-                  <input
-                    key={i}
-                    type="text"
-                    value={opt}
+
+                <div className="flex flex-wrap gap-1.5">
+                  {(Object.keys(POLL_FORMAT_META) as PollFormat[]).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      onClick={() => {
+                        setPollFormat(fmt);
+                        if (fmt === "yes_no") setPollOptions(["Yes", "No"]);
+                        else if (fmt === "rating")
+                          setPollOptions(["1", "2", "3", "4", "5"]);
+                        else if (
+                          pollFormat === "yes_no" ||
+                          pollFormat === "rating"
+                        )
+                          setPollOptions(["", ""]);
+                      }}
+                      className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer ${
+                        pollFormat === fmt
+                          ? "border-[#0078d4] bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec]"
+                          : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                      }`}
+                    >
+                      {POLL_FORMAT_META[fmt].label}
+                    </button>
+                  ))}
+                </div>
+
+                {pollFormat !== "yes_no" && pollFormat !== "rating" && (
+                  <div className="space-y-2">
+                    {pollOptions.map((opt, i) => (
+                      <input
+                        key={i}
+                        type="text"
+                        value={opt}
+                        onChange={(e) =>
+                          setPollOptions((prev) =>
+                            prev.map((o, idx) =>
+                              idx === i ? e.target.value : o,
+                            ),
+                          )
+                        }
+                        placeholder={`Option ${i + 1}`}
+                        className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0078d4]"
+                      />
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-300">
+                  <select
+                    value={pollDurationHours}
+                    onChange={(e) => setPollDurationHours(Number(e.target.value))}
+                    className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                  >
+                    <option value={4}>Closes in 4 hours</option>
+                    <option value={24}>Closes in 24 hours</option>
+                    <option value={72}>Closes in 3 days</option>
+                    <option value={168}>Closes in 7 days</option>
+                    <option value={0}>No auto-close</option>
+                  </select>
+
+                  <select
+                    value={pollResultVisibility}
                     onChange={(e) =>
-                      setPollOptions((prev) =>
-                        prev.map((o, idx) => (idx === i ? e.target.value : o)),
+                      setPollResultVisibility(
+                        e.target.value as PollResultVisibility,
                       )
                     }
-                    placeholder={`Option ${i + 1}`}
-                    className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  />
-                ))}
-                <div className="flex items-center justify-between">
+                    className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                  >
+                    <option value="after_vote">Show results after voting</option>
+                    <option value="always">Always show live results</option>
+                    <option value="after_close">Hide until closed</option>
+                  </select>
+
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pollIsAnonymous}
+                      onChange={(e) => setPollIsAnonymous(e.target.checked)}
+                      className="accent-[#0078d4]"
+                    />
+                    <span>Anonymous</span>
+                  </label>
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  {pollFormat !== "yes_no" &&
+                  pollFormat !== "rating" &&
+                  pollOptions.length < 8 ? (
+                    <button
+                      type="button"
+                      onClick={() => setPollOptions((prev) => [...prev, ""])}
+                      className="text-xs font-bold text-[#0078d4] dark:text-[#04a4ec] hover:underline cursor-pointer"
+                    >
+                      + Add option
+                    </button>
+                  ) : (
+                    <span />
+                  )}
                   <button
                     type="button"
-                    onClick={() => setPollOptions((prev) => [...prev, ""])}
-                    className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                    disabled={creatingPoll}
+                    onClick={() => void handleCreatePoll()}
+                    className="px-4 py-1.5 bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white rounded-lg text-xs font-bold transition cursor-pointer"
                   >
-                    + Add option
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCreatePoll}
-                    className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold transition"
-                  >
-                    Publish Poll
+                    {creatingPoll ? "Publishing..." : "Publish Classroom Poll"}
                   </button>
                 </div>
               </div>
@@ -490,7 +655,15 @@ export function CourseDiscussions({
 
           {/* Feed */}
           <div className="flex-1 p-4 md:p-6 overflow-y-auto bg-slate-50 dark:bg-slate-900/50">
-            {activePolls.map((poll) => (
+            {activePlatformPolls.length > 0 && (
+              <div className="space-y-3 mb-4">
+                {activePlatformPolls.map((poll) => (
+                  <PlatformPollCard key={poll.id} poll={poll} mode="embedded" />
+                ))}
+              </div>
+            )}
+
+            {activeLegacyPolls.map((poll) => (
               <PollCard
                 key={poll.id}
                 poll={poll}

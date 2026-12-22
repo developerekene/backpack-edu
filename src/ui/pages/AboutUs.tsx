@@ -1103,11 +1103,9 @@ const AboutUs: React.FC = () => {
                 Physical Office Address
               </h3>
               <p className="leading-relaxed">
-                <strong>Head Office:</strong> Plot 14, Independence Layout, Enugu, Enugu State, Nigeria.
+                <strong>Head Office:</strong> 17 Okokifor Street, off Okominor street, Niger cat., Ekpan, Warri, Delta State, Nigeria.
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                <strong>Lagos Operations Liaison:</strong> Admiralty Way, Lekki Phase 1, Lagos, Nigeria.
-                <br />
                 Support Hours: Mon – Fri, 8:00 AM – 6:00 PM WAT.
               </p>
             </div>

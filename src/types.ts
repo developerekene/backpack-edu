@@ -360,7 +360,8 @@ export type AbuseReportTargetType =
   | "event"
   | "organization"
   | "instructor"
-  | "user";
+  | "user"
+  | "poll";
 
 export type AbuseReportCategory =
   | "fraud"
@@ -1364,6 +1365,88 @@ export interface BlogPost {
   updatedAt?: string;
   adminEditedAt?: string;
   coverImageCustomized?: boolean;
+  embeddedPollId?: string;
+}
+
+export type PollVisibility =
+  | "public"
+  | "unlisted"
+  | "members"
+  | "organization"
+  | "course"
+  | "event"
+  | "live_room";
+
+export type PollFormat =
+  | "single_choice"
+  | "multiple_choice"
+  | "yes_no"
+  | "rating";
+
+export type PollResultVisibility =
+  | "always"
+  | "after_vote"
+  | "after_close";
+
+export interface PollOption {
+  id: string;
+  label: string;
+  imageUrl?: string;
+  voteCount: number;
+}
+
+export interface PollVoteRecord {
+  id: string;
+  pollId: string;
+  voterId: string;
+  voterName?: string;
+  voterRole?: Role | "guest";
+  optionIds: string[];
+  ratingValue?: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface PlatformPoll {
+  id: string;
+  postKind: "personal" | "organization";
+  question: string;
+  description?: string;
+  format: PollFormat;
+  options: PollOption[];
+  maxSelections?: number;
+  category?: string;
+  tags?: string[];
+  authorId: string;
+  authorName: string;
+  authorRole: Role;
+  orgId?: string;
+  orgName?: string;
+  courseId?: string;
+  courseTitle?: string;
+  channelId?: string;
+  eventId?: string;
+  eventTitle?: string;
+  liveRoomName?: string;
+  visibility: PollVisibility;
+  resultVisibility: PollResultVisibility;
+  requireSignIn: boolean;
+  isAnonymous: boolean;
+  allowVoteChange: boolean;
+  closesAt?: string;
+  isClosed?: boolean;
+  totalVotes: number;
+  totalSelections?: number;
+  sharesCount: number;
+  isFeatured?: boolean;
+  approvalStatus: "pending" | "approved" | "rejected";
+  submittedAt?: string;
+  approvedAt?: string;
+  approvedBy?: string;
+  rejectedAt?: string;
+  rejectionReason?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 // =========================================================================

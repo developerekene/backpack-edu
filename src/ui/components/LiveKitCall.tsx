@@ -100,11 +100,16 @@ import {
   WifiOff,
   Sparkles,
   Keyboard,
+  Lock,
+  BarChart3,
 } from 'lucide-react';
 import { LiveClassRecorder, type LiveClassRecorderHandle } from './LiveClassRecorder';
 import { LiveClassTranscript, type TranscriptEntry } from './LiveClassTranscript';
 import { BreakoutRoomView, type ActiveBreakoutSession } from './BreakoutRoomView';
 import { BreakoutRoomsPanel, BreakoutParticipantPrompt } from './BreakoutRoomsPanel';
+import { LiveCallPollsDrawer } from './polls/LiveCallPollsDrawer';
+import { usePollContext } from '../../store/PollContext';
+import { isPollClosed } from '../../lib/pollStore';
 import {
   assignBreakoutParticipant,
   checkBreakoutLateJoin,
@@ -444,6 +449,7 @@ const ResponsiveVideoConference: React.FC<{
   callAudioVolume?: number;
   audioOnlyMode?: boolean;
   videoQualityPreference?: VideoQualityPreference;
+  suspended?: boolean;
 }> = ({
   cameraOrientation,
   syncedProfiles,
@@ -452,6 +458,7 @@ const ResponsiveVideoConference: React.FC<{
   callAudioVolume = 1,
   audioOnlyMode = false,
   videoQualityPreference = 'auto',
+  suspended = false,
 }) => {
   const room = useRoomContext();
   const lastAutoFocusedScreenShareTrack = useRef<TrackReferenceOrPlaceholder | null>(null);
@@ -570,6 +577,20 @@ const ResponsiveVideoConference: React.FC<{
 
     const reconcileSubscriptions = () => {
       if (disposed || room.state !== ConnectionState.Connected) return;
+      if (suspended) {
+        for (const remote of room.remoteParticipants.values()) {
+          for (const pub of remote.trackPublications.values()) {
+            if (pub.isSubscribed) {
+              try {
+                pub.setSubscribed(false);
+              } catch {
+                /* ignore */
+              }
+            }
+          }
+        }
+        return;
+      }
       const now = Date.now();
 
       // Refresh active speaker sticky grace map
@@ -729,6 +750,7 @@ const ResponsiveVideoConference: React.FC<{
     focusVisibleIdentitiesKey,
     audioOnlyMode,
     videoQualityPreference,
+    suspended,
   ]);
 
   const focusTrackOrientation = resolveTrackTileOrientation(
@@ -1140,9 +1162,15 @@ interface LiveCallMoreMenuProps {
   onToggleTranscript: () => void;
   recordingState: 'idle' | 'recording' | 'paused' | 'stopped';
   hasRecording: boolean;
+  canRecordSession: boolean;
+  canManageRecordingPermission?: boolean;
+  recordingPermissionMode?: 'none' | 'moderators' | 'all';
+  recordingRequestStatus?: 'idle' | 'pending' | 'declined';
   onStartRecording: () => void;
   onStopRecording: () => void;
   onViewRecording: () => void;
+  onRequestRecordingPermission?: () => void;
+  onChangeRecordingPermissionMode?: (mode: 'none' | 'moderators' | 'all') => void;
   stageLayoutMode?: 'auto' | 'grid' | 'spotlight';
   onChangeStageLayoutMode?: (mode: 'auto' | 'grid' | 'spotlight') => void;
   audioOnlyMode?: boolean;
@@ -1178,9 +1206,15 @@ const LiveCallMoreMenu: React.FC<LiveCallMoreMenuProps> = ({
   onToggleTranscript,
   recordingState,
   hasRecording,
+  canRecordSession,
+  canManageRecordingPermission = false,
+  recordingPermissionMode = 'none',
+  recordingRequestStatus = 'idle',
   onStartRecording,
   onStopRecording,
   onViewRecording,
+  onRequestRecordingPermission,
+  onChangeRecordingPermissionMode,
   stageLayoutMode,
   onChangeStageLayoutMode,
   audioOnlyMode,
@@ -1533,7 +1567,7 @@ const LiveCallMoreMenu: React.FC<LiveCallMoreMenuProps> = ({
             </span>
             <span className="text-[11px] font-semibold text-rose-400">Recording</span>
           </button>
-        ) : (
+        ) : canRecordSession ? (
           <button
             type="button"
             role="menuitem"
@@ -1545,6 +1579,91 @@ const LiveCallMoreMenu: React.FC<LiveCallMoreMenuProps> = ({
               <span className="truncate">{isEventCall ? 'Record Event' : 'Record Class'}</span>
             </span>
           </button>
+        ) : (
+          <button
+            type="button"
+            role="menuitem"
+            disabled={recordingRequestStatus === 'pending'}
+            onClick={onRequestRecordingPermission}
+            className="w-full px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-slate-200 hover:bg-slate-800/90 disabled:opacity-65 disabled:cursor-not-allowed transition flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+              <span className="min-w-0">
+                <span className="block truncate">
+                  {recordingRequestStatus === 'pending'
+                    ? 'Recording Requested'
+                    : isEventCall
+                    ? 'Request to Record Event'
+                    : 'Request to Record Class'}
+                </span>
+                <span className="block text-[10px] font-normal text-slate-400 truncate">
+                  {recordingRequestStatus === 'pending'
+                    ? 'Waiting for host permission'
+                    : recordingRequestStatus === 'declined'
+                    ? 'Request declined — tap to ask again'
+                    : recordingPermissionMode === 'moderators'
+                    ? 'Moderators only — tap to ask host'
+                    : 'Host permission required'}
+                </span>
+              </span>
+            </span>
+          </button>
+        )}
+
+        {canManageRecordingPermission && onChangeRecordingPermissionMode && (
+          <div className="px-2.5 py-2 space-y-1.5 rounded-xl bg-slate-950/60 border border-slate-800/80 mx-1 my-1">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
+                <Lock
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    recordingPermissionMode === 'all'
+                      ? 'text-emerald-400'
+                      : recordingPermissionMode === 'moderators'
+                      ? 'text-sky-400'
+                      : 'text-amber-400'
+                  }`}
+                />
+                <span>Who Can Record</span>
+              </span>
+              <span className="text-[10px] font-medium text-slate-400">
+                {recordingPermissionMode === 'all'
+                  ? 'All'
+                  : recordingPermissionMode === 'moderators'
+                  ? 'Moderators'
+                  : 'None'}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-950/90">
+              {(
+                [
+                  { id: 'none', label: 'None' },
+                  { id: 'moderators', label: 'Moderators' },
+                  { id: 'all', label: 'All' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onChangeRecordingPermissionMode(opt.id)}
+                  className={`py-1.5 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                    recordingPermissionMode === opt.id
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-[10px] text-slate-400 px-0.5 leading-snug">
+              {recordingPermissionMode === 'all'
+                ? 'All participants can record this session.'
+                : recordingPermissionMode === 'moderators'
+                ? 'Only the host and moderators can record.'
+                : 'No participants can record (host only).'}
+            </p>
+          </div>
         )}
 
         {hasRecording && recordingState === 'stopped' && (
@@ -2319,6 +2438,16 @@ const LiveKitParticipantsPanel: React.FC<{
   canManageParticipants?: boolean;
   canAssignModerators?: boolean;
   canManageScreenShare?: boolean;
+  canManageRecording?: boolean;
+  recordingPermissionMode?: 'none' | 'moderators' | 'all';
+  pendingRecordingRequests?: Array<{
+    identity: string;
+    userId?: string;
+    displayName: string;
+    role?: string;
+    isModerator?: boolean;
+    requestedAt: number;
+  }>;
   isLocalModerator?: boolean;
   moderators?: RoomModeratorEntry[];
   maxModerators?: number;
@@ -2328,6 +2457,8 @@ const LiveKitParticipantsPanel: React.FC<{
   onRejectWaitingUser?: (userId: string) => Promise<void> | void;
   onAcceptAllWaiting?: () => Promise<void> | void;
   onToggleScreenShareAuth?: (identity: string, allow: boolean) => void;
+  onChangeRecordingPermissionMode?: (mode: 'none' | 'moderators' | 'all') => void;
+  onDeclineRecordingRequest?: (identity: string) => void;
   onToggleModerator?: (identity: string, displayName: string, grant: boolean) => void;
   onMuteParticipant?: (identity: string) => void;
   onVideoOffParticipant?: (identity: string) => void;
@@ -2350,6 +2481,9 @@ const LiveKitParticipantsPanel: React.FC<{
   canManageParticipants = false,
   canAssignModerators = false,
   canManageScreenShare = false,
+  canManageRecording = false,
+  recordingPermissionMode = 'none',
+  pendingRecordingRequests = [],
   isLocalModerator = false,
   moderators = [],
   maxModerators = MAX_LIVE_MODERATORS,
@@ -2359,6 +2493,8 @@ const LiveKitParticipantsPanel: React.FC<{
   onRejectWaitingUser,
   onAcceptAllWaiting,
   onToggleScreenShareAuth,
+  onChangeRecordingPermissionMode,
+  onDeclineRecordingRequest,
   onToggleModerator,
   onMuteParticipant,
   onVideoOffParticipant,
@@ -2501,6 +2637,109 @@ const LiveKitParticipantsPanel: React.FC<{
                   )}
                 </div>
               </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Pending Recording Requests (Host Only) */}
+      {canManageRecording && pendingRecordingRequests.length > 0 && (
+        <div className="p-3 border-b border-slate-800 bg-rose-950/25 space-y-2 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-rose-300 flex items-center gap-1.5">
+              <Circle className="w-2.5 h-2.5 fill-rose-500 text-rose-500 animate-pulse" />
+              Recording Requests ({pendingRecordingRequests.length})
+            </span>
+          </div>
+          <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+            {pendingRecordingRequests.map((req) => {
+              const reqIsMod =
+                Boolean(req.isModerator) ||
+                matchesModeratorEntry(moderators, req.identity, req.userId, req.displayName);
+              return (
+                <div
+                  key={req.identity}
+                  className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-white truncate text-[11px]">{req.displayName}</p>
+                    <p className="text-[9px] text-rose-300/90 truncate">
+                      {reqIsMod ? 'Moderator · wants to record' : 'Wants to record'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {onChangeRecordingPermissionMode && reqIsMod && (
+                      <button
+                        type="button"
+                        onClick={() => onChangeRecordingPermissionMode('moderators')}
+                        className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold cursor-pointer"
+                      >
+                        Moderators
+                      </button>
+                    )}
+                    {onChangeRecordingPermissionMode && (
+                      <button
+                        type="button"
+                        onClick={() => onChangeRecordingPermissionMode('all')}
+                        className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer"
+                      >
+                        Allow All
+                      </button>
+                    )}
+                    {onDeclineRecordingRequest && (
+                      <button
+                        type="button"
+                        onClick={() => onDeclineRecordingRequest(req.identity)}
+                        className="px-1.5 py-1 rounded bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 text-[10px] font-bold cursor-pointer"
+                        title="Decline"
+                      >
+                        &times;
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {canManageRecording && onChangeRecordingPermissionMode && (
+        <div className="px-3 py-2.5 border-b border-slate-800 bg-slate-950/50 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-[11px] font-bold text-slate-200">
+              <Lock
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  recordingPermissionMode === 'all'
+                    ? 'text-emerald-400'
+                    : recordingPermissionMode === 'moderators'
+                    ? 'text-sky-400'
+                    : 'text-amber-400'
+                }`}
+              />
+              <span>Recording Permission</span>
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800">
+            {(
+              [
+                { id: 'none', label: 'None' },
+                { id: 'moderators', label: 'Moderators' },
+                { id: 'all', label: 'All' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onChangeRecordingPermissionMode(opt.id)}
+                className={`py-1 rounded-lg text-[10px] font-bold transition cursor-pointer ${
+                  recordingPermissionMode === opt.id
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                {opt.label}
+              </button>
             ))}
           </div>
         </div>
@@ -3275,6 +3514,7 @@ const LiveKitRoomController: React.FC<{
   isSpeakerRole: boolean;
   canShareScreen: boolean;
   authorizedScreenSharers: string[];
+  recordingPermissionMode: 'none' | 'moderators' | 'all';
   onProfileReceived: (identity: string, profile: LiveKitSyncedProfile) => void;
   onProfilesBatchReceived?: (profiles: Record<string, LiveKitSyncedProfile>) => void;
   onHostPresenceChange?: (present: boolean) => void;
@@ -3293,6 +3533,18 @@ const LiveKitRoomController: React.FC<{
     authorizedIds?: string[];
     targetIdentity?: string | null;
     allowed?: boolean;
+  }) => void;
+  onRecordingAuthReceived?: (payload: {
+    mode?: 'none' | 'moderators' | 'all';
+    declinedIdentity?: string | null;
+  }) => void;
+  onRecordingRequestReceived?: (req: {
+    identity: string;
+    userId?: string;
+    displayName: string;
+    role?: string;
+    isModerator?: boolean;
+    requestedAt: number;
   }) => void;
   onModeratorsReceived?: (moderators: RoomModeratorEntry[]) => void;
   onCaptionReceived?: (caption: {
@@ -3332,6 +3584,7 @@ const LiveKitRoomController: React.FC<{
   isSpeakerRole,
   canShareScreen,
   authorizedScreenSharers,
+  recordingPermissionMode,
   onProfileReceived,
   onProfilesBatchReceived,
   onHostPresenceChange,
@@ -3342,6 +3595,8 @@ const LiveKitRoomController: React.FC<{
   onLowerHandCommandReceived,
   onParticipantLeft,
   onScreenShareAuthReceived,
+  onRecordingAuthReceived,
+  onRecordingRequestReceived,
   onModeratorsReceived,
   onCaptionReceived,
   onChatReceived,
@@ -3370,6 +3625,8 @@ const LiveKitRoomController: React.FC<{
   const onLowerHandCommandReceivedRef = useRef(onLowerHandCommandReceived);
   const onParticipantLeftRef = useRef(onParticipantLeft);
   const onScreenShareAuthReceivedRef = useRef(onScreenShareAuthReceived);
+  const onRecordingAuthReceivedRef = useRef(onRecordingAuthReceived);
+  const onRecordingRequestReceivedRef = useRef(onRecordingRequestReceived);
   const onModeratorsReceivedRef = useRef(onModeratorsReceived);
   const onCaptionReceivedRef = useRef(onCaptionReceived);
   const onChatReceivedRef = useRef(onChatReceived);
@@ -3389,6 +3646,7 @@ const LiveKitRoomController: React.FC<{
   const isSpeakerRoleRef = useRef(isSpeakerRole);
   const canShareScreenRef = useRef(canShareScreen);
   const authorizedScreenSharersRef = useRef(authorizedScreenSharers);
+  const recordingPermissionModeRef = useRef(recordingPermissionMode);
 
   useEffect(() => {
     onProfileReceivedRef.current = onProfileReceived;
@@ -3401,6 +3659,8 @@ const LiveKitRoomController: React.FC<{
     onLowerHandCommandReceivedRef.current = onLowerHandCommandReceived;
     onParticipantLeftRef.current = onParticipantLeft;
     onScreenShareAuthReceivedRef.current = onScreenShareAuthReceived;
+    onRecordingAuthReceivedRef.current = onRecordingAuthReceived;
+    onRecordingRequestReceivedRef.current = onRecordingRequestReceived;
     onModeratorsReceivedRef.current = onModeratorsReceived;
     onCaptionReceivedRef.current = onCaptionReceived;
     onChatReceivedRef.current = onChatReceived;
@@ -3420,6 +3680,7 @@ const LiveKitRoomController: React.FC<{
     isSpeakerRoleRef.current = isSpeakerRole;
     canShareScreenRef.current = canShareScreen;
     authorizedScreenSharersRef.current = authorizedScreenSharers;
+    recordingPermissionModeRef.current = recordingPermissionMode;
   }, [
     onProfileReceived,
     onProfilesBatchReceived,
@@ -3431,6 +3692,8 @@ const LiveKitRoomController: React.FC<{
     onLowerHandCommandReceived,
     onParticipantLeft,
     onScreenShareAuthReceived,
+    onRecordingAuthReceived,
+    onRecordingRequestReceived,
     onModeratorsReceived,
     onCaptionReceived,
     onChatReceived,
@@ -3450,6 +3713,7 @@ const LiveKitRoomController: React.FC<{
     isSpeakerRole,
     canShareScreen,
     authorizedScreenSharers,
+    recordingPermissionMode,
   ]);
 
   // O(1) native LiveKit SFU Participant Metadata & Attributes sync:
@@ -3619,6 +3883,7 @@ const LiveKitRoomController: React.FC<{
           ended?: boolean;
           moderators?: RoomModeratorEntry[];
           authorizedScreenSharers?: string[];
+          recordingPermissionMode?: 'none' | 'moderators' | 'all';
           breakoutState?: unknown;
         };
         if (parsed.status === 'ended' || parsed.ended === true) {
@@ -3630,6 +3895,15 @@ const LiveKitRoomController: React.FC<{
         }
         if (Array.isArray(parsed.authorizedScreenSharers)) {
           onScreenShareAuthReceivedRef.current?.({ authorizedIds: parsed.authorizedScreenSharers });
+        }
+        if (
+          parsed.recordingPermissionMode === 'none' ||
+          parsed.recordingPermissionMode === 'moderators' ||
+          parsed.recordingPermissionMode === 'all'
+        ) {
+          onRecordingAuthReceivedRef.current?.({
+            mode: parsed.recordingPermissionMode,
+          });
         }
         if (parsed.breakoutState) {
           onBreakoutStateReceivedRef.current?.(parsed.breakoutState);
@@ -3895,6 +4169,22 @@ const LiveKitRoomController: React.FC<{
             /* ignore */
           }
         }
+        if (recordingPermissionModeRef.current !== 'none') {
+          try {
+            const recPacket = JSON.stringify({
+              kind: 'bp-recording-auth',
+              mode: recordingPermissionModeRef.current,
+            });
+            room.localParticipant
+              .publishData(new TextEncoder().encode(recPacket), {
+                reliable: true,
+                destinationIdentities: [newParticipant.identity],
+              })
+              .catch(() => {});
+          } catch {
+            /* ignore */
+          }
+        }
         if (roomModeratorsRef.current.length > 0) {
           try {
             const modPacket = JSON.stringify({
@@ -4052,7 +4342,12 @@ const LiveKitRoomController: React.FC<{
           identity?: string;
           targetIdentity?: string | null;
           allowed?: boolean;
+          mode?: 'none' | 'moderators' | 'all';
+          declinedIdentity?: string | null;
           authorizedIds?: string[];
+          userId?: string;
+          isModerator?: boolean;
+          requestedAt?: number;
           applyToAll?: boolean;
           muteAudio?: boolean;
           turnOffVideo?: boolean;
@@ -4101,6 +4396,36 @@ const LiveKitRoomController: React.FC<{
             targetIdentity: parsed.targetIdentity ?? null,
             allowed: typeof parsed.allowed === 'boolean' ? parsed.allowed : undefined,
           });
+          return;
+        }
+        if (parsed.kind === 'bp-recording-auth') {
+          const validMode =
+            parsed.mode === 'none' || parsed.mode === 'moderators' || parsed.mode === 'all'
+              ? parsed.mode
+              : undefined;
+          onRecordingAuthReceivedRef.current?.({
+            mode: validMode,
+            declinedIdentity: typeof parsed.declinedIdentity === 'string' ? parsed.declinedIdentity : null,
+          });
+          return;
+        }
+        if (parsed.kind === 'bp-recording-request') {
+          const reqIdentity = String(parsed.identity || participant?.identity || '').trim();
+          if (reqIdentity) {
+            onRecordingRequestReceivedRef.current?.({
+              identity: reqIdentity,
+              userId: typeof parsed.userId === 'string' ? parsed.userId : undefined,
+              displayName:
+                String(
+                  parsed.displayName ||
+                    stripParticipantIdentitySuffix(participant?.name || participant?.identity || 'Participant') ||
+                    'Participant'
+                ).slice(0, 80),
+              role: typeof parsed.role === 'string' ? parsed.role : undefined,
+              isModerator: Boolean(parsed.isModerator),
+              requestedAt: Number(parsed.requestedAt || Date.now()),
+            });
+          }
           return;
         }
         if (parsed.kind === 'bp-host-media-control') {
@@ -4949,10 +5274,12 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const { currentUser } = useAuth();
   const sessionStartTimeRef = useRef<number>(0);
 
-  // Participants drawer, Chat drawer, Transcript drawer and Invite modal states
+  // Participants drawer, Chat drawer, Polls drawer, Transcript drawer and Invite modal states
   const [isParticipantsDrawerOpen, setIsParticipantsDrawerOpen] = useState<boolean>(false);
   const [isTranscriptDrawerOpen, setIsTranscriptDrawerOpen] = useState<boolean>(false);
   const [isLiveKitChatOpen, setIsLiveKitChatOpen] = useState<boolean>(false);
+  const [isLiveKitPollsOpen, setIsLiveKitPollsOpen] = useState<boolean>(false);
+  const { polls: platformPolls } = usePollContext();
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
   const [isInviteModalOpen, setIsInviteModalOpen] = useState<boolean>(false);
   const [copiedAttendeeUrl, setCopiedAttendeeUrl] = useState<boolean>(false);
@@ -5072,6 +5399,22 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   useEffect(() => {
     authorizedScreenSharersRef.current = authorizedScreenSharers;
   }, [authorizedScreenSharers]);
+  const [recordingPermissionMode, setRecordingPermissionMode] = useState<'none' | 'moderators' | 'all'>('none');
+  const recordingPermissionModeRef = useRef<'none' | 'moderators' | 'all'>('none');
+  useEffect(() => {
+    recordingPermissionModeRef.current = recordingPermissionMode;
+  }, [recordingPermissionMode]);
+  const [pendingRecordingRequests, setPendingRecordingRequests] = useState<
+    Array<{
+      identity: string;
+      userId?: string;
+      displayName: string;
+      role?: string;
+      isModerator?: boolean;
+      requestedAt: number;
+    }>
+  >([]);
+  const [localRecordingRequestStatus, setLocalRecordingRequestStatus] = useState<'idle' | 'pending' | 'declined'>('idle');
   const [handRaised, setHandRaised] = useState<boolean>(false);
   const [localHandRaisedAt, setLocalHandRaisedAt] = useState<number | null>(null);
   const [lkHandRaisedMap, setLkHandRaisedMap] = useState<Record<string, boolean>>({});
@@ -5591,6 +5934,22 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const handleScreenShareAuthReceivedRef = useRef<
     (payload: { authorizedIds?: string[]; targetIdentity?: string | null; allowed?: boolean }) => void
   >(() => {});
+  const handleRecordingAuthReceivedRef = useRef<
+    (payload: {
+      mode?: 'none' | 'moderators' | 'all';
+      declinedIdentity?: string | null;
+    }) => void
+  >(() => {});
+  const handleRecordingRequestReceivedRef = useRef<
+    (req: {
+      identity: string;
+      userId?: string;
+      displayName: string;
+      role?: string;
+      isModerator?: boolean;
+      requestedAt: number;
+    }) => void
+  >(() => {});
 
   useEffect(() => {
     handRaisedRef.current = handRaised;
@@ -5790,6 +6149,13 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       displayName
     );
   }, [canEndCallForEveryone, roomModerators, uniqueParticipantIdentity, myUserId, currentUser?.id, displayName]);
+
+  const canRecordSession = useMemo(() => {
+    if (canEndCallForEveryone) return true;
+    if (recordingPermissionMode === 'all') return true;
+    if (recordingPermissionMode === 'moderators') return isLocalModerator;
+    return false;
+  }, [canEndCallForEveryone, recordingPermissionMode, isLocalModerator]);
 
   const canModerateCall = canEndCallForEveryone || isLocalModerator;
   const isLocalModeratorRef = useRef<boolean>(isLocalModerator);
@@ -7382,6 +7748,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       email: effectiveEmail,
       displayName,
       participantKey: localBreakoutParticipantKey,
+      cameraOrientation,
     }),
     [
       effectiveRoomName,
@@ -7397,6 +7764,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       effectiveEmail,
       displayName,
       localBreakoutParticipantKey,
+      cameraOrientation,
     ],
   );
 
@@ -7482,24 +7850,14 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     mainLk.on(RoomEvent.TrackPublished, suppressor as never);
   }, []);
 
-  // Dual-connection helper: re-enable Main Call track subscriptions without reconnecting
+  // Dual-connection helper: release Main Call standby lock; ResponsiveVideoConference's
+  // selective subscription engine automatically re-subscribes ONLY visible tiles + active speakers.
   const resumeMainCallAfterPrivilegedBreakout = useCallback(() => {
     const mainLk = lkRoomRef.current;
     if (!mainLk) return;
     if (mainTrackSuppressorRef.current) {
       mainLk.off(RoomEvent.TrackPublished, mainTrackSuppressorRef.current as never);
       mainTrackSuppressorRef.current = null;
-    }
-    if (mainLk.state === ConnectionState.Connected) {
-      mainLk.remoteParticipants.forEach((rp) => {
-        rp.trackPublications.forEach((pub) => {
-          try {
-            pub.setSubscribed(true);
-          } catch {
-            /* ignore */
-          }
-        });
-      });
     }
   }, []);
 
@@ -7972,6 +8330,15 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           authorizedIds: cloudState.authorizedScreenSharers,
         });
       }
+      if (
+        cloudState.recordingPermissionMode === 'none' ||
+        cloudState.recordingPermissionMode === 'moderators' ||
+        cloudState.recordingPermissionMode === 'all'
+      ) {
+        handleRecordingAuthReceivedRef.current({
+          mode: cloudState.recordingPermissionMode,
+        });
+      }
       if (isEventCall) {
         if (cloudState.breakoutState) {
           handleBreakoutStateIncomingRef.current(cloudState.breakoutState);
@@ -8053,6 +8420,8 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         | 'speaking-state'
         | 'chat'
         | 'screenshare-auth'
+        | 'recording-auth'
+        | 'recording-request'
         | 'room-ended',
       data?: unknown
     ) => {
@@ -8894,6 +9263,40 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                 allowed?: boolean;
               }
             );
+          } else if (msg.type === 'recording-auth' && msg.data) {
+            const authData = msg.data as {
+              mode?: 'none' | 'moderators' | 'all';
+              declinedIdentity?: string | null;
+            };
+            handleRecordingAuthReceivedRef.current({
+              mode:
+                authData.mode === 'none' ||
+                authData.mode === 'moderators' ||
+                authData.mode === 'all'
+                  ? authData.mode
+                  : undefined,
+              declinedIdentity: authData.declinedIdentity ?? null,
+            });
+          } else if (msg.type === 'recording-request' && msg.data) {
+            const reqData = msg.data as {
+              identity?: string;
+              userId?: string;
+              displayName?: string;
+              role?: string;
+              isModerator?: boolean;
+              requestedAt?: number;
+            };
+            const reqIdentity = String(reqData.identity || msg.senderId || '').trim();
+            if (reqIdentity) {
+              handleRecordingRequestReceivedRef.current({
+                identity: reqIdentity,
+                userId: reqData.userId || msg.senderId,
+                displayName: String(reqData.displayName || msg.senderName || 'Participant').slice(0, 80),
+                role: reqData.role || msg.senderRole,
+                isModerator: Boolean(reqData.isModerator),
+                requestedAt: Number(reqData.requestedAt || Date.now()),
+              });
+            }
           }
         } catch (err) {
           console.warn('[WebRTC Signaling] Notice:', err);
@@ -10501,7 +10904,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       Promise.allSettled([
         publishCloudRoomState(
           effectiveRoomName,
-          { status: 'ended', endedAt: Date.now() },
+          {
+            status: 'ended',
+            endedAt: Date.now(),
+            recordingPermissionMode: 'none',
+          },
           { courseId, eventId }
         ),
         endWebRtcClassroom(effectiveRoomName, myUserId, { courseId, eventId }),
@@ -11437,6 +11844,287 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     },
     [canEndCallForEveryone, authorizedScreenSharers, useLiveKitRoom, lkRoom, effectiveRoomName, courseId, eventId, myUserId, displayName, roleLabel]
   );
+
+  const handleRecordingAuthReceived = useCallback(
+    (payload: {
+      mode?: 'none' | 'moderators' | 'all';
+      declinedIdentity?: string | null;
+    }) => {
+      const prevMode = recordingPermissionModeRef.current;
+      const wasSelfAllowed =
+        canEndCallForEveryone ||
+        prevMode === 'all' ||
+        (prevMode === 'moderators' && isLocalModeratorRef.current);
+
+      const matchesSelf = (id?: string | null) =>
+        Boolean(id) &&
+        (id === myUserId ||
+          id === uniqueParticipantIdentity ||
+          (Boolean(currentUser?.id) && id === currentUser?.id));
+
+      if (!canEndCallForEveryone && matchesSelf(payload.declinedIdentity)) {
+        setLocalRecordingRequestStatus('declined');
+        setMediaDeviceWarning('The host declined your request to record this session.');
+        return;
+      }
+
+      if (
+        payload.mode !== 'none' &&
+        payload.mode !== 'moderators' &&
+        payload.mode !== 'all'
+      ) {
+        return;
+      }
+
+      const nextMode = payload.mode;
+      recordingPermissionModeRef.current = nextMode;
+      setRecordingPermissionMode(nextMode);
+
+      if (nextMode === 'all') {
+        setPendingRecordingRequests([]);
+      } else if (nextMode === 'moderators') {
+        setPendingRecordingRequests((prev) =>
+          prev.filter(
+            (req) =>
+              !req.isModerator &&
+              !matchesModeratorEntry(roomModerators, req.identity, req.userId, req.displayName)
+          )
+        );
+      }
+
+      const isSelfNowAllowed =
+        canEndCallForEveryone ||
+        nextMode === 'all' ||
+        (nextMode === 'moderators' && isLocalModeratorRef.current);
+
+      if (!canEndCallForEveryone) {
+        if (isSelfNowAllowed) {
+          setLocalRecordingRequestStatus('idle');
+          if (!wasSelfAllowed) {
+            setMediaDeviceWarning(
+              nextMode === 'moderators'
+                ? 'The host enabled recording for moderators.'
+                : 'The host enabled recording for all participants.'
+            );
+          }
+        } else if (wasSelfAllowed && !isSelfNowAllowed) {
+          const activeRec =
+            recorderUiState.recordingState === 'recording' ||
+            recorderUiState.recordingState === 'paused';
+          if (activeRec) {
+            recorderRef.current?.stopRecording();
+            setMediaDeviceWarning(
+              nextMode === 'moderators'
+                ? 'The host restricted recording to moderators only. Your recording has been stopped.'
+                : 'The host disabled recording for participants. Your recording has been stopped.'
+            );
+          } else {
+            setMediaDeviceWarning(
+              nextMode === 'moderators'
+                ? 'The host restricted recording to moderators only.'
+                : 'The host disabled recording for participants.'
+            );
+          }
+        }
+      }
+    },
+    [
+      canEndCallForEveryone,
+      myUserId,
+      uniqueParticipantIdentity,
+      currentUser?.id,
+      roomModerators,
+      recorderUiState.recordingState,
+    ]
+  );
+
+  useEffect(() => {
+    handleRecordingAuthReceivedRef.current = handleRecordingAuthReceived;
+  }, [handleRecordingAuthReceived]);
+
+  const handleRecordingRequestReceived = useCallback(
+    (req: {
+      identity: string;
+      userId?: string;
+      displayName: string;
+      role?: string;
+      isModerator?: boolean;
+      requestedAt: number;
+    }) => {
+      if (!canEndCallForEveryone || !req.identity) return;
+      const reqIsMod =
+        Boolean(req.isModerator) ||
+        matchesModeratorEntry(roomModerators, req.identity, req.userId, req.displayName);
+      if (
+        recordingPermissionModeRef.current === 'all' ||
+        (recordingPermissionModeRef.current === 'moderators' && reqIsMod)
+      ) {
+        return;
+      }
+      setPendingRecordingRequests((prev) => {
+        const filtered = prev.filter((item) => item.identity !== req.identity);
+        return [...filtered, { ...req, isModerator: reqIsMod }];
+      });
+    },
+    [canEndCallForEveryone, roomModerators]
+  );
+
+  useEffect(() => {
+    handleRecordingRequestReceivedRef.current = handleRecordingRequestReceived;
+  }, [handleRecordingRequestReceived]);
+
+  const handleHostChangeRecordingPermissionMode = useCallback(
+    async (mode: 'none' | 'moderators' | 'all') => {
+      if (!canEndCallForEveryone) return;
+      recordingPermissionModeRef.current = mode;
+      setRecordingPermissionMode(mode);
+      if (mode === 'all') {
+        setPendingRecordingRequests([]);
+      } else if (mode === 'moderators') {
+        setPendingRecordingRequests((prev) =>
+          prev.filter(
+            (req) =>
+              !req.isModerator &&
+              !matchesModeratorEntry(roomModerators, req.identity, req.userId, req.displayName)
+          )
+        );
+      }
+      void publishCloudRoomState(
+        effectiveRoomName,
+        { recordingPermissionMode: mode },
+        { courseId, eventId }
+      );
+
+      if (useLiveKitRoom && lkRoom.state === ConnectionState.Connected) {
+        try {
+          const packet = JSON.stringify({
+            kind: 'bp-recording-auth',
+            mode,
+          });
+          await lkRoom.localParticipant
+            .publishData(new TextEncoder().encode(packet), { reliable: true })
+            .catch(() => {});
+        } catch {
+          /* ignore */
+        }
+      } else {
+        void sendWebRtcSignal(
+          effectiveRoomName,
+          {
+            senderId: myUserId,
+            senderName: displayName,
+            senderRole: roleLabel,
+            targetId: null,
+            type: 'recording-auth',
+            data: { mode },
+          },
+          { courseId, eventId }
+        );
+      }
+    },
+    [
+      canEndCallForEveryone,
+      roomModerators,
+      effectiveRoomName,
+      courseId,
+      eventId,
+      useLiveKitRoom,
+      lkRoom,
+      myUserId,
+      displayName,
+      roleLabel,
+    ]
+  );
+
+  const handleHostDeclineRecordingRequest = useCallback(
+    async (targetIdentity: string) => {
+      if (!canEndCallForEveryone || !targetIdentity) return;
+      setPendingRecordingRequests((prev) =>
+        prev.filter((r) => r.identity !== targetIdentity && r.userId !== targetIdentity)
+      );
+      if (useLiveKitRoom && lkRoom.state === ConnectionState.Connected) {
+        try {
+          const packet = JSON.stringify({
+            kind: 'bp-recording-auth',
+            declinedIdentity: targetIdentity,
+          });
+          await lkRoom.localParticipant
+            .publishData(new TextEncoder().encode(packet), {
+              reliable: true,
+              destinationIdentities: [targetIdentity],
+            })
+            .catch(() => {});
+        } catch {
+          /* ignore */
+        }
+      } else {
+        void sendWebRtcSignal(
+          effectiveRoomName,
+          {
+            senderId: myUserId,
+            senderName: displayName,
+            senderRole: roleLabel,
+            targetId: targetIdentity,
+            type: 'recording-auth',
+            data: { declinedIdentity: targetIdentity },
+          },
+          { courseId, eventId }
+        );
+      }
+    },
+    [canEndCallForEveryone, useLiveKitRoom, lkRoom, effectiveRoomName, myUserId, displayName, roleLabel, courseId, eventId]
+  );
+
+  const handleParticipantRequestRecordingPermission = useCallback(async () => {
+    if (canRecordSession) return;
+    setLocalRecordingRequestStatus('pending');
+    const reqPayload = {
+      identity: useLiveKitRoom ? uniqueParticipantIdentity : myUserId,
+      userId: myUserId,
+      displayName,
+      role: roleLabel,
+      isModerator: isLocalModeratorRef.current,
+      requestedAt: Date.now(),
+    };
+    if (useLiveKitRoom && lkRoom.state === ConnectionState.Connected) {
+      try {
+        const packet = JSON.stringify({
+          kind: 'bp-recording-request',
+          ...reqPayload,
+        });
+        await lkRoom.localParticipant
+          .publishData(new TextEncoder().encode(packet), { reliable: true })
+          .catch(() => {});
+      } catch {
+        /* ignore */
+      }
+    } else {
+      void sendWebRtcSignal(
+        effectiveRoomName,
+        {
+          senderId: myUserId,
+          senderName: displayName,
+          senderRole: roleLabel,
+          targetId: null,
+          type: 'recording-request',
+          data: reqPayload,
+        },
+        { courseId, eventId }
+      );
+    }
+    setMediaDeviceWarning('Recording request sent to the host. You will be notified once approved.');
+  }, [
+    canRecordSession,
+    useLiveKitRoom,
+    uniqueParticipantIdentity,
+    myUserId,
+    displayName,
+    roleLabel,
+    lkRoom,
+    effectiveRoomName,
+    courseId,
+    eventId,
+  ]);
 
   const publishLiveKitScreenStream = useCallback(
     async (room: Room, screenStream: MediaStream) => {
@@ -13123,6 +13811,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const handleToggleTranscriptDrawer = useCallback(() => {
     setIsParticipantsDrawerOpen(false);
     setIsLiveKitChatOpen(false);
+    setIsLiveKitPollsOpen(false);
     setIsMoreMenuOpen(false);
     setIsTranscriptDrawerOpen((prev) => {
       const next = !prev;
@@ -13140,12 +13829,32 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const handleToggleLiveKitChat = useCallback(() => {
     setIsParticipantsDrawerOpen(false);
     setIsTranscriptDrawerOpen(false);
+    setIsLiveKitPollsOpen(false);
     setIsLiveKitChatOpen((prev) => {
       const next = !prev;
       if (next) setUnreadChatCount(0);
       return next;
     });
   }, []);
+
+  const handleToggleLiveKitPolls = useCallback(() => {
+    setIsParticipantsDrawerOpen(false);
+    setIsTranscriptDrawerOpen(false);
+    setIsLiveKitChatOpen(false);
+    setIsLiveKitPollsOpen((prev) => !prev);
+  }, []);
+
+  const activeLiveRoomPollsCount = useMemo(
+    () =>
+      platformPolls.filter(
+        (p) =>
+          !isPollClosed(p) &&
+          (p.liveRoomName === cleanRoomName ||
+            (eventId && p.eventId === eventId) ||
+            (courseId && p.courseId === courseId && p.visibility === 'course')),
+      ).length,
+    [platformPolls, cleanRoomName, eventId, courseId],
+  );
 
   const handleHandStateReceived = useCallback((identity: string, raised: boolean) => {
     setLkHandRaisedMap((prev) => {
@@ -13177,6 +13886,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       delete next[identity];
       return next;
     });
+    setPendingRecordingRequests((prev) =>
+      prev.some((r) => r.identity === identity)
+        ? prev.filter((r) => r.identity !== identity)
+        : prev
+    );
   }, []);
 
   const activeCallIssue =
@@ -13364,6 +14078,25 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                 </span>
               )}
             </button>
+            <button
+              type="button"
+              onClick={handleToggleLiveKitPolls}
+              className={`relative h-[28px] w-[28px] sm:h-[30px] sm:w-[30px] rounded-md border transition flex items-center justify-center shrink-0 cursor-pointer ${
+                isLiveKitPollsOpen
+                  ? 'bg-[#0078d4] text-white border-[#04a4ec]'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+              }`}
+              data-bp-tip="Polls"
+              data-bp-tip-pos="bottom"
+              aria-label="Toggle live polls"
+            >
+              <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+              {activeLiveRoomPollsCount > 0 && !isLiveKitPollsOpen && (
+                <span className="absolute -top-1 -right-1 px-1 py-0.2 rounded-full bg-[#0078d4] text-white text-[9px] font-extrabold leading-tight tabular-nums">
+                  {activeLiveRoomPollsCount}
+                </span>
+              )}
+            </button>
             {canInvite && (
               <button
                 type="button"
@@ -13403,6 +14136,10 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               getLocalMediaStream={() => localStreamRef.current}
               getScreenMediaStream={() => screenStreamRef.current}
               hideIdleTrigger={true}
+              canRecord={canRecordSession}
+              onPermissionDenied={() =>
+                setMediaDeviceWarning('Host permission is required to record this session.')
+              }
               recorderRef={recorderRef}
               onStateChange={setRecorderUiState}
             />
@@ -13471,8 +14208,16 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                   onToggleTranscript={handleToggleTranscriptDrawer}
                   recordingState={recorderUiState.recordingState}
                   hasRecording={recorderUiState.hasRecording}
+                  canRecordSession={canRecordSession}
+                  canManageRecordingPermission={canEndCallForEveryone}
+                  recordingPermissionMode={recordingPermissionMode}
+                  recordingRequestStatus={localRecordingRequestStatus}
                   onStartRecording={() => {
                     setIsMoreMenuOpen(false);
+                    if (!canRecordSession) {
+                      setMediaDeviceWarning('Host permission is required to record this session.');
+                      return;
+                    }
                     void recorderRef.current?.startRecording();
                   }}
                   onStopRecording={() => {
@@ -13482,6 +14227,13 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                   onViewRecording={() => {
                     setIsMoreMenuOpen(false);
                     recorderRef.current?.openPreview();
+                  }}
+                  onRequestRecordingPermission={() => {
+                    setIsMoreMenuOpen(false);
+                    void handleParticipantRequestRecordingPermission();
+                  }}
+                  onChangeRecordingPermissionMode={(mode) => {
+                    void handleHostChangeRecordingPermissionMode(mode);
                   }}
                   stageLayoutMode={stageLayoutMode}
                   onChangeStageLayoutMode={setStageLayoutMode}
@@ -13567,6 +14319,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               isSpeakerRole={isSpeaker}
               canShareScreen={canShareScreen}
               authorizedScreenSharers={authorizedScreenSharers}
+              recordingPermissionMode={recordingPermissionMode}
               onProfileReceived={handleProfileReceived}
               onProfilesBatchReceived={handleProfilesBatchReceived}
               onHostPresenceChange={handleLiveKitHostPresenceChange}
@@ -13577,6 +14330,8 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               onLowerHandCommandReceived={handleLowerHandCommandReceived}
               onParticipantLeft={handleLiveKitParticipantLeft}
               onScreenShareAuthReceived={handleScreenShareAuthReceived}
+              onRecordingAuthReceived={handleRecordingAuthReceived}
+              onRecordingRequestReceived={handleRecordingRequestReceived}
               onModeratorsReceived={handleModeratorsUpdated}
               onCaptionReceived={handleRemoteCaptionReceived}
               onChatReceived={appendRemoteChatMessage}
@@ -13635,6 +14390,54 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                     1-Minute Notice: Scheduled time for this {isEventCall ? 'live event' : 'live class'} ends in{' '}
                     {activeScheduleWarningSeconds}s.
                   </span>
+                </div>
+              </div>
+            )}
+            {canEndCallForEveryone && pendingRecordingRequests.length > 0 && !activeCallIssue && (
+              <div className="absolute top-3 inset-x-3 z-[46] flex justify-center pointer-events-none">
+                <div className="pointer-events-auto max-w-lg w-full bg-slate-900/96 backdrop-blur-md border border-rose-500/50 text-white px-3.5 py-2.5 rounded-xl shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Circle className="w-3.5 h-3.5 fill-rose-500 text-rose-500 shrink-0 animate-pulse" />
+                    <p className="text-xs font-semibold text-slate-100 truncate">
+                      <span className="font-bold text-white">{pendingRecordingRequests[0].displayName}</span>
+                      {pendingRecordingRequests.length > 1
+                        ? ` +${pendingRecordingRequests.length - 1} more requested to record`
+                        : ` requested permission to record this ${isEventCall ? 'event' : 'class'}`}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                    {(Boolean(pendingRecordingRequests[0].isModerator) ||
+                      matchesModeratorEntry(
+                        roomModerators,
+                        pendingRecordingRequests[0].identity,
+                        pendingRecordingRequests[0].userId,
+                        pendingRecordingRequests[0].displayName
+                      )) && (
+                      <button
+                        type="button"
+                        onClick={() => void handleHostChangeRecordingPermissionMode('moderators')}
+                        className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold transition cursor-pointer"
+                      >
+                        Allow Moderators
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleHostChangeRecordingPermissionMode('all')}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition cursor-pointer"
+                    >
+                      Allow All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleHostDeclineRecordingRequest(pendingRecordingRequests[0].identity)
+                      }
+                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-500/25 text-slate-300 hover:text-rose-200 text-[11px] font-bold transition cursor-pointer"
+                    >
+                      Decline
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -13832,10 +14635,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               cameraOrientation={cameraOrientation}
               syncedProfiles={liveKitProfiles}
               layoutMode={stageLayoutMode}
-              callAudioMuted={speakerOutputMode === 'muted'}
+              callAudioMuted={speakerOutputMode === 'muted' || Boolean(activeBreakoutSession?.usedDualConnection)}
               callAudioVolume={speakerOutputMode === 'earpiece' ? 0.45 : 1}
               audioOnlyMode={audioOnlyMode}
               videoQualityPreference={videoQualityPreference}
+              suspended={Boolean(activeBreakoutSession?.usedDualConnection)}
             />
 
             {/* Floating Live Captions Overlay */}
@@ -13911,6 +14715,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               canManageParticipants={canModerateCall}
               canAssignModerators={canEndCallForEveryone}
               canManageScreenShare={canEndCallForEveryone}
+              canManageRecording={canEndCallForEveryone}
+              recordingPermissionMode={recordingPermissionMode}
+              pendingRecordingRequests={pendingRecordingRequests}
               isLocalModerator={isLocalModerator}
               moderators={roomModerators}
               maxModerators={MAX_LIVE_MODERATORS}
@@ -13921,6 +14728,12 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               onAcceptAllWaiting={effectiveAcceptAllWaiting}
               onToggleScreenShareAuth={(identity, allow) =>
                 void handleHostToggleScreenShareAuth(identity, allow)
+              }
+              onChangeRecordingPermissionMode={(mode) =>
+                void handleHostChangeRecordingPermissionMode(mode)
+              }
+              onDeclineRecordingRequest={(identity) =>
+                void handleHostDeclineRecordingRequest(identity)
               }
               onToggleModerator={(identity, pName, grant) =>
                 void handleToggleParticipantModerator(identity, pName, grant)
@@ -13941,6 +14754,18 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               onLowerAllHands={() => handleModerateLowerHand(null, true)}
               onLowerLocalHand={() => setLocalHandRaisedState(false)}
             />
+
+            {/* Slide-Over Live Polls Drawer */}
+            {isLiveKitPollsOpen && (
+              <LiveCallPollsDrawer
+                roomName={cleanRoomName}
+                courseId={courseId}
+                eventId={eventId}
+                sessionTitle={sessionDisplayTitle}
+                canManagePolls={canEndCallForEveryone || effectiveRole === 'instructor'}
+                onClose={() => setIsLiveKitPollsOpen(false)}
+              />
+            )}
 
             {/* Slide-Over Persistent Live Chat Drawer */}
             {isLiveKitChatOpen && (
@@ -14322,6 +15147,23 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             isManager={Boolean(localBreakoutManager)}
             managerPersistence={localBreakoutManager?.persistence || null}
             displayName={displayName}
+            effectiveRole={effectiveRole}
+            cameraOrientation={cameraOrientation}
+            onSelectCameraOrientation={(orientation) => void handleSelectCameraOrientation(orientation)}
+            stageLayoutMode={stageLayoutMode}
+            onChangeStageLayoutMode={setStageLayoutMode}
+            audioOnlyMode={audioOnlyMode}
+            onToggleAudioOnlyMode={() => void handleToggleAudioOnlyMode()}
+            videoQualityPreference={videoQualityPreference}
+            onChangeVideoQualityPreference={setVideoQualityPreference}
+            noiseSuppressionEnabled={noiseSuppressionEnabled}
+            onToggleNoiseSuppression={() => void handleToggleNoiseSuppression()}
+            selectedAudioProfile={selectedAudioProfile}
+            onSelectAudioProfile={(profile) => void handleSelectAudioProfile(profile)}
+            selectedCameraPreset={selectedCameraPreset}
+            onSelectCameraPreset={(preset) => void handleSelectCameraPreset(preset)}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={toggleFullscreen}
             activeBroadcast={activeBreakoutBroadcast}
             onDismissBroadcast={() => {
               if (activeBreakoutBroadcast) {
@@ -14464,6 +15306,10 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             getLocalMediaStream={() => localStreamRef.current}
             getScreenMediaStream={() => screenStreamRef.current}
             hideIdleTrigger={true}
+            canRecord={canRecordSession}
+            onPermissionDenied={() =>
+              setMediaDeviceWarning('Host permission is required to record this session.')
+            }
             recorderRef={recorderRef}
             onStateChange={setRecorderUiState}
           />
@@ -14529,8 +15375,16 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                 }}
                 recordingState={recorderUiState.recordingState}
                 hasRecording={recorderUiState.hasRecording}
+                canRecordSession={canRecordSession}
+                canManageRecordingPermission={canEndCallForEveryone}
+                recordingPermissionMode={recordingPermissionMode}
+                recordingRequestStatus={localRecordingRequestStatus}
                 onStartRecording={() => {
                   setIsMoreMenuOpen(false);
+                  if (!canRecordSession) {
+                    setMediaDeviceWarning('Host permission is required to record this session.');
+                    return;
+                  }
                   void recorderRef.current?.startRecording();
                 }}
                 onStopRecording={() => {
@@ -14540,6 +15394,13 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                 onViewRecording={() => {
                   setIsMoreMenuOpen(false);
                   recorderRef.current?.openPreview();
+                }}
+                onRequestRecordingPermission={() => {
+                  setIsMoreMenuOpen(false);
+                  void handleParticipantRequestRecordingPermission();
+                }}
+                onChangeRecordingPermissionMode={(mode) => {
+                  void handleHostChangeRecordingPermissionMode(mode);
                 }}
                 onOpenNativeAudioSettings={() => {
                   setIsMoreMenuOpen(false);
@@ -14615,8 +15476,58 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             </div>
           )}
           {/* Native Audio Autoplay Unlock, In-Call Issue Banner, 1-Minute Notice & Device Banners */}
-          {(isNativeAudioBlocked || mediaDeviceWarning || activeCallIssue || activeScheduleWarningSeconds !== null) && (
+          {(isNativeAudioBlocked ||
+            mediaDeviceWarning ||
+            activeCallIssue ||
+            activeScheduleWarningSeconds !== null ||
+            (canEndCallForEveryone && pendingRecordingRequests.length > 0)) && (
             <div className="absolute top-3 inset-x-3 z-30 flex flex-col items-center gap-2 pointer-events-none">
+              {canEndCallForEveryone && pendingRecordingRequests.length > 0 && !activeCallIssue && (
+                <div className="pointer-events-auto max-w-lg w-full bg-slate-900/96 backdrop-blur-md border border-rose-500/50 text-white px-3.5 py-2.5 rounded-xl shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Circle className="w-3.5 h-3.5 fill-rose-500 text-rose-500 shrink-0 animate-pulse" />
+                    <p className="text-xs font-semibold text-slate-100 truncate">
+                      <span className="font-bold text-white">{pendingRecordingRequests[0].displayName}</span>
+                      {pendingRecordingRequests.length > 1
+                        ? ` +${pendingRecordingRequests.length - 1} more requested to record`
+                        : ` requested permission to record this ${isEventCall ? 'event' : 'class'}`}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                    {(Boolean(pendingRecordingRequests[0].isModerator) ||
+                      matchesModeratorEntry(
+                        roomModerators,
+                        pendingRecordingRequests[0].identity,
+                        pendingRecordingRequests[0].userId,
+                        pendingRecordingRequests[0].displayName
+                      )) && (
+                      <button
+                        type="button"
+                        onClick={() => void handleHostChangeRecordingPermissionMode('moderators')}
+                        className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold transition cursor-pointer"
+                      >
+                        Allow Moderators
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleHostChangeRecordingPermissionMode('all')}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition cursor-pointer"
+                    >
+                      Allow All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleHostDeclineRecordingRequest(pendingRecordingRequests[0].identity)
+                      }
+                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-500/25 text-slate-300 hover:text-rose-200 text-[11px] font-bold transition cursor-pointer"
+                    >
+                      Decline
+                    </button>
+                  </div>
+                </div>
+              )}
               {activeCallIssue && (
                 <div className="pointer-events-auto max-w-xl w-full bg-slate-900/95 backdrop-blur-md border border-amber-500/50 text-white px-4 py-3 rounded-xl shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-start gap-2.5 min-w-0">
@@ -15241,6 +16152,102 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                               </button>
                             </div>
                           </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {canEndCallForEveryone && pendingRecordingRequests.length > 0 && (
+                    <div className="p-2.5 rounded-xl bg-rose-950/30 border border-rose-500/40 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-rose-300 flex items-center gap-1.5">
+                          <Circle className="w-2.5 h-2.5 fill-rose-500 text-rose-500 animate-pulse" />
+                          Recording Requests ({pendingRecordingRequests.length})
+                        </span>
+                      </div>
+                      <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                        {pendingRecordingRequests.map((req) => {
+                          const reqIsMod =
+                            Boolean(req.isModerator) ||
+                            matchesModeratorEntry(roomModerators, req.identity, req.userId, req.displayName);
+                          return (
+                            <div
+                              key={req.identity}
+                              className="flex items-center justify-between gap-2 p-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-semibold text-white truncate text-[11px]">{req.displayName}</p>
+                                <p className="text-[9px] text-rose-300/90 truncate">
+                                  {reqIsMod ? 'Moderator · wants to record' : 'Wants to record'}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {reqIsMod && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleHostChangeRecordingPermissionMode('moderators')}
+                                    className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold cursor-pointer"
+                                  >
+                                    Moderators
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => void handleHostChangeRecordingPermissionMode('all')}
+                                  className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer"
+                                >
+                                  Allow All
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleHostDeclineRecordingRequest(req.identity)}
+                                  className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 text-[10px] font-bold cursor-pointer"
+                                  title="Decline"
+                                >
+                                  &times;
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {canEndCallForEveryone && (
+                    <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
+                      <span className="flex items-center gap-1.5 text-[11px] font-bold text-slate-200">
+                        <Lock
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            recordingPermissionMode === 'all'
+                              ? 'text-emerald-400'
+                              : recordingPermissionMode === 'moderators'
+                              ? 'text-sky-400'
+                              : 'text-amber-400'
+                          }`}
+                        />
+                        <span>Recording Permission</span>
+                      </span>
+                      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-900 border border-slate-800">
+                        {(
+                          [
+                            { id: 'none', label: 'None' },
+                            { id: 'moderators', label: 'Moderators' },
+                            { id: 'all', label: 'All' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => void handleHostChangeRecordingPermissionMode(opt.id)}
+                            className={`py-1 rounded-lg text-[10px] font-bold transition cursor-pointer ${
+                              recordingPermissionMode === opt.id
+                                ? 'bg-indigo-600 text-white shadow-sm'
+                                : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
                         ))}
                       </div>
                     </div>

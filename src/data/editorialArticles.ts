@@ -165,28 +165,27 @@ export const CURATED_EDITORIAL_ARTICLES: CuratedEditorialArticle[] = [
     title:
       "Running Reliable Live Classes on Low-Bandwidth Networks Without Dropping Participants",
     subtitle:
-      "How Backpack's LiveKit classrooms handle waiting rooms, large cohorts, screen sharing, recording, and background Picture-in-Picture on mobile data.",
+      "How Backpack live classrooms handle waiting rooms, large cohorts, screen sharing, recording, and adaptive audio-first controls on mobile data.",
     category: "Events & Highlights",
     tags: ["Live Classes", "Online Teaching", "Low Bandwidth", "Instructors"],
     authorName: "Richard Onyekachi",
     authorTitle: EDITORIAL_AUTHORS["Richard Onyekachi"].role,
     authorBio: EDITORIAL_AUTHORS["Richard Onyekachi"].bio,
     publishedAt: "2026-11-05T13:20:00.000Z",
-    updatedAt: "2026-12-17T14:30:00.000Z",
-    readTime: "5 min read",
+    updatedAt: "2026-12-21T00:25:00.000Z",
+    readTime: "4 min read",
     summary:
-      "Practical patterns for running stable 80+ student live sessions on variable mobile networks using Backpack's waiting room controls, audio-first teaching, recording, and background Picture-in-Picture.",
+      "Practical patterns for running stable large-cohort live sessions on variable mobile networks using Backpack's waiting room controls, audio-only saver, adaptive video quality, and class recording.",
     contentHtml: `
-      <p>Teaching 80 or more students live when half the class is on mobile data requires different engineering and teaching habits than hosting a small office video call. When bandwidth dips, crisp voice audio, steady screen shares, and reliable session continuity matter far more than keeping dozens of HD webcams turned on.</p>
+      <p>Teaching a large class live when half the cohort is on mobile data requires different engineering and teaching habits than hosting a small office video call. When bandwidth dips, crisp voice audio, steady screen shares, and reliable session continuity matter far more than keeping dozens of HD webcams turned on.</p>
       <h2>Controlled Entry with Waiting Rooms</h2>
       <p>Every Backpack live class and live event includes host waiting-room controls. As students or invited guests arrive, hosts see waiting participants right above the classroom grid and can accept or decline individuals one by one, or admit the full queue at once with the Accept Everyone button. That keeps uninvited visitors out while letting large classes start on time.</p>
-      <h2>Staying Connected While Switching Tabs or Sharing Screens</h2>
-      <p>A common frustration in browser-based classrooms is getting disconnected the moment you minimize the tab to check a PDF, answer a message, or share a different window. Backpack keeps live audio and video sessions active in the background using Picture-in-Picture (PiP) support, so lecturers can switch windows while screen sharing and students can check course notes without being kicked out of the call.</p>
       <h2>Practical Habits for Low-Bandwidth Cohorts</h2>
       <ul>
         <li><strong>Lead with Clear Audio and Slides:</strong> Keep participant microphones muted until called on via hand-raise controls, and share clean slides or code editors rather than heavy full-motion video.</li>
-        <li><strong>Check Understanding Inside the Room:</strong> Use live chat, quick polls, and Breakout Rooms (for live events) to keep large groups engaged without asking everyone to unmute at once.</li>
-        <li><strong>Record for Catch-Up:</strong> Hit Record Event or class recording from the top bar so students hit by power cuts or temporary network drops can replay the session afterward alongside the transcript and slides.</li>
+        <li><strong>Use Audio-Only &amp; Video Quality Controls:</strong> Students on weak 3G/4G connections can open the call options menu to lower video quality or switch to Audio-Only Saver so lectures stay uninterrupted without freezing.</li>
+        <li><strong>Keep Large Groups Engaged:</strong> Use live chat, raised hands, reactions, and Breakout Rooms (for live events) to interact cleanly without asking everyone to unmute at once.</li>
+        <li><strong>Record for Catch-Up:</strong> Record live classes and events so students hit by power cuts or temporary network drops can replay the session afterward alongside the transcript and slides.</li>
       </ul>
     `.trim(),
   },

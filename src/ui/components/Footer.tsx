@@ -13,7 +13,7 @@ const Footer: React.FC = () => {
             Empowering educational organisations, educators, and students across Africa through accessible, borderless digital learning.
           </p>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-            Plot 14, Independence Layout, Enugu, Nigeria
+            17 Okokifor Street, off Okominor street, Niger cat., Ekpan, Warri, Delta State, Nigeria.
           </p>
         </div>
 
@@ -24,7 +24,8 @@ const Footer: React.FC = () => {
           <ul className="space-y-1.5 text-slate-600 dark:text-slate-400">
             <li><Link to="/explore" className="hover:text-[#0078d4]">Explore Courses</Link></li>
             <li><Link to="/journal" className="hover:text-[#0078d4]">Backpack Journal</Link></li>
-            <li><Link to="/events" className="hover:text-[#0078d4]">Academic Events</Link></li>
+            <li><Link to="/polls" className="hover:text-[#0078d4]">Backpack Polls</Link></li>
+            <li><Link to="/events" className="hover:text-[#0078d4]">Live Events</Link></li>
             <li><Link to="/onboard" className="hover:text-[#0078d4]">Register Institution</Link></li>
           </ul>
         </div>

@@ -240,7 +240,7 @@ const TermsOfService: React.FC = () => {
                 Questions about these Terms?
               </h3>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-body">
-                Backpack Inc. · Plot 14, Independence Layout, Enugu, Nigeria ·{" "}
+                Backpack Inc. · 17 Okokifor Street, off Okominor street, Niger cat., Ekpan, Warri, Delta State, Nigeria. ·{" "}
                 <a href="mailto:hello@backpack-edu.com" className="text-[#0078d4] dark:text-[#04a4ec] font-semibold hover:underline">
                   hello@backpack-edu.com
                 </a>

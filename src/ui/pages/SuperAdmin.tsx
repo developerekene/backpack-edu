@@ -6,12 +6,14 @@ import { useAppContext } from "../../store/AppContext";
 import { APP_VERSION } from "../../lib/appVersion";
 import { useEventContext, type AppEvent } from "../../store/EventContext";
 import { useBlogContext } from "../../store/BlogContext";
+import { usePollContext } from "../../store/PollContext";
 import type {
   AbuseReport,
   AbuseReportStatus,
   AppNotification,
   BlogPost,
   Course,
+  PlatformPoll,
   User,
 } from "../../types";
 import {
@@ -65,9 +67,10 @@ import {
   Lock,
   Flag,
   Newspaper,
+  BarChart3,
 } from "lucide-react";
 
-type AdminTab = "users" | "courses" | "events" | "blogs" | "reports" | "appeals";
+type AdminTab = "users" | "courses" | "events" | "blogs" | "polls" | "reports" | "appeals";
 type ApprovalFilter = "all" | "pending" | "approved" | "rejected";
 
 export const SuperAdmin: React.FC = () => {
@@ -103,19 +106,27 @@ export const SuperAdmin: React.FC = () => {
     rejectPost,
     deletePost,
   } = useBlogContext();
+  const {
+    polls: platformPolls,
+    approvePoll,
+    rejectPoll,
+    deletePoll,
+  } = usePollContext();
 
   // Access check
   const isSuperAdmin = isSuperAdminUser(currentUser);
 
-  // Active tab derived directly from URL query ?tab=users|courses|events|blogs|reports|appeals
+  // Active tab derived directly from URL query ?tab=users|courses|events|blogs|polls|reports|appeals
   const rawTabParam = searchParams.get("tab");
   const normalizedTabParam =
     rawTabParam === "journal" || rawTabParam === "journals"
       ? "blogs"
-      : (rawTabParam as AdminTab | null);
+      : rawTabParam === "poll"
+        ? "polls"
+        : (rawTabParam as AdminTab | null);
   const activeTab: AdminTab =
     normalizedTabParam &&
-    ["users", "courses", "events", "blogs", "reports", "appeals"].includes(
+    ["users", "courses", "events", "blogs", "polls", "reports", "appeals"].includes(
       normalizedTabParam,
     )
       ? normalizedTabParam
@@ -181,6 +192,19 @@ export const SuperAdmin: React.FC = () => {
   );
   const [rejectBlogReason, setRejectBlogReason] = useState("");
   const [deleteBlogTarget, setDeleteBlogTarget] = useState<BlogPost | null>(
+    null,
+  );
+
+  // Filters: Polls
+  const [pollSearch, setPollSearch] = useState("");
+  const [pollApprovalFilter, setPollApprovalFilter] =
+    useState<ApprovalFilter>("all");
+  const [previewPoll, setPreviewPoll] = useState<PlatformPoll | null>(null);
+  const [rejectPollTarget, setRejectPollTarget] = useState<PlatformPoll | null>(
+    null,
+  );
+  const [rejectPollReason, setRejectPollReason] = useState("");
+  const [deletePollTarget, setDeletePollTarget] = useState<PlatformPoll | null>(
     null,
   );
 
@@ -459,6 +483,9 @@ export const SuperAdmin: React.FC = () => {
     const pendingBlogs = blogPosts.filter(
       (b) => getBlogApprovalStatus(b) === "pending",
     ).length;
+    const pendingPolls = platformPolls.filter(
+      (p) => p.approvalStatus === "pending",
+    ).length;
     const openReports = abuseReports.filter(
       (r) => r.status === "open" || r.status === "under_review",
     ).length;
@@ -476,12 +503,14 @@ export const SuperAdmin: React.FC = () => {
       pendingEvents,
       totalBlogs: blogPosts.length,
       pendingBlogs,
+      totalPolls: platformPolls.length,
+      pendingPolls,
       totalReports: abuseReports.length,
       openReports,
       totalAppeals: appealNotifications.length,
       unreadAppeals,
     };
-  }, [allPlatformUsers, courses, events, blogPosts, abuseReports, appealNotifications]);
+  }, [allPlatformUsers, courses, events, blogPosts, platformPolls, abuseReports, appealNotifications]);
 
   const filteredBlogs = useMemo(() => {
     const q = blogSearch.trim().toLowerCase();
@@ -497,6 +526,21 @@ export const SuperAdmin: React.FC = () => {
       return true;
     });
   }, [blogPosts, blogApprovalFilter, blogSearch]);
+
+  const filteredPolls = useMemo(() => {
+    const q = pollSearch.trim().toLowerCase();
+    return platformPolls.filter((p) => {
+      const status = p.approvalStatus || "pending";
+      if (pollApprovalFilter !== "all" && status !== pollApprovalFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = `${p.question} ${p.description || ""} ${p.authorName} ${p.category || ""} ${p.orgName || ""} ${p.visibility}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [platformPolls, pollApprovalFilter, pollSearch]);
 
   const filteredReports = useMemo(() => {
     const q = reportSearch.trim().toLowerCase();
@@ -796,6 +840,70 @@ export const SuperAdmin: React.FC = () => {
       setDeleteBlogTarget(null);
     } catch (err: any) {
       showError("Failed to delete journal post: " + (err?.message || "Unknown error"));
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  // Polls Governance handlers
+  const handleApprovePoll = async (poll: PlatformPoll) => {
+    setBusyActionId(poll.id);
+    try {
+      await approvePoll(poll.id);
+      showFeedback(`Approved poll "${poll.question}" for public polls.`);
+      if (previewPoll?.id === poll.id) {
+        setPreviewPoll((prev) =>
+          prev ? { ...prev, approvalStatus: "approved" } : null,
+        );
+      }
+    } catch (err: any) {
+      showError("Failed to approve poll: " + (err?.message || "Unknown error"));
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleConfirmRejectPoll = async () => {
+    if (!rejectPollTarget) return;
+    setBusyActionId(rejectPollTarget.id);
+    try {
+      await rejectPoll(
+        rejectPollTarget.id,
+        rejectPollReason.trim() || undefined,
+      );
+      showFeedback(`Declined poll "${rejectPollTarget.question}".`);
+      if (previewPoll?.id === rejectPollTarget.id) {
+        setPreviewPoll((prev) =>
+          prev
+            ? {
+                ...prev,
+                approvalStatus: "rejected",
+                rejectionReason: rejectPollReason.trim() || undefined,
+              }
+            : null,
+        );
+      }
+      setRejectPollTarget(null);
+      setRejectPollReason("");
+    } catch (err: any) {
+      showError("Failed to decline poll: " + (err?.message || "Unknown error"));
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleConfirmDeletePoll = async () => {
+    if (!deletePollTarget) return;
+    setBusyActionId(deletePollTarget.id);
+    try {
+      await deletePoll(deletePollTarget.id);
+      showFeedback(`Poll "${deletePollTarget.question}" deleted.`);
+      if (previewPoll?.id === deletePollTarget.id) {
+        setPreviewPoll(null);
+      }
+      setDeletePollTarget(null);
+    } catch (err: any) {
+      showError("Failed to delete poll: " + (err?.message || "Unknown error"));
     } finally {
       setBusyActionId(null);
     }
@@ -1106,6 +1214,30 @@ export const SuperAdmin: React.FC = () => {
         <button
           type="button"
           onClick={() => {
+            switchTab("polls");
+            setPollApprovalFilter(metrics.pendingPolls > 0 ? "pending" : "all");
+          }}
+          className={`text-left p-4 rounded-2xl border transition-all cursor-pointer hover:shadow-md ${
+            activeTab === "polls"
+              ? "bg-sky-50 dark:bg-sky-950/40 border-sky-400 dark:border-sky-500 ring-2 ring-sky-400/30"
+              : "bg-white dark:bg-slate-800/80 border-slate-200/80 dark:border-slate-700/80 hover:border-sky-300"
+          }`}
+        >
+          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-2">
+            <span className="text-xs font-semibold">Pending Polls</span>
+            <BarChart3 className="w-4 h-4 text-sky-500" />
+          </div>
+          <p className="text-2xl font-bold text-sky-600 dark:text-sky-400 tabular-nums">
+            {metrics.pendingPolls}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+            of {metrics.totalPolls} platform polls
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
             switchTab("reports");
             setReportStatusFilter(metrics.openReports > 0 ? "open" : "all");
           }}
@@ -1193,6 +1325,24 @@ export const SuperAdmin: React.FC = () => {
           {metrics.pendingBlogs > 0 && (
             <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500 text-slate-950">
               {metrics.pendingBlogs} pending
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => switchTab("polls")}
+          className={`flex items-center space-x-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+            activeTab === "polls"
+              ? "bg-sky-600 text-white shadow-sm"
+              : "bg-white dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+          }`}
+        >
+          <BarChart3 className="w-4 h-4" />
+          <span>Polls ({metrics.totalPolls})</span>
+          {metrics.pendingPolls > 0 && (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500 text-slate-950">
+              {metrics.pendingPolls} pending
             </span>
           )}
         </button>
@@ -2213,6 +2363,147 @@ export const SuperAdmin: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setDeleteBlogTarget(post)}
+                        className="px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white inline-flex items-center space-x-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ============================================================ */}
+      {/* TAB: POLLS APPROVAL GATE                                     */}
+      {/* ============================================================ */}
+      {activeTab === "polls" && (
+        <div className="bg-white dark:bg-slate-800/80 rounded-2xl border border-slate-200/80 dark:border-slate-700/80 shadow-sm overflow-hidden">
+          <div className="p-4 border-b border-slate-200/80 dark:border-slate-700/80 bg-slate-50/50 dark:bg-slate-900/30 flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Search polls by question, author, organisation, category, or visibility..."
+                value={pollSearch}
+                onChange={(e) => setPollSearch(e.target.value)}
+                className="w-full pl-10 pr-4 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/40 dark:text-white"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {(["all", "pending", "approved", "rejected"] as ApprovalFilter[]).map(
+                (status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    onClick={() => setPollApprovalFilter(status)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold capitalize transition cursor-pointer ${
+                      pollApprovalFilter === status
+                        ? "bg-sky-600 text-white shadow-xs"
+                        : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    }`}
+                  >
+                    {status}
+                  </button>
+                ),
+              )}
+            </div>
+          </div>
+
+          {filteredPolls.length === 0 ? (
+            <div className="p-12 text-center text-slate-500 dark:text-slate-400">
+              <BarChart3 className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600 mb-2" />
+              <p className="font-semibold text-base">No matching polls found</p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-200/70 dark:divide-slate-700/70">
+              {filteredPolls.map((poll) => {
+                const status = poll.approvalStatus || "pending";
+                return (
+                  <div
+                    key={poll.id}
+                    className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/70 dark:hover:bg-slate-900/30 transition"
+                  >
+                    <div className="space-y-1 flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span
+                          className={`font-bold capitalize ${
+                            status === "approved"
+                              ? "text-emerald-700 dark:text-emerald-300"
+                              : status === "rejected"
+                                ? "text-rose-700 dark:text-rose-300"
+                                : "text-amber-700 dark:text-amber-300"
+                          }`}
+                        >
+                          {status}
+                        </span>
+                        <span className="text-slate-400">·</span>
+                        <span className="font-semibold text-slate-600 dark:text-slate-300">
+                          {poll.category || "General"}
+                        </span>
+                        <span className="text-slate-400">·</span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {poll.postKind === "organization" ? "Organisation" : "Personal"} · {poll.visibility} · {poll.options.length} options · {poll.totalVotes} votes
+                        </span>
+                      </div>
+
+                      <h4 className="font-bold text-slate-900 dark:text-white text-sm truncate">
+                        {poll.question}
+                      </h4>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        By {poll.authorName} ({poll.authorRole.replace("_", " ")}) · {new Date(poll.createdAt).toLocaleDateString()}
+                      </p>
+                      {status === "rejected" && poll.rejectionReason && (
+                        <p className="text-xs text-rose-600 dark:text-rose-400">
+                          Decline reason: {poll.rejectionReason}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewPoll(poll)}
+                        className="px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center space-x-1 cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Inspect</span>
+                      </button>
+
+                      {status !== "approved" && (
+                        <button
+                          type="button"
+                          disabled={busyActionId === poll.id}
+                          onClick={() => handleApprovePoll(poll)}
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center space-x-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Approve</span>
+                        </button>
+                      )}
+
+                      {status !== "rejected" && (
+                        <button
+                          type="button"
+                          disabled={busyActionId === poll.id}
+                          onClick={() => {
+                            setRejectPollTarget(poll);
+                            setRejectPollReason("");
+                          }}
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white inline-flex items-center space-x-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Decline</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setDeletePollTarget(poll)}
                         className="px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white inline-flex items-center space-x-1 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -3659,6 +3950,159 @@ export const SuperAdmin: React.FC = () => {
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white cursor-pointer disabled:opacity-50"
               >
                 Delete Post
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PREVIEW POLL MODAL */}
+      {previewPoll && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-white dark:bg-slate-800 rounded-2xl max-w-xl w-full max-h-[85vh] overflow-y-auto p-6 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                  {previewPoll.question}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  By {previewPoll.authorName} · {previewPoll.category || "General"} · {previewPoll.visibility} · Status:{" "}
+                  <span className="font-bold capitalize">{previewPoll.approvalStatus}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewPoll(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {previewPoll.description && (
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                {previewPoll.description}
+              </p>
+            )}
+
+            <div className="space-y-2 border-t border-slate-200 dark:border-slate-700 pt-3">
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                Poll Options ({previewPoll.options.length})
+              </p>
+              {previewPoll.options.map((opt, idx) => (
+                <div
+                  key={opt.id}
+                  className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs"
+                >
+                  <span className="text-slate-800 dark:text-slate-100 font-medium">
+                    {idx + 1}. {opt.label}
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-500">
+                    {opt.voteCount} votes
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-700">
+              {previewPoll.approvalStatus !== "approved" && (
+                <button
+                  type="button"
+                  disabled={busyActionId === previewPoll.id}
+                  onClick={() => handleApprovePoll(previewPoll)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
+                >
+                  Approve Poll
+                </button>
+              )}
+              {previewPoll.approvalStatus !== "rejected" && (
+                <button
+                  type="button"
+                  disabled={busyActionId === previewPoll.id}
+                  onClick={() => {
+                    setRejectPollTarget(previewPoll);
+                    setRejectPollReason("");
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer disabled:opacity-50"
+                >
+                  Decline
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => navigate(`/polls/${previewPoll.id}`)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                Open Poll Page
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* REJECT POLL MODAL */}
+      {rejectPollTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-white dark:bg-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-4">
+            <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+              Decline Public Poll
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Provide a short reason for declining &ldquo;{rejectPollTarget.question}&rdquo;:
+            </p>
+            <textarea
+              value={rejectPollReason}
+              onChange={(e) => setRejectPollReason(e.target.value)}
+              rows={3}
+              placeholder="Optional feedback for the creator..."
+              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white"
+            />
+            <div className="flex justify-end space-x-2">
+              <button
+                type="button"
+                onClick={() => setRejectPollTarget(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmRejectPoll}
+                disabled={busyActionId === rejectPollTarget.id}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer disabled:opacity-50"
+              >
+                Confirm Decline
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE POLL MODAL */}
+      {deletePollTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-white dark:bg-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-4">
+            <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+              Delete Poll
+            </h3>
+            <p className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 p-3 rounded-xl border border-rose-200 dark:border-rose-900/50">
+              Are you sure you want to permanently delete &ldquo;{deletePollTarget.question}&rdquo; and all recorded votes?
+            </p>
+            <div className="flex justify-end space-x-2">
+              <button
+                type="button"
+                onClick={() => setDeletePollTarget(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeletePoll}
+                disabled={busyActionId === deletePollTarget.id}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white cursor-pointer disabled:opacity-50"
+              >
+                Delete Poll
               </button>
             </div>
           </div>

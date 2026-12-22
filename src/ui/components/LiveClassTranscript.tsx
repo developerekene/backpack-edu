@@ -94,113 +94,499 @@ const formatRoleTitle = (role: string): string => {
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 };
 
+interface StructuredNoteTopic {
+  heading: string;
+  bullets: string[];
+}
+
+interface StructuredKeyTerm {
+  term: string;
+  definition: string;
+}
+
 interface StructuredNotesModel {
-  overview: string;
-  keyPoints: Array<{ speaker: string; timestamp: string; summary: string }>;
+  executiveSummary: string;
+  topKeywords: string[];
+  topics: StructuredNoteTopic[];
+  keyTerms: StructuredKeyTerm[];
   decisions: string[];
   actionItems: string[];
   openQuestions: string[];
-  speakerHighlights: Array<{ speaker: string; role: string; count: number; highlight: string }>;
 }
 
+const STOP_WORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'but', 'if', 'then', 'else', 'when', 'where', 'while', 'for',
+  'with', 'without', 'about', 'against', 'between', 'into', 'through', 'during', 'before', 'after',
+  'above', 'below', 'from', 'down', 'out', 'off', 'over', 'under', 'again', 'further', 'once',
+  'here', 'there', 'all', 'any', 'both', 'each', 'few', 'more', 'most', 'other', 'some', 'such',
+  'only', 'own', 'same', 'than', 'too', 'very', 'can', 'will', 'just', 'should', 'now', 'also',
+  'that', 'this', 'these', 'those', 'they', 'them', 'their', 'what', 'which', 'who', 'whom',
+  'been', 'being', 'have', 'has', 'had', 'does', 'did', 'doing', 'would', 'could', 'might',
+  'must', 'shall', 'were', 'was', 'are', 'not', 'you', 'your', 'our', 'we', 'us', 'me', 'my',
+  'he', 'him', 'his', 'she', 'her', 'its', 'it', 'let', 'get', 'got', 'make', 'made', 'take',
+  'going', 'want', 'need', 'know', 'think', 'see', 'look', 'come', 'give', 'use', 'used', 'using',
+  'like', 'okay', 'alright', 'yeah', 'yes', 'right', 'well', 'really', 'actually', 'basically',
+  'just', 'thing', 'things', 'something', 'anything', 'everything', 'everyone', 'everybody',
+  'people', 'today', 'guys', 'please', 'thank', 'thanks', 'hello', 'good', 'morning', 'afternoon',
+  'evening', 'welcome', 'session', 'class', 'talk', 'talking', 'said', 'saying', 'point', 'one',
+  'two', 'three', 'first', 'second', 'third', 'next', 'last', 'still', 'even', 'much', 'many',
+  'way', 'back', 'because', 'since', 'though', 'although', 'however', 'therefore', 'so', 'very',
+]);
+
 const DECISION_REGEX =
-  /\b(agreed|decided|decision|approved|confirmed|finalized|resolved|we will go with|let'?s go with|settled on|concluded)\b/i;
+  /\b(agreed|decided|decision|approved|confirmed|finalized|resolved|we will go with|let'?s go with|settled on|concluded|adopted|we are going to use)\b/i;
+
 const ACTION_REGEX =
-  /\b(action item|follow up|follow-up|need to|needs to|will send|will share|will prepare|will update|assigned to|deadline|due by|by tomorrow|by next|next week|submit|complete|schedule|todo|to-do|make sure to|remember to|please review)\b/i;
+  /\b(action item|follow up|follow-up|need to|needs to|have to|must|will send|will share|will prepare|will update|assigned to|deadline|due by|due on|by tomorrow|by friday|by monday|by next|next week|submit|complete|turn in|schedule|todo|to-do|make sure to|remember to|please review|homework|assignment)\b/i;
+
+const TOPIC_SHIFT_REGEX =
+  /^(now\s+let'?s|moving on|next\s+(up|topic|part|section|we)|let'?s\s+(move|look|talk|discuss|cover|switch)|firstly|secondly|thirdly|finally|another\s+(important\s+)?(point|topic|area|aspect)|regarding|turning to|in\s+(summary|conclusion)|to\s+summarize)\b/i;
+
+const PHATIC_NOISE_REGEX =
+  /^(hello|hi|hey|good morning|good afternoon|good evening|can you hear me|am i audible|are you there|is my screen visible|can you see my screen|testing|test|okay|ok|alright|right|yeah|yes|no|sure|thank you|thanks|you'?re welcome|are we together|do you understand|does that make sense|got it|cool|great|awesome)[.!?,\s]*$/i;
+
+const DEFINITION_PATTERNS: RegExp[] = [
+  /^([A-Za-z][A-Za-z0-9\s\-/()]{1,42}?)\s+(?:is defined as|refers to|means|stands for|is the process (?:of|by which)|is a (?:type|form|method|system|principle|law|concept) of)\s+(.{12,})$/i,
+  /^(?:the\s+)?(?:definition|meaning|concept)\s+of\s+([A-Za-z][A-Za-z0-9\s\-/]{1,40}?)\s+(?:is|refers to)\s+(.{12,})$/i,
+];
+
+function cleanSpokenForNotes(raw: string): string {
+  let s = (raw || '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+
+  // Remove repeated verbal fillers & leading conversation crutches
+  s = s
+    .replace(/\b(um+|uh+|uhh+|erm+|er+|ah+|hmm+)\b[,\s]*/gi, ' ')
+    .replace(/\b(you know|i mean|sort of|kind of)\b[,\s]*/gi, ' ')
+    .replace(/^(?:(?:okay|ok|alright|so|well|yeah|yes|right|now|basically|actually|listen)[,\s]+)+/i, '')
+    .replace(/\b(\w+)\s+\1\b/gi, '$1')
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!s || PHATIC_NOISE_REGEX.test(s)) return '';
+  return formatMinuteProse(s, true);
+}
+
+function splitIntoCleanSentences(raw: string): string[] {
+  const normalized = (raw || '').replace(/\s+/g, ' ').trim();
+  if (!normalized) return [];
+  const rawParts = normalized.split(/(?<=[.!?。！？])\s+/);
+  const out: string[] = [];
+  for (const part of rawParts) {
+    const cleaned = cleanSpokenForNotes(part);
+    if (!cleaned) continue;
+    const words = cleaned.split(/\s+/).filter(Boolean);
+    if (words.length < 4 && !cleaned.endsWith('?')) continue;
+    out.push(cleaned);
+  }
+  return out;
+}
+
+function extractTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w) && !/^\d+$/.test(w));
+}
+
+function tokenSimilarity(aTokens: Set<string>, bTokens: Set<string>): number {
+  if (aTokens.size === 0 || bTokens.size === 0) return 0;
+  let overlap = 0;
+  for (const t of aTokens) {
+    if (bTokens.has(t)) overlap += 1;
+  }
+  return overlap / Math.max(1, Math.min(aTokens.size, bTokens.size));
+}
+
+function toTitleCasePhrase(phrase: string): string {
+  return phrase
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
+function deriveTopicHeading(sentences: string[], index: number, fallbackTitle?: string): string {
+  const freq = new Map<string, number>();
+  const bigramFreq = new Map<string, number>();
+
+  for (const sentence of sentences) {
+    const tokens = extractTokens(sentence);
+    for (let i = 0; i < tokens.length; i++) {
+      freq.set(tokens[i], (freq.get(tokens[i]) || 0) + 1);
+      if (i + 1 < tokens.length) {
+        const bg = `${tokens[i]} ${tokens[i + 1]}`;
+        bigramFreq.set(bg, (bigramFreq.get(bg) || 0) + 1);
+      }
+    }
+  }
+
+  const topBigram = Array.from(bigramFreq.entries()).sort((a, b) => b[1] - a[1])[0];
+  const topWords = Array.from(freq.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([w]) => w);
+
+  if (topBigram && topBigram[1] >= 2) {
+    const extra = topWords.find((w) => !topBigram[0].includes(w));
+    return extra
+      ? `${toTitleCasePhrase(topBigram[0])} & ${toTitleCasePhrase(extra)}`
+      : toTitleCasePhrase(topBigram[0]);
+  }
+  if (topWords.length >= 2) {
+    return `${toTitleCasePhrase(topWords[0])} & ${toTitleCasePhrase(topWords[1])}`;
+  }
+  if (topWords.length === 1) {
+    return toTitleCasePhrase(topWords[0]);
+  }
+  return index === 0 && fallbackTitle ? fallbackTitle : `Topic ${index + 1}`;
+}
 
 function buildStructuredMeetingNotes(
   entries: TranscriptEntry[],
   translateToLang: string,
   translatedTexts: Record<string, string>,
-  sessionTitle?: string
+  sessionTitle?: string,
 ): StructuredNotesModel {
-  // 1) Merge consecutive short utterances by the same speaker into coherent thought blocks
-  const mergedBlocks: Array<{ speaker: string; role: string; timestamp: string; sentences: string[] }> = [];
+  interface NoteSentence {
+    text: string;
+    rawOriginal: string;
+    speaker: string;
+    isInstructorOrHost: boolean;
+    tokens: Set<string>;
+    isTopicShift: boolean;
+  }
+
+  const sentences: NoteSentence[] = [];
   for (const entry of entries) {
-    const raw = (translateToLang !== 'off' && translatedTexts[entry.id]) || entry.text;
-    const prose = formatMinuteProse(raw, true);
-    if (!prose) continue;
-    const prev = mergedBlocks[mergedBlocks.length - 1];
-    if (
-      prev &&
-      prev.speaker.toLowerCase() === (entry.speaker || 'Participant').toLowerCase() &&
-      prev.sentences.join(' ').length < 360
-    ) {
-      prev.sentences.push(prose);
-    } else {
-      mergedBlocks.push({
+    const sourceText = (translateToLang !== 'off' && translatedTexts[entry.id]) || entry.text;
+    const roleLower = (entry.role || '').toLowerCase();
+    const isInstructorOrHost =
+      roleLower.includes('instructor') ||
+      roleLower.includes('host') ||
+      roleLower.includes('teacher') ||
+      roleLower.includes('lecturer') ||
+      roleLower.includes('speaker') ||
+      roleLower.includes('admin');
+
+    for (const part of splitIntoCleanSentences(sourceText)) {
+      const tokens = new Set(extractTokens(part));
+      // Deduplicate repeated explanations
+      const duplicateIdx = sentences.findIndex(
+        (existing) => tokenSimilarity(existing.tokens, tokens) >= 0.75,
+      );
+      if (duplicateIdx >= 0) {
+        if (part.length > sentences[duplicateIdx].text.length) {
+          sentences[duplicateIdx] = {
+            text: part,
+            rawOriginal: sourceText,
+            speaker: entry.speaker || 'Participant',
+            isInstructorOrHost,
+            tokens,
+            isTopicShift: sentences[duplicateIdx].isTopicShift,
+          };
+        }
+        continue;
+      }
+
+      sentences.push({
+        text: part,
+        rawOriginal: sourceText,
         speaker: entry.speaker || 'Participant',
-        role: formatRoleTitle(entry.role),
-        timestamp: entry.timestamp,
-        sentences: [prose],
+        isInstructorOrHost,
+        tokens,
+        isTopicShift: TOPIC_SHIFT_REGEX.test(sourceText.trim()),
       });
     }
   }
 
+  if (sentences.length === 0) {
+    return {
+      executiveSummary: 'Structured study and meeting notes will organize automatically once substantive discussion begins.',
+      topKeywords: [],
+      topics: [],
+      keyTerms: [],
+      decisions: [],
+      actionItems: [],
+      openQuestions: [],
+    };
+  }
+
+  // Global keyword frequency for scoring high-signal sentences and keywords
+  const globalWordFreq = new Map<string, number>();
+  for (const s of sentences) {
+    for (const t of s.tokens) {
+      globalWordFreq.set(t, (globalWordFreq.get(t) || 0) + 1);
+    }
+  }
+
+  const topKeywords = Array.from(globalWordFreq.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([w]) => toTitleCasePhrase(w));
+
+  // Extract Key Terms / Definitions, Decisions, Action Items, and Open Questions
+  const keyTerms: StructuredKeyTerm[] = [];
+  const seenTerms = new Set<string>();
   const decisions: string[] = [];
   const actionItems: string[] = [];
   const openQuestions: string[] = [];
-  const speakerStats = new Map<string, { speaker: string; role: string; count: number; bestLine: string }>();
 
-  for (const block of mergedBlocks) {
-    const existing = speakerStats.get(block.speaker.toLowerCase());
-    const combinedBlock = block.sentences.join(' ');
-    if (!existing) {
-      speakerStats.set(block.speaker.toLowerCase(), {
-        speaker: block.speaker,
-        role: block.role,
-        count: 1,
-        bestLine: combinedBlock,
-      });
-    } else {
-      existing.count += 1;
-      if (combinedBlock.length > existing.bestLine.length && existing.bestLine.length < 180) {
-        existing.bestLine = combinedBlock;
+  for (const s of sentences) {
+    for (const pattern of DEFINITION_PATTERNS) {
+      const match = s.text.match(pattern);
+      if (match && match[1] && match[2]) {
+        const term = toTitleCasePhrase(match[1].replace(/^(a|an|the)\s+/i, '').trim());
+        const key = term.toLowerCase();
+        if (term.length >= 2 && !seenTerms.has(key) && keyTerms.length < 8) {
+          seenTerms.add(key);
+          keyTerms.push({
+            term,
+            definition: formatMinuteProse(match[2].trim(), true),
+          });
+        }
+        break;
       }
     }
 
-    for (const sentence of block.sentences) {
-      if (DECISION_REGEX.test(sentence) && decisions.length < 8) {
-        decisions.push(`${block.speaker}: ${sentence}`);
-      }
-      if (ACTION_REGEX.test(sentence) && actionItems.length < 10) {
-        actionItems.push(`${block.speaker}: ${sentence}`);
-      }
-      if (/\?\s*$/.test(sentence) && openQuestions.length < 8) {
-        openQuestions.push(`${block.speaker}: ${sentence}`);
-      }
+    if (DECISION_REGEX.test(s.text) && decisions.length < 6) {
+      decisions.push(s.text);
+    }
+    if (ACTION_REGEX.test(s.text) && actionItems.length < 8) {
+      actionItems.push(s.text);
+    }
+    if (/\?\s*$/.test(s.text) && !PHATIC_NOISE_REGEX.test(s.text) && openQuestions.length < 6) {
+      openQuestions.push(s.text);
     }
   }
 
-  const keyPoints = mergedBlocks.map((block) => ({
-    speaker: block.speaker,
-    timestamp: block.timestamp,
-    summary: block.sentences.join(' '),
-  }));
+  // Segment sentences into cohesive Topic Sections (by topic-shift cues or lexical shift)
+  const rawSections: NoteSentence[][] = [];
+  for (const s of sentences) {
+    const current = rawSections[rawSections.length - 1];
+    if (!current) {
+      rawSections.push([s]);
+      continue;
+    }
+    const currentTokens = new Set<string>();
+    for (const item of current) {
+      item.tokens.forEach((t) => currentTokens.add(t));
+    }
+    const sim = tokenSimilarity(currentTokens, s.tokens);
+    const shouldStartNewTopic =
+      (s.isTopicShift && current.length >= 2) ||
+      (current.length >= 4 && sim < 0.12) ||
+      current.length >= 6;
 
-  const speakerHighlights = Array.from(speakerStats.values()).map((s) => ({
-    speaker: s.speaker,
-    role: s.role,
-    count: s.count,
-    highlight: s.bestLine.length > 210 ? `${s.bestLine.slice(0, 207).trim()}...` : s.bestLine,
-  }));
+    if (shouldStartNewTopic) {
+      rawSections.push([s]);
+    } else {
+      current.push(s);
+    }
+  }
 
-  const overview =
-    entries.length === 0
-      ? 'No spoken proceedings have been recorded yet.'
-      : `Structured summary of "${sessionTitle || 'Live Session'}" covering ${entries.length} recorded ${
-          entries.length === 1 ? 'remark' : 'remarks'
-        } organised into ${mergedBlocks.length} coherent discussion ${
-          mergedBlocks.length === 1 ? 'point' : 'points'
-        } across ${speakerHighlights.length} ${speakerHighlights.length === 1 ? 'speaker' : 'speakers'}.`;
+  const topics: StructuredNoteTopic[] = rawSections.map((sec, idx) => {
+    // Rank sentences inside this topic to keep the crispest takeaways (max 5 per topic)
+    const scored = sec.map((item, pos) => {
+      let score = item.isInstructorOrHost ? 2.5 : 1;
+      item.tokens.forEach((t) => {
+        score += Math.min(3, globalWordFreq.get(t) || 0) * 0.4;
+      });
+      if (pos === 0) score += 1.2;
+      if (item.text.length >= 45 && item.text.length <= 240) score += 1.5;
+      return { item, pos, score };
+    });
+    const kept = scored
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 5)
+      .sort((a, b) => a.pos - b.pos)
+      .map((x) => x.item.text);
+
+    return {
+      heading: deriveTopicHeading(kept, idx, sessionTitle),
+      bullets: kept,
+    };
+  });
+
+  // Synthesize a genuine 2-3 sentence Executive Summary from the highest-signal sentences
+  const summaryCandidates = sentences
+    .map((s, idx) => {
+      let score = s.isInstructorOrHost ? 3 : 1;
+      s.tokens.forEach((t) => {
+        score += Math.min(4, globalWordFreq.get(t) || 0) * 0.5;
+      });
+      if (idx === 0 || idx === sentences.length - 1) score += 1.5;
+      if (s.text.endsWith('?')) score -= 2;
+      if (s.text.length >= 40 && s.text.length <= 220) score += 2;
+      return { text: s.text, idx, score };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, Math.min(3, sentences.length))
+    .sort((a, b) => a.idx - b.idx)
+    .map((x) => x.text);
+
+  const executiveSummary = summaryCandidates.join(' ');
 
   return {
-    overview,
-    keyPoints,
+    executiveSummary,
+    topKeywords,
+    topics,
+    keyTerms,
     decisions,
     actionItems,
     openQuestions,
-    speakerHighlights,
+  };
+}
+
+function parseAiStructuredNotes(rawText: string, fallback: StructuredNotesModel): StructuredNotesModel | null {
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) return null;
+
+  // 1. Try parsing structured JSON (including fenced ```json blocks)
+  const jsonMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const jsonCandidate = (jsonMatch ? jsonMatch[1] : trimmed).trim();
+  if (jsonCandidate.startsWith('{') && jsonCandidate.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(jsonCandidate) as Partial<StructuredNotesModel>;
+      if (parsed && typeof parsed === 'object') {
+        const topics = Array.isArray(parsed.topics)
+          ? parsed.topics
+              .filter((t) => t && typeof t.heading === 'string' && Array.isArray(t.bullets))
+              .map((t) => ({
+                heading: t.heading.trim(),
+                bullets: t.bullets.map((b) => String(b).trim()).filter(Boolean),
+              }))
+              .filter((t) => t.heading && t.bullets.length > 0)
+          : [];
+        const keyTerms = Array.isArray(parsed.keyTerms)
+          ? parsed.keyTerms
+              .filter((k) => k && typeof k.term === 'string' && typeof k.definition === 'string')
+              .map((k) => ({ term: k.term.trim(), definition: k.definition.trim() }))
+              .filter((k) => k.term && k.definition)
+          : [];
+        return {
+          executiveSummary:
+            typeof parsed.executiveSummary === 'string' && parsed.executiveSummary.trim()
+              ? parsed.executiveSummary.trim()
+              : fallback.executiveSummary,
+          topKeywords: Array.isArray(parsed.topKeywords)
+            ? parsed.topKeywords.map((k) => String(k).trim()).filter(Boolean).slice(0, 8)
+            : fallback.topKeywords,
+          topics: topics.length > 0 ? topics : fallback.topics,
+          keyTerms,
+          decisions: Array.isArray(parsed.decisions)
+            ? parsed.decisions.map((d) => String(d).trim()).filter(Boolean)
+            : [],
+          actionItems: Array.isArray(parsed.actionItems)
+            ? parsed.actionItems.map((a) => String(a).trim()).filter(Boolean)
+            : [],
+          openQuestions: Array.isArray(parsed.openQuestions)
+            ? parsed.openQuestions.map((q) => String(q).trim()).filter(Boolean)
+            : [],
+        };
+      }
+    } catch {
+      /* fall through to markdown section parser */
+    }
+  }
+
+  // 2. Fallback: parse markdown/plain-text headings into StructuredNotesModel so raw **asterisks** never dump on screen
+  const cleanLine = (line: string) =>
+    line
+      .replace(/^#+\s*/, '')
+      .replace(/^\s*[-*•]\s*(\[\s?[xX]?\s?\]\s*)?/, '')
+      .replace(/^\s*\d+[.)]\s*/, '')
+      .replace(/\*\*(.*?)\*\*/g, '$1')
+      .replace(/__(.*?)__/g, '$1')
+      .trim();
+
+  const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const summaryLines: string[] = [];
+  const topics: StructuredNoteTopic[] = [];
+  const keyTerms: StructuredKeyTerm[] = [];
+  const decisions: string[] = [];
+  const actionItems: string[] = [];
+  const openQuestions: string[] = [];
+
+  let section: 'summary' | 'topics' | 'terms' | 'decisions' | 'actions' | 'questions' = 'summary';
+  let currentTopic: StructuredNoteTopic | null = null;
+
+  for (const rawLine of lines) {
+    const cleaned = cleanLine(rawLine);
+    if (!cleaned) continue;
+    const upper = cleaned.toUpperCase();
+    const isHeading = /^#{1,4}\s/.test(rawLine) || /^[A-Z][A-Z\s&/-]{3,42}:?$/.test(cleaned);
+
+    if (isHeading) {
+      if (upper.includes('SUMMARY') || upper.includes('OVERVIEW')) {
+        section = 'summary';
+        continue;
+      }
+      if (upper.includes('TERM') || upper.includes('CONCEPT') || upper.includes('DEFINITION')) {
+        section = 'terms';
+        continue;
+      }
+      if (upper.includes('DECISION') || upper.includes('AGREEMENT')) {
+        section = 'decisions';
+        continue;
+      }
+      if (upper.includes('ACTION') || upper.includes('NEXT STEP') || upper.includes('HOMEWORK')) {
+        section = 'actions';
+        continue;
+      }
+      if (upper.includes('QUESTION')) {
+        section = 'questions';
+        continue;
+      }
+      if (upper.includes('TOPIC') || upper.includes('TAKEAWAY') || upper.includes('NOTE')) {
+        section = 'topics';
+        currentTopic = null;
+        continue;
+      }
+      // Sub-topic heading
+      section = 'topics';
+      currentTopic = { heading: cleaned.replace(/:$/, ''), bullets: [] };
+      topics.push(currentTopic);
+      continue;
+    }
+
+    if (section === 'summary') {
+      summaryLines.push(cleaned);
+    } else if (section === 'terms') {
+      const colonIdx = cleaned.indexOf(':');
+      if (colonIdx > 1 && colonIdx < 50) {
+        keyTerms.push({
+          term: cleaned.slice(0, colonIdx).trim(),
+          definition: cleaned.slice(colonIdx + 1).trim(),
+        });
+      }
+    } else if (section === 'decisions') {
+      decisions.push(cleaned);
+    } else if (section === 'actions') {
+      actionItems.push(cleaned);
+    } else if (section === 'questions') {
+      openQuestions.push(cleaned);
+    } else {
+      if (!currentTopic) {
+        currentTopic = { heading: 'Key Notes', bullets: [] };
+        topics.push(currentTopic);
+      }
+      currentTopic.bullets.push(cleaned);
+    }
+  }
+
+  return {
+    executiveSummary: summaryLines.join(' ') || fallback.executiveSummary,
+    topKeywords: fallback.topKeywords,
+    topics: topics.filter((t) => t.bullets.length > 0).length > 0
+      ? topics.filter((t) => t.bullets.length > 0)
+      : fallback.topics,
+    keyTerms: keyTerms.length > 0 ? keyTerms : fallback.keyTerms,
+    decisions,
+    actionItems,
+    openQuestions,
   };
 }
 
@@ -243,9 +629,10 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
   const [savedSuccess, setSavedSuccess] = useState<boolean>(false);
   const [searchFilter, setSearchFilter] = useState<string>('');
   const [viewMode, setViewMode] = useState<'proceedings' | 'notes'>('proceedings');
-  const [aiStructuredNotes, setAiStructuredNotes] = useState<string | null>(null);
+  const [aiStructuredNotes, setAiStructuredNotes] = useState<StructuredNotesModel | null>(null);
   const [isRefiningNotes, setIsRefiningNotes] = useState<boolean>(false);
   const [aiRefineError, setAiRefineError] = useState<string | null>(null);
+  const [checkedActions, setCheckedActions] = useState<Record<number, boolean>>({});
   const [language, setLanguage] = useState<string>(initialLanguage);
   const [sessionOpenedTime] = useState<string>(() =>
     new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -283,10 +670,11 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
     return Array.from(seen.values());
   }, [allEntries]);
 
-  const structuredNotes = useMemo(
+  const liveStructuredNotes = useMemo(
     () => buildStructuredMeetingNotes(allEntries, translateToLang, translatedTexts, sessionTitle),
     [allEntries, translateToLang, translatedTexts, sessionTitle]
   );
+  const activeStructuredNotes = aiStructuredNotes || liveStructuredNotes;
 
   const formattedSessionDate = useMemo(
     () =>
@@ -457,31 +845,45 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
 
   const buildStructuredNotesPlainText = () => {
     const title = sessionTitle || 'Live Session Notes';
-    if (aiStructuredNotes) {
-      return `STRUCTURED MEETING NOTES — ${title}\nDate: ${formattedSessionDate} | Commenced: ${commencedTimestamp}\n========================================================================\n\n${aiStructuredNotes}`;
-    }
+    const notes = activeStructuredNotes;
     const lines: string[] = [
-      'STRUCTURED MEETING NOTES',
+      'STRUCTURED STUDY & MEETING NOTES',
       '========================================================================',
       `Session Title : ${title}`,
       `Date          : ${formattedSessionDate}`,
       `Commenced     : ${commencedTimestamp}`,
       `Speakers      : ${recordedSpeakers.join('; ') || speakerName}`,
+      ...(notes.topKeywords.length > 0 ? [`Topics        : ${notes.topKeywords.join(', ')}`] : []),
       '',
-      'EXECUTIVE OVERVIEW',
-      structuredNotes.overview,
-      '',
-      'KEY DISCUSSION POINTS',
-      ...structuredNotes.keyPoints.map((pt, i) => `${i + 1}. [${pt.timestamp}] ${pt.speaker}: ${pt.summary}`),
+      'EXECUTIVE SUMMARY',
+      notes.executiveSummary,
     ];
-    if (structuredNotes.decisions.length > 0) {
-      lines.push('', 'DECISIONS & AGREEMENTS', ...structuredNotes.decisions.map((d) => `- ${d}`));
+
+    if (notes.topics.length > 0) {
+      lines.push('', 'ORGANISED TOPIC NOTES');
+      notes.topics.forEach((topic, idx) => {
+        lines.push('', `${idx + 1}. ${topic.heading}`);
+        topic.bullets.forEach((bullet) => {
+          lines.push(`   • ${bullet}`);
+        });
+      });
     }
-    if (structuredNotes.actionItems.length > 0) {
-      lines.push('', 'ACTION ITEMS & NEXT STEPS', ...structuredNotes.actionItems.map((a) => `- [ ] ${a}`));
+
+    if (notes.keyTerms.length > 0) {
+      lines.push('', 'KEY CONCEPTS & DEFINITIONS');
+      notes.keyTerms.forEach((kt) => {
+        lines.push(`- ${kt.term}: ${kt.definition}`);
+      });
     }
-    if (structuredNotes.openQuestions.length > 0) {
-      lines.push('', 'OPEN QUESTIONS', ...structuredNotes.openQuestions.map((q) => `- ${q}`));
+
+    if (notes.decisions.length > 0) {
+      lines.push('', 'DECISIONS & AGREEMENTS', ...notes.decisions.map((d) => `- ${d}`));
+    }
+    if (notes.actionItems.length > 0) {
+      lines.push('', 'ACTION ITEMS & NEXT STEPS', ...notes.actionItems.map((a) => `- [ ] ${a}`));
+    }
+    if (notes.openQuestions.length > 0) {
+      lines.push('', 'OPEN QUESTIONS', ...notes.openQuestions.map((q) => `- ${q}`));
     }
     return lines.join('\n');
   };
@@ -535,28 +937,35 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
     try {
       const transcriptText = allEntries
         .slice(-160)
-        .map((e) => `[${e.timestamp}] ${e.speaker} (${formatRoleTitle(e.role)}): ${(translateToLang !== 'off' && translatedTexts[e.id]) || e.text}`)
+        .map(
+          (e) =>
+            `[${e.timestamp}] ${e.speaker} (${formatRoleTitle(e.role)}): ${
+              (translateToLang !== 'off' && translatedTexts[e.id]) || e.text
+            }`,
+        )
         .join('\n');
 
       const prompt = [
-        `Convert the following raw meeting transcript into clean, well-structured, concise meeting notes.`,
-        `Remove filler words, repetitions, and fragmented walls of text.`,
-        translationLabel ? `Write the structured notes in ${translationLabel}.` : `Keep the primary language of the session.`,
-        `Use clear plain-text headings: EXECUTIVE SUMMARY, KEY TOPICS & TAKEAWAYS, DECISIONS MADE, ACTION ITEMS, and OPEN QUESTIONS.`,
+        `Turn this raw live classroom/meeting transcript into clean, genuinely structured study & meeting notes — NOT a copy of the transcript.`,
+        `Strip all filler words, greetings, mic checks, and repetitions. Synthesize ideas into clear topic sections with concise bullet takeaways.`,
+        translationLabel
+          ? `Write all note content in ${translationLabel}.`
+          : `Use the primary language of the session.`,
+        `Respond ONLY with valid JSON matching this exact schema:`,
+        `{"executiveSummary":"2-3 sentence overview of what was taught or decided","topKeywords":["Topic1","Topic2"],"topics":[{"heading":"Clear Topic Heading","bullets":["Concise takeaway 1","Concise takeaway 2"]}],"keyTerms":[{"term":"Term","definition":"Clear definition"}],"decisions":["Decision 1"],"actionItems":["Action item 1"],"openQuestions":["Question 1"]}`,
         '',
         `Session: ${sessionTitle || 'Live Session'}`,
         `Transcript:`,
         transcriptText.slice(0, 14000),
       ].join('\n');
 
-      // Strictly routed to https://keysafe-ntia.onrender.com via centralApiClient without fallback
       const response = await centralApiClient('/api/gemini/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt,
           contents: prompt,
-          model: 'gemini-4-hydrogen',
+          model: 'gemini-2.5-flash',
         }),
       });
       if (!response.ok) {
@@ -565,8 +974,8 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
           String(
             (errPayload as { error?: string; message?: string }).error ||
               (errPayload as { message?: string }).message ||
-              `AI service returned HTTP ${response.status}`
-          )
+              `AI service returned HTTP ${response.status}`,
+          ),
         );
       }
       const data = (await response.json()) as {
@@ -581,12 +990,17 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
         (typeof data.output === 'string' && data.output.trim()) ||
         data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim() ||
         '';
-      if (!generated) {
-        throw new Error('No structured notes were returned by the AI service.');
+      const parsed = parseAiStructuredNotes(generated, liveStructuredNotes);
+      if (!parsed) {
+        throw new Error('Could not parse structured notes from the AI response.');
       }
-      setAiStructuredNotes(generated);
+      setAiStructuredNotes(parsed);
     } catch (err) {
-      setAiRefineError(err instanceof Error ? err.message : 'Unable to refine notes right now.');
+      setAiRefineError(
+        err instanceof Error
+          ? `${err.message} Showing instant structured notes below.`
+          : 'AI enhancement unavailable right now. Showing instant structured notes below.',
+      );
     } finally {
       setIsRefiningNotes(false);
     }
@@ -918,10 +1332,21 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
 
           {viewMode === 'notes' ? (
             <div className="p-3.5 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-slate-300">
-                  Organised Summary &amp; Action Plan
-                </span>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-semibold text-slate-300">
+                    {aiStructuredNotes ? 'AI-Refined Study & Meeting Notes' : 'Auto-Organised Study & Meeting Notes'}
+                  </span>
+                  {aiStructuredNotes && (
+                    <button
+                      type="button"
+                      onClick={() => setAiStructuredNotes(null)}
+                      className="text-[10.5px] text-slate-400 hover:text-slate-200 underline cursor-pointer"
+                    >
+                      Use live outline
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => void handleRefineNotesWithAi()}
@@ -933,7 +1358,13 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
                   ) : (
                     <Sparkles className="w-3 h-3" />
                   )}
-                  <span>{isRefiningNotes ? 'Structuring...' : aiStructuredNotes ? 'Re-Structure Notes' : 'Polish Notes'}</span>
+                  <span>
+                    {isRefiningNotes
+                      ? 'Structuring...'
+                      : aiStructuredNotes
+                        ? 'Refresh AI Notes'
+                        : 'Enhance Notes'}
+                  </span>
                 </button>
               </div>
 
@@ -945,37 +1376,93 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
 
               {allEntries.length === 0 ? (
                 <p className="text-xs text-slate-400 text-center py-6">
-                  Structured notes will automatically organise as speakers talk.
+                  Structured notes will automatically distill key topics, concepts, decisions, and action items as speakers talk.
                 </p>
-              ) : aiStructuredNotes ? (
-                <div className="space-y-2">
-                  <div className="text-[12px] text-slate-200 leading-relaxed whitespace-pre-wrap select-text bg-slate-900/60 border border-slate-800 rounded-lg p-3">
-                    {aiStructuredNotes}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setAiStructuredNotes(null)}
-                    className="text-[11px] text-slate-400 hover:text-slate-200 underline cursor-pointer"
-                  >
-                    Switch back to live outline
-                  </button>
-                </div>
               ) : (
-                <div className="space-y-3.5 text-[12px] text-slate-200">
-                  <section className="space-y-1">
+                <div className="space-y-4 text-[12px] text-slate-200">
+                  {/* 1. Executive Summary + Key Topics */}
+                  <section className="rounded-xl bg-slate-900/75 border border-slate-800 p-3 space-y-2">
                     <h6 className="text-[10.5px] font-bold uppercase tracking-wider text-indigo-400">
-                      Executive Overview
+                      Executive Summary
                     </h6>
-                    <p className="text-slate-300 leading-relaxed">{structuredNotes.overview}</p>
+                    <p className="text-slate-200 leading-relaxed select-text">
+                      {activeStructuredNotes.executiveSummary}
+                    </p>
+                    {activeStructuredNotes.topKeywords.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {activeStructuredNotes.topKeywords.map((kw) => (
+                          <span
+                            key={kw}
+                            className="px-2 py-0.5 rounded-md bg-indigo-500/15 border border-indigo-500/30 text-indigo-200 text-[10px] font-semibold"
+                          >
+                            {kw}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </section>
 
-                  {structuredNotes.decisions.length > 0 && (
-                    <section className="space-y-1.5">
+                  {/* 2. Topic-by-Topic Organised Notes */}
+                  {activeStructuredNotes.topics.length > 0 && (
+                    <section className="space-y-2.5">
+                      <h6 className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+                        Structured Notes by Topic
+                      </h6>
+                      <div className="space-y-2.5">
+                        {activeStructuredNotes.topics.map((topic, idx) => (
+                          <div
+                            key={`${topic.heading}-${idx}`}
+                            className="rounded-xl bg-slate-900/60 border border-slate-800/90 p-3 space-y-2 select-text"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className="w-5 h-5 rounded-md bg-indigo-600/25 border border-indigo-500/40 text-indigo-300 text-[10px] font-bold flex items-center justify-center shrink-0">
+                                {idx + 1}
+                              </span>
+                              <h6 className="text-xs font-bold text-white leading-snug">
+                                {topic.heading}
+                              </h6>
+                            </div>
+                            <ul className="space-y-1.5 pl-4 list-disc text-slate-200/95">
+                              {topic.bullets.map((bullet, bIdx) => (
+                                <li key={bIdx} className="leading-relaxed">
+                                  {bullet}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* 3. Key Concepts & Definitions */}
+                  {activeStructuredNotes.keyTerms.length > 0 && (
+                    <section className="space-y-2">
+                      <h6 className="text-[10.5px] font-bold uppercase tracking-wider text-cyan-400">
+                        Key Concepts &amp; Definitions
+                      </h6>
+                      <dl className="space-y-1.5">
+                        {activeStructuredNotes.keyTerms.map((item, idx) => (
+                          <div
+                            key={`${item.term}-${idx}`}
+                            className="rounded-lg bg-cyan-950/25 border border-cyan-500/20 px-3 py-2 select-text"
+                          >
+                            <dt className="text-xs font-bold text-cyan-200">{item.term}</dt>
+                            <dd className="text-slate-300 leading-snug mt-0.5">{item.definition}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </section>
+                  )}
+
+                  {/* 4. Decisions & Agreements */}
+                  {activeStructuredNotes.decisions.length > 0 && (
+                    <section className="rounded-xl bg-emerald-950/20 border border-emerald-500/25 p-3 space-y-1.5">
                       <h6 className="text-[10.5px] font-bold uppercase tracking-wider text-emerald-400">
                         Decisions &amp; Agreements
                       </h6>
                       <ul className="space-y-1.5 list-disc pl-4 text-slate-200">
-                        {structuredNotes.decisions.map((item, idx) => (
+                        {activeStructuredNotes.decisions.map((item, idx) => (
                           <li key={idx} className="leading-snug select-text">
                             {item}
                           </li>
@@ -984,28 +1471,43 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
                     </section>
                   )}
 
-                  {structuredNotes.actionItems.length > 0 && (
-                    <section className="space-y-1.5">
+                  {/* 5. Action Items Checklist */}
+                  {activeStructuredNotes.actionItems.length > 0 && (
+                    <section className="rounded-xl bg-amber-950/20 border border-amber-500/25 p-3 space-y-2">
                       <h6 className="text-[10.5px] font-bold uppercase tracking-wider text-amber-400">
                         Action Items &amp; Next Steps
                       </h6>
-                      <ul className="space-y-1.5 list-disc pl-4 text-slate-200">
-                        {structuredNotes.actionItems.map((item, idx) => (
-                          <li key={idx} className="leading-snug select-text">
-                            {item}
-                          </li>
-                        ))}
+                      <ul className="space-y-1.5 text-slate-200">
+                        {activeStructuredNotes.actionItems.map((item, idx) => {
+                          const done = Boolean(checkedActions[idx]);
+                          return (
+                            <li key={idx} className="flex items-start gap-2 select-text">
+                              <input
+                                type="checkbox"
+                                checked={done}
+                                onChange={() =>
+                                  setCheckedActions((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                                }
+                                className="mt-1 rounded border-amber-500/50 bg-slate-950 text-amber-500 focus:ring-0 cursor-pointer"
+                              />
+                              <span className={`leading-snug ${done ? 'line-through text-slate-500' : ''}`}>
+                                {item}
+                              </span>
+                            </li>
+                          );
+                        })}
                       </ul>
                     </section>
                   )}
 
-                  {structuredNotes.openQuestions.length > 0 && (
-                    <section className="space-y-1.5">
+                  {/* 6. Open Questions */}
+                  {activeStructuredNotes.openQuestions.length > 0 && (
+                    <section className="rounded-xl bg-sky-950/20 border border-sky-500/25 p-3 space-y-1.5">
                       <h6 className="text-[10.5px] font-bold uppercase tracking-wider text-sky-400">
                         Open Questions
                       </h6>
                       <ul className="space-y-1.5 list-disc pl-4 text-slate-200">
-                        {structuredNotes.openQuestions.map((item, idx) => (
+                        {activeStructuredNotes.openQuestions.map((item, idx) => (
                           <li key={idx} className="leading-snug select-text">
                             {item}
                           </li>
@@ -1013,26 +1515,6 @@ export const LiveClassTranscript: React.FC<LiveClassTranscriptProps> = ({
                       </ul>
                     </section>
                   )}
-
-                  <section className="space-y-1.5">
-                    <h6 className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
-                      Key Discussion Points
-                    </h6>
-                    <ul className="space-y-2">
-                      {structuredNotes.keyPoints.map((pt, idx) => (
-                        <li
-                          key={idx}
-                          className="bg-slate-900/60 border border-slate-800/80 rounded-lg p-2.5 space-y-1 select-text"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-[10.5px]">
-                            <span className="font-semibold text-white">{pt.speaker}</span>
-                            <span className="font-mono text-slate-500">{pt.timestamp}</span>
-                          </div>
-                          <p className="text-slate-300 leading-relaxed">{pt.summary}</p>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
                 </div>
               )}
             </div>

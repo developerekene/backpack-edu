@@ -565,16 +565,16 @@ export const BasicEducationPresetEditor: React.FC<
   return (
     <div className="p-5 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-5">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-        <div>
+      <div className="flex flex-col gap-3">
+        <div className="min-w-0">
           <p className="text-[11px] font-bold uppercase tracking-wider text-[#0078d4] dark:text-[#04a4ec] font-heading flex items-center gap-1.5">
-            <Layers className="w-3.5 h-3.5" />
-            Basic Education System Preset
+            <Layers className="w-3.5 h-3.5 shrink-0" />
+            <span>Basic Education System Preset</span>
           </p>
-          <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
+          <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white mt-1 leading-snug">
             {config.systemName}
           </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed tabular-nums">
             {activeSession?.name} • {activeSession?.terms.length || 0} Terms •{" "}
             {config.classes.length > 0 ? (
               <>
@@ -591,12 +591,12 @@ export const BasicEducationPresetEditor: React.FC<
             {config.assessmentWeights.ca2Label} ({config.assessmentWeights.ca2Max}) +{" "}
             {config.assessmentWeights.examLabel} ({config.assessmentWeights.examMax})
           </p>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
             Click preset classes below to add the ones your school runs, then optionally add your own arms or subjects anytime.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
           {showPromotion && (
             <button
               type="button"
@@ -662,7 +662,7 @@ export const BasicEducationPresetEditor: React.FC<
       )}
 
       {/* Curriculum Style Switcher */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
         {(
           [
             { id: "preset", label: `${country.name} Preset` },
@@ -677,7 +677,7 @@ export const BasicEducationPresetEditor: React.FC<
               key={item.id}
               type="button"
               onClick={() => handleCurriculumMode(item.id)}
-              className={`px-3 py-2 rounded-xl border text-xs font-bold transition truncate cursor-pointer ${
+              className={`px-3 py-2 rounded-xl border text-xs font-bold transition text-center leading-tight cursor-pointer ${
                 active
                   ? "bg-[#0078d4] border-[#0078d4] text-white shadow-2xs"
                   : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-300"

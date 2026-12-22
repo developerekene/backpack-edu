@@ -14,6 +14,18 @@ import {
   buildSitemapXml,
   renderPublicSsrHtml,
 } from "./src/lib/publicSeoAndAdsense";
+import { clusterBus, INSTANCE_ID } from "./server/clusterBus";
+import {
+  attachOptionalAuth,
+  requireAuth,
+  requireSuperAdmin,
+  createRateLimiter,
+  verifyPaystackWebhookSignature,
+  securityHeadersMiddleware,
+  isAllowedCorsOrigin,
+  type AuthenticatedRequest,
+} from "./server/security";
+import { ByteBoundedLruCache, AsyncSemaphore } from "./server/resourceGuard";
 
 const execFileAsync = promisify(execFile);
 
@@ -55,11 +67,21 @@ const decodeBasicHtmlEntities = (input: string): string =>
     .replace(/&#x27;/g, "'");
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT || 3000);
 
+app.set("trust proxy", 1);
+app.disable("x-powered-by");
+app.use(securityHeadersMiddleware);
 app.use(cors({
-  origin: ["https://backpack-edu.com", "https://www.backpack-edu.com"],
+  origin: (origin, callback) => {
+    if (isAllowedCorsOrigin(origin)) {
+      callback(null, true);
+    } else {
+      callback(null, false);
+    }
+  },
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization", "Accept", "X-Requested-With", "X-Paystack-Mode", "X-Environment-Mode", "X-Context-Mode"],
   credentials: true,
 }));
 app.use(
@@ -70,6 +92,29 @@ app.use(
     },
   }),
 );
+app.use("/api", attachOptionalAuth);
+
+// Tiered distributed rate limiters (Redis-backed across instances when REDIS_URL is set)
+const apiGeneralLimiter = createRateLimiter({ name: "api-gen", limit: 240, authenticatedLimit: 600, windowSec: 60 });
+const apiFinancialLimiter = createRateLimiter({ name: "api-fin", limit: 30, authenticatedLimit: 60, windowSec: 60 });
+const apiHeavyComputeLimiter = createRateLimiter({ name: "api-cpu", limit: 25, authenticatedLimit: 60, windowSec: 60 });
+const apiPublicWriteLimiter = createRateLimiter({ name: "api-pub-w", limit: 20, authenticatedLimit: 60, windowSec: 60 });
+
+app.use("/api", (req, res, next) => {
+  // Never rate-limit Paystack webhooks, health probes, or SSE event streams
+  if (
+    req.path === "/health" ||
+    req.path === "/health/ready" ||
+    req.path === "/paystack/webhook" ||
+    req.path === "/webrtc/events"
+  ) {
+    return next();
+  }
+  return apiGeneralLimiter(req, res, next);
+});
+app.use(["/api/webrtc/transcribe", "/api/tts", "/api/tts/clone", "/api/translate", "/api/translate/batch"], apiHeavyComputeLimiter);
+app.use(["/api/paystack/subaccount", "/api/subaccount", "/api/paystack/payroll", "/api/paystack/create-split-group"], apiFinancialLimiter);
+app.use(["/api/contact", "/api/reports", "/api/guardian/send-update"], apiPublicWriteLimiter);
 
 // Google AdSense verification ads.txt endpoint
 app.get("/ads.txt", (_req, res) => {
@@ -234,8 +279,13 @@ app.get(["/api/paystack/banks", "/api/banks"], async (req, res) => {
   }
 });
 
-// --- Keep-Alive Ping for KeySafe Render Gateway ---
-function pingRenderGateway() {
+// --- Keep-Alive Ping for KeySafe Render Gateway (leader-locked across instances) ---
+async function pingRenderGateway() {
+  if (String(process.env.ENABLE_KEYSAFE_KEEPALIVE || "true").toLowerCase() === "false") {
+    return;
+  }
+  const acquired = await clusterBus.tryAcquireLeaderLock("keysafe_keepalive", 150);
+  if (!acquired) return;
   fetch(`${KEYSAFE_PROXY_BASE}/subaccount`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -243,8 +293,9 @@ function pingRenderGateway() {
     signal: AbortSignal.timeout(35000),
   }).catch(() => {});
 }
-pingRenderGateway();
-setInterval(pingRenderGateway, 3 * 60 * 1000); // keep warm every 3 minutes
+void pingRenderGateway();
+const keepAliveGatewayTimer = setInterval(() => void pingRenderGateway(), 3 * 60 * 1000);
+keepAliveGatewayTimer.unref?.();
 
 // --- 2. GET /api/paystack/resolve-account and variants ---
 app.get(["/api/paystack/resolve-account", "/api/resolve-account", "/api/bank/resolve"], async (req, res) => {
@@ -319,7 +370,7 @@ app.get(["/api/paystack/resolve-account", "/api/resolve-account", "/api/bank/res
 });
 
 // --- 3. POST /api/paystack/subaccount, /api/subaccount, /subaccount ---
-app.post(["/api/paystack/subaccount", "/api/subaccount", "/subaccount"], async (req, res) => {
+app.post(["/api/paystack/subaccount", "/api/subaccount", "/subaccount"], requireAuth, async (req, res) => {
   const {
     business_name,
     settlement_bank,
@@ -556,11 +607,11 @@ async function handleDeactivateSubaccount(req: express.Request, res: express.Res
   });
 }
 
-app.delete(["/api/paystack/subaccount/:code", "/api/subaccount/:code", "/subaccount/:code"], handleDeactivateSubaccount);
-app.put(["/api/paystack/subaccount/:code/deactivate", "/api/subaccount/:code/deactivate"], handleDeactivateSubaccount);
+app.delete(["/api/paystack/subaccount/:code", "/api/subaccount/:code", "/subaccount/:code"], requireAuth, handleDeactivateSubaccount);
+app.put(["/api/paystack/subaccount/:code/deactivate", "/api/subaccount/:code/deactivate"], requireAuth, handleDeactivateSubaccount);
 
 // --- GET /api/paystack/subaccount/:code, /api/subaccount/:code, /subaccount/:code ---
-app.get(["/api/paystack/subaccount/:code", "/api/subaccount/:code", "/subaccount/:code"], async (req, res) => {
+app.get(["/api/paystack/subaccount/:code", "/api/subaccount/:code", "/subaccount/:code"], requireAuth, async (req, res) => {
   const { code } = req.params;
 
   if (!code || !code.startsWith("ACCT_")) {
@@ -802,7 +853,7 @@ function normalizePayrollBearerType(
 }
 
 // --- 5. POST /api/paystack/create-split-group & /api/paystack/payroll/split-group ---
-app.post(["/api/paystack/create-split-group", "/api/paystack/payroll/split-group"], async (req, res) => {
+app.post(["/api/paystack/create-split-group", "/api/paystack/payroll/split-group"], requireAuth, async (req, res) => {
   const {
     name,
     type = "percentage",
@@ -882,7 +933,7 @@ app.post(["/api/paystack/create-split-group", "/api/paystack/payroll/split-group
 });
 
 // --- 5b. PUT /api/paystack/payroll/split-group/:splitId ---
-app.put("/api/paystack/payroll/split-group/:splitId", async (req, res) => {
+app.put("/api/paystack/payroll/split-group/:splitId", requireAuth, async (req, res) => {
   const { splitId } = req.params;
   const { name, active, bearer_type, bearer_subaccount, subaccounts } = req.body;
 
@@ -1021,6 +1072,61 @@ interface ServerPayrollRun {
 const payrollRunLedger = new Map<string, ServerPayrollRun>();
 const splitCodeToRunRef = new Map<string, string>();
 const dvaAccountToRunRef = new Map<string, string>();
+const PAYROLL_TTL_SEC = 14 * 24 * 3600; // 14 days shared across instances
+
+const savePayrollRunShared = (
+  reference: string,
+  run: ServerPayrollRun,
+  extras?: { splitCode?: string; dvaAccount?: string },
+) => {
+  payrollRunLedger.set(reference, run);
+  if (payrollRunLedger.size > 2000) {
+    const oldest = payrollRunLedger.keys().next().value;
+    if (oldest && oldest !== reference) payrollRunLedger.delete(oldest);
+  }
+  void clusterBus.setJson(`payroll:run:${reference}`, run, PAYROLL_TTL_SEC);
+  if (extras?.splitCode) {
+    splitCodeToRunRef.set(extras.splitCode, reference);
+    void clusterBus.setJson(`payroll:split:${extras.splitCode}`, reference, PAYROLL_TTL_SEC);
+  }
+  if (extras?.dvaAccount) {
+    dvaAccountToRunRef.set(extras.dvaAccount, reference);
+    void clusterBus.setJson(`payroll:dva:${extras.dvaAccount}`, reference, PAYROLL_TTL_SEC);
+  }
+};
+
+const getPayrollRunShared = async (reference: string): Promise<ServerPayrollRun | undefined> => {
+  const local = payrollRunLedger.get(reference);
+  if (local) return local;
+  const remote = await clusterBus.getJson<ServerPayrollRun>(`payroll:run:${reference}`);
+  if (remote) {
+    payrollRunLedger.set(reference, remote);
+    return remote;
+  }
+  return undefined;
+};
+
+const getPayrollRefBySplitShared = async (splitCode: string): Promise<string | undefined> => {
+  const local = splitCodeToRunRef.get(splitCode);
+  if (local) return local;
+  const remote = await clusterBus.getJson<string>(`payroll:split:${splitCode}`);
+  if (remote) {
+    splitCodeToRunRef.set(splitCode, remote);
+    return remote;
+  }
+  return undefined;
+};
+
+const getPayrollRefByDvaShared = async (dvaAccount: string): Promise<string | undefined> => {
+  const local = dvaAccountToRunRef.get(dvaAccount);
+  if (local) return local;
+  const remote = await clusterBus.getJson<string>(`payroll:dva:${dvaAccount}`);
+  if (remote) {
+    dvaAccountToRunRef.set(dvaAccount, remote);
+    return remote;
+  }
+  return undefined;
+};
 
 const buildDigitalPayslips = (
   run: ServerPayrollRun,
@@ -1369,7 +1475,7 @@ function groupPayrollByInstructorSubaccount(
 // - Batch inspection & grouping by instructor subaccount
 // - Paystack Dynamic Splits: passes inline `split` object (bearer_type strictly "all-proportional" or "subaccount")
 // - Bank transfer DVA: creates flat split_code and attaches to dedicated transfer account
-app.post("/api/paystack/payroll/initialize", async (req, res) => {
+app.post("/api/paystack/payroll/initialize", requireAuth, async (req, res) => {
   const {
     paymentType = "individual",
     paymentChannel = "checkout",
@@ -1571,9 +1677,10 @@ app.post("/api/paystack/payroll/initialize", async (req, res) => {
     };
 
     baseRun.dedicatedAccount = dedicatedAccount;
-    payrollRunLedger.set(txReference, baseRun);
-    splitCodeToRunRef.set(activeSplitCode, txReference);
-    dvaAccountToRunRef.set(dva.accountNumber, txReference);
+    savePayrollRunShared(txReference, baseRun, {
+      splitCode: activeSplitCode,
+      dvaAccount: dva.accountNumber,
+    });
 
     return res.json({
       success: true,
@@ -1705,10 +1812,9 @@ app.post("/api/paystack/payroll/initialize", async (req, res) => {
       if (proxyRes.ok && (accessCode || authUrl)) {
         const finalRef = proxyJson.reference || proxyJson.data?.reference || txReference;
         baseRun.reference = finalRef;
-        payrollRunLedger.set(finalRef, baseRun);
-        if (requestedSplitCode && splitMode === "split_group") {
-          splitCodeToRunRef.set(requestedSplitCode, finalRef);
-        }
+        savePayrollRunShared(finalRef, baseRun, {
+          splitCode: requestedSplitCode && splitMode === "split_group" ? requestedSplitCode : undefined,
+        });
 
         return res.json({
           success: true,
@@ -1748,33 +1854,78 @@ app.post("/api/paystack/payroll/initialize", async (req, res) => {
 });
 
 // --- 5d. POST /api/paystack/webhook ---
-// Listens for charge.success events from Paystack, verifies HMAC-SHA512 signature,
-// marks payroll runs confirmed, and automatically issues digital payslips.
+// Listens for charge.success events from Paystack, verifies HMAC-SHA512 signature
+// (or independently verifies transaction reference with Paystack/KeySafe if webhook secret is unset),
+// marks payroll runs confirmed across all cluster instances, and automatically issues digital payslips.
 app.post("/api/paystack/webhook", async (req, res) => {
   try {
+    const authReq = req as AuthenticatedRequest;
+    const sigCheck = verifyPaystackWebhookSignature(
+      authReq.rawBody,
+      String(req.headers["x-paystack-signature"] || ""),
+    );
+    if (sigCheck.reason === "hmac_invalid") {
+      console.warn("[Paystack Webhook] Rejected request with invalid x-paystack-signature.");
+      return res.status(401).json({ received: false, error: "Invalid webhook signature" });
+    }
+
     const event = req.body;
     if (event?.event === "charge.success" && event?.data) {
       const tx = event.data;
-      const incomingRef = String(tx.reference || "");
+      const incomingRef = String(tx.reference || "").trim();
+
+      // If no local Paystack webhook secret is configured, independently confirm the transaction
+      // via KeySafe / Paystack verify API so forged webhook payloads cannot mark runs paid.
+      if (sigCheck.reason === "secret_unconfigured") {
+        if (!incomingRef) {
+          return res.status(400).json({ received: false, error: "Missing transaction reference" });
+        }
+        let remotelyConfirmed = false;
+        const verifyUrls = [
+          `${KEYSAFE_PROXY_BASE}/api/transaction/verify/${encodeURIComponent(incomingRef)}?mode=live`,
+          `${KEYSAFE_PROXY_BASE}/transaction/verify/${encodeURIComponent(incomingRef)}?mode=live`,
+        ];
+        for (const vUrl of verifyUrls) {
+          try {
+            const vRes = await fetch(vUrl, {
+              headers: getKeySafeHeaders("live"),
+              signal: AbortSignal.timeout(10_000),
+            });
+            const vJson = await vRes.json().catch(() => ({}));
+            const vData = vJson.data || vJson;
+            if (vRes.ok && vData?.status === "success") {
+              remotelyConfirmed = true;
+              break;
+            }
+          } catch {
+            /* try next */
+          }
+        }
+        if (!remotelyConfirmed) {
+          console.warn(`[Paystack Webhook] Unverified charge.success rejected for ref ${incomingRef}.`);
+          return res.status(401).json({ received: false, error: "Webhook could not be verified" });
+        }
+      }
+
       const incomingSplitCode = String(tx.split?.split_code || tx.metadata?.split_code || "");
       const receiverBankAcct = String(
         tx.authorization?.receiver_bank_account_number || "",
       );
 
       let matchedRef = incomingRef;
-      let run = payrollRunLedger.get(incomingRef);
+      let run = incomingRef ? await getPayrollRunShared(incomingRef) : undefined;
       if (!run && incomingSplitCode) {
-        const mappedRef = splitCodeToRunRef.get(incomingSplitCode);
+        const mappedRef = await getPayrollRefBySplitShared(incomingSplitCode);
         if (mappedRef) {
           matchedRef = mappedRef;
-          run = payrollRunLedger.get(mappedRef);
+          run = await getPayrollRunShared(mappedRef);
         }
       }
       if (!run && receiverBankAcct) {
-        const mappedRef = dvaAccountToRunRef.get(receiverBankAcct);
+        const mappedRef = await getPayrollRefByDvaShared(receiverBankAcct);
         if (mappedRef) {
           matchedRef = mappedRef;
-          run = payrollRunLedger.get(mappedRef);
+          run = await getPayrollRunShared(mappedRef);
         }
       }
 
@@ -1786,7 +1937,7 @@ app.post("/api/paystack/webhook", async (req, res) => {
         if (run.payslips.length === 0) {
           run.payslips = buildDigitalPayslips(run, "webhook", paidAt);
         }
-        payrollRunLedger.set(matchedRef, run);
+        savePayrollRunShared(matchedRef, run);
         console.log(
           `[Paystack Webhook] charge.success confirmed for ${matchedRef}; generated ${run.payslips.length} digital payslips.`,
         );
@@ -1802,9 +1953,9 @@ app.post("/api/paystack/webhook", async (req, res) => {
 
 // --- 5e. GET /api/paystack/payroll/status/:reference ---
 // Returns webhook-confirmed status + generated digital payslips, or actively verifies via KeySafe URL Proxy.
-app.get("/api/paystack/payroll/status/:reference", async (req, res) => {
+app.get("/api/paystack/payroll/status/:reference", requireAuth, async (req, res) => {
   const { reference } = req.params;
-  const run = payrollRunLedger.get(reference);
+  const run = await getPayrollRunShared(reference);
 
   if (run?.status === "success") {
     return res.json({
@@ -1840,7 +1991,7 @@ app.get("/api/paystack/payroll/status/:reference", async (req, res) => {
           if (run.payslips.length === 0) {
             run.payslips = buildDigitalPayslips(run, "verification", paidAt);
           }
-          payrollRunLedger.set(reference, run);
+          savePayrollRunShared(reference, run);
         }
         return res.json({
           success: true,
@@ -1896,7 +2047,7 @@ app.get("/api/paystack/payroll/status/:reference", async (req, res) => {
             if (run.payslips.length === 0) {
               run.payslips = buildDigitalPayslips(run, "verification", paidAt);
             }
-            payrollRunLedger.set(reference, run);
+            savePayrollRunShared(reference, run);
             return res.json({
               success: true,
               status: "success",
@@ -1924,7 +2075,7 @@ app.get("/api/paystack/payroll/status/:reference", async (req, res) => {
 
 // --- 5f. POST /api/paystack/payroll/issue-payslips ---
 // Generates digital payslips idempotently after a verified payroll transaction.
-app.post("/api/paystack/payroll/issue-payslips", (req, res) => {
+app.post("/api/paystack/payroll/issue-payslips", requireAuth, async (req, res) => {
   const {
     reference,
     orgId = "",
@@ -1940,7 +2091,7 @@ app.post("/api/paystack/payroll/issue-payslips", (req, res) => {
     return res.status(400).json({ success: false, message: "Reference and recipients are required." });
   }
 
-  const existing = payrollRunLedger.get(reference);
+  const existing = await getPayrollRunShared(reference);
   if (existing && existing.payslips.length > 0) {
     return res.json({
       success: true,
@@ -1973,7 +2124,7 @@ app.post("/api/paystack/payroll/issue-payslips", (req, res) => {
 
   syntheticRun.status = "success";
   syntheticRun.payslips = buildDigitalPayslips(syntheticRun, "checkout", paidAt);
-  payrollRunLedger.set(reference, syntheticRun);
+  savePayrollRunShared(reference, syntheticRun);
 
   return res.json({
     success: true,
@@ -2150,6 +2301,48 @@ async function writeFirestoreRoomStatus(
       fields.eventId = { stringValue: payload.eventId };
       updateMask.push("eventId");
     }
+    const maskParams = updateMask
+      .map((field) => `updateMask.fieldPaths=${encodeURIComponent(field)}`)
+      .join("&");
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIRESTORE_PROJECT_ID)}/databases/(default)/documents/webrtc_rooms/${encodeURIComponent(roomKey)}?${maskParams}`;
+    await fetch(url, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(4000),
+      body: JSON.stringify({ fields }),
+    });
+  } catch {
+    /* non-fatal Firestore sync */
+  }
+}
+
+async function writeFirestoreBreakoutState(
+  mainRoom: string,
+  snapshot: unknown,
+  extraEvent?: Record<string, unknown>,
+): Promise<void> {
+  const roomKey = getFirestoreRoomDocKey(mainRoom);
+  const now = Date.now();
+  try {
+    const fields: Record<string, unknown> = {
+      roomName: { stringValue: sanitizeWebRtcRoom(mainRoom) || roomKey },
+      breakoutStateJson: { stringValue: JSON.stringify(snapshot) },
+      updatedAt: { integerValue: String(Math.round(now)) },
+      lastActivityAt: { integerValue: String(Math.round(now)) },
+    };
+    const updateMask = ["roomName", "breakoutStateJson", "updatedAt", "lastActivityAt"];
+
+    const eventType = typeof extraEvent?.type === "string" ? extraEvent.type : "";
+    if (eventType === "breakout-broadcast" && extraEvent?.broadcast) {
+      fields.breakoutBroadcastJson = { stringValue: JSON.stringify(extraEvent.broadcast) };
+      updateMask.push("breakoutBroadcastJson");
+    }
+    if (eventType === "breakout-rooms-deleted") {
+      fields.breakoutDeletedAt = { integerValue: String(Math.round(now)) };
+      fields.breakoutBroadcastJson = { nullValue: null };
+      updateMask.push("breakoutDeletedAt", "breakoutBroadcastJson");
+    }
+
     const maskParams = updateMask
       .map((field) => `updateMask.fieldPaths=${encodeURIComponent(field)}`)
       .join("&");
@@ -2470,7 +2663,12 @@ interface ShortLiveLinkRecord {
   updatedAt: number;
 }
 
-const shortLiveLinkRegistry = new Map<string, ShortLiveLinkRecord>();
+const shortLiveLinkRegistry = new ByteBoundedLruCache<ShortLiveLinkRecord>({
+  maxEntries: 5000,
+  maxBytes: 4 * 1024 * 1024,
+  defaultTtlMs: 30 * 24 * 3600 * 1000,
+  sizeOf: (r) => JSON.stringify(r).length * 2,
+});
 
 app.post("/api/livekit/short-link", (req, res) => {
   const { code, roomName, courseId, eventId, fullSpeakerPath, fullAttendeePath } = req.body || {};
@@ -2488,12 +2686,20 @@ app.post("/api/livekit/short-link", (req, res) => {
     updatedAt: Date.now(),
   };
   shortLiveLinkRegistry.set(cleanCode, record);
+  void clusterBus.setJson(`shortlink:${cleanCode}`, record, 30 * 24 * 3600);
   return res.json({ success: true, record });
 });
 
-app.get("/api/livekit/short-link/:code", (req, res) => {
+app.get("/api/livekit/short-link/:code", async (req, res) => {
   const cleanCode = String(req.params.code || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
-  const record = shortLiveLinkRegistry.get(cleanCode);
+  let record = shortLiveLinkRegistry.get(cleanCode);
+  if (!record) {
+    const remote = await clusterBus.getJson<ShortLiveLinkRecord>(`shortlink:${cleanCode}`);
+    if (remote) {
+      shortLiveLinkRegistry.set(cleanCode, remote);
+      record = remote;
+    }
+  }
   if (!record) {
     return res.status(404).json({ success: false, message: "Short link not found" });
   }
@@ -2774,13 +2980,127 @@ const getAllRoomWaitingEntries = (room: string): ServerWaitingParticipant[] => {
   return Array.from(waiting.values()).sort((a, b) => a.requestedAt - b.requestedAt);
 };
 
-const broadcastRoomEvent = (room: string, payload: Record<string, unknown>) => {
+const broadcastRoomEventLocal = (
+  room: string,
+  payload: Record<string, unknown>,
+  excludePeerId?: string,
+) => {
   const roomMap = webrtcRooms.get(room);
   if (!roomMap) return;
-  for (const client of roomMap.values()) {
+  for (const [peerId, client] of roomMap.entries()) {
+    if (excludePeerId && peerId === excludePeerId) continue;
     writeSseEvent(client.res, payload);
   }
 };
+
+const broadcastRoomEvent = (
+  room: string,
+  payload: Record<string, unknown>,
+  excludePeerId?: string,
+) => {
+  broadcastRoomEventLocal(room, payload, excludePeerId);
+  clusterBus.publish("room:sse", { room, payload, excludePeerId });
+};
+
+// Subscribe to cross-instance SSE broadcasts so rooms span any number of server replicas
+clusterBus.subscribe<{
+  room: string;
+  payload: Record<string, unknown>;
+  excludePeerId?: string;
+}>("room:sse", ({ room, payload, excludePeerId }) => {
+  if (!room || !payload) return;
+  broadcastRoomEventLocal(room, payload, excludePeerId);
+});
+
+clusterBus.subscribe<{
+  room: string;
+  senderId?: string;
+}>("room:closed", ({ room, senderId }) => {
+  if (!room) return;
+  closeWebRtcRoom(room, senderId, true);
+});
+
+clusterBus.subscribe<{
+  roomMeta?: Record<string, { status: "active" | "ended" | "empty"; startedAt: number; endedAt?: number; updatedAt: number; lastHostSeenAt?: number; isEventRoom?: boolean }>;
+  activeEntityRooms?: Record<string, string>;
+  liveKitRooms?: string[];
+  admittedWaiting?: Record<string, ServerWaitingParticipant[]>;
+}>("room:state_sync", (snapshot) => {
+  if (!snapshot) return;
+  if (snapshot.roomMeta) {
+    for (const [rm, meta] of Object.entries(snapshot.roomMeta)) {
+      const existing = roomMetaMap.get(rm);
+      if (!existing || meta.updatedAt >= existing.updatedAt) {
+        roomMetaMap.set(rm, meta);
+      }
+    }
+  }
+  if (snapshot.activeEntityRooms) {
+    for (const [k, v] of Object.entries(snapshot.activeEntityRooms)) {
+      if (roomMetaMap.get(v)?.status === "active") {
+        activeEntityRoomMap.set(k, v);
+      }
+    }
+  }
+  if (Array.isArray(snapshot.liveKitRooms)) {
+    for (const rm of snapshot.liveKitRooms) {
+      if (roomMetaMap.get(rm)?.status === "active") {
+        liveKitActiveRooms.add(rm);
+      }
+    }
+  }
+  if (snapshot.admittedWaiting) {
+    for (const [rm, entries] of Object.entries(snapshot.admittedWaiting)) {
+      let map = roomWaitingMap.get(rm);
+      if (!map) {
+        map = new Map<string, ServerWaitingParticipant>();
+        roomWaitingMap.set(rm, map);
+      }
+      for (const entry of entries) {
+        if (entry?.userId && !map.has(entry.userId)) {
+          map.set(entry.userId, entry);
+        }
+      }
+    }
+  }
+});
+
+// Hydrate shared room/blog/report state from Redis on startup for multi-instance replicas
+void (async () => {
+  const remoteRoomState = await clusterBus.getJson<{
+    roomMeta?: Record<string, { status: "active" | "ended" | "empty"; startedAt: number; endedAt?: number; updatedAt: number; lastHostSeenAt?: number; isEventRoom?: boolean }>;
+    activeEntityRooms?: Record<string, string>;
+    liveKitRooms?: string[];
+    admittedWaiting?: Record<string, ServerWaitingParticipant[]>;
+  }>("rooms:state");
+  if (remoteRoomState?.roomMeta) {
+    for (const [rm, meta] of Object.entries(remoteRoomState.roomMeta)) {
+      const existing = roomMetaMap.get(rm);
+      if (!existing || meta.updatedAt >= existing.updatedAt) {
+        roomMetaMap.set(rm, meta);
+      }
+    }
+    if (remoteRoomState.activeEntityRooms) {
+      for (const [k, v] of Object.entries(remoteRoomState.activeEntityRooms)) {
+        if (roomMetaMap.get(v)?.status === "active") activeEntityRoomMap.set(k, v);
+      }
+    }
+    if (Array.isArray(remoteRoomState.liveKitRooms)) {
+      for (const rm of remoteRoomState.liveKitRooms) {
+        if (roomMetaMap.get(rm)?.status === "active") liveKitActiveRooms.add(rm);
+      }
+    }
+    if (remoteRoomState.admittedWaiting) {
+      for (const [rm, list] of Object.entries(remoteRoomState.admittedWaiting)) {
+        const map = roomWaitingMap.get(rm) || new Map<string, ServerWaitingParticipant>();
+        for (const entry of list) {
+          if (entry?.userId) map.set(entry.userId, entry);
+        }
+        if (map.size > 0) roomWaitingMap.set(rm, map);
+      }
+    }
+  }
+})();
 
 const hasActiveHostInRoom = (room: string, isEventRoom?: boolean): boolean => {
   const roomMap = webrtcRooms.get(room);
@@ -2920,14 +3240,17 @@ const scheduleRoomStateFlush = () => {
         const entries = Array.from(map.values()).filter((e) => e.status === "admitted");
         if (entries.length > 0) admittedWaiting[rm] = entries;
       }
+      const snapshot = {
+        roomMeta,
+        activeEntityRooms,
+        liveKitRooms: Array.from(liveKitActiveRooms),
+        admittedWaiting,
+      };
+      void clusterBus.setJson("rooms:state", snapshot, 12 * 3600);
+      clusterBus.publish("room:state_sync", snapshot);
       fs.writeFile(
         ROOM_STATE_CACHE_FILE,
-        JSON.stringify({
-          roomMeta,
-          activeEntityRooms,
-          liveKitRooms: Array.from(liveKitActiveRooms),
-          admittedWaiting,
-        }),
+        JSON.stringify(snapshot),
         () => {},
       );
     } catch {
@@ -4146,6 +4469,16 @@ const sanitizeAcousticTranscript = (raw: string): string => {
   return cleaned;
 };
 
+const sttConcurrencyLimit = Math.max(
+  2,
+  Math.min(os.cpus().length || 2, Number(process.env.STT_MAX_CONCURRENCY || 4)),
+);
+const sttSemaphore = new AsyncSemaphore(sttConcurrencyLimit, 24);
+const voiceCloneSemaphore = new AsyncSemaphore(
+  Math.max(2, Math.min(os.cpus().length || 2, Number(process.env.VOICE_CLONE_MAX_CONCURRENCY || 4))),
+  20,
+);
+
 app.post("/api/webrtc/transcribe", async (req, res) => {
   const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
   const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
@@ -4163,6 +4496,16 @@ app.post("/api/webrtc/transcribe", async (req, res) => {
   if (audioBuffer.length < 400 || audioBuffer.length > 4_500_000) {
     return res.status(400).json({ success: false, error: "Audio chunk size out of bounds" });
   }
+
+  const acquireTask = sttSemaphore.tryAcquire();
+  if (!acquireTask) {
+    res.setHeader("Retry-After", "2");
+    return res.status(503).json({
+      success: false,
+      error: "Transcription workers are currently at capacity. Please retry shortly.",
+    });
+  }
+  const releaseSttSlot = await acquireTask;
 
   const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
   const senderId = req.body?.senderId ? String(req.body.senderId).trim() : undefined;
@@ -4315,6 +4658,7 @@ app.post("/api/webrtc/transcribe", async (req, res) => {
   } catch (err) {
     return res.status(500).json({ success: false, error: String(err) });
   } finally {
+    releaseSttSlot();
     fs.promises.unlink(inPath).catch(() => {});
     fs.promises.unlink(outPath).catch(() => {});
   }
@@ -4724,7 +5068,7 @@ app.post("/api/webrtc/leave", (req, res) => {
   return res.json({ isRoomNowEmpty: false, remainingCount });
 });
 
-function closeWebRtcRoom(room: string, senderId?: string) {
+function closeWebRtcRoom(room: string, senderId?: string, fromCluster = false) {
   if (!room) return;
   const now = Date.now();
   const prev = roomMetaMap.get(room);
@@ -4743,13 +5087,16 @@ function closeWebRtcRoom(room: string, senderId?: string) {
     updatedAt: now,
     isEventRoom: prev?.isEventRoom,
   });
-  scheduleRoomStateFlush();
-  void writeFirestoreRoomStatus(room, {
-    status: "ended",
-    startedAt: prev?.startedAt || now,
-    endedAt: now,
-    updatedAt: now,
-  });
+  if (!fromCluster) {
+    scheduleRoomStateFlush();
+    clusterBus.publish("room:closed", { room, senderId });
+    void writeFirestoreRoomStatus(room, {
+      status: "ended",
+      startedAt: prev?.startedAt || now,
+      endedAt: now,
+      updatedAt: now,
+    });
+  }
 
   if (webrtcRooms.has(room)) {
     const roomMap = webrtcRooms.get(room)!;
@@ -5066,6 +5413,7 @@ const broadcastBreakoutState = (mainRoom: string, extraEvent?: Record<string, un
       updatedAt: Date.now(),
     });
   }
+  void writeFirestoreBreakoutState(mainRoom, snapshot, extraEvent);
   return snapshot;
 };
 
@@ -5858,6 +6206,10 @@ app.post("/api/breakout/token", async (req, res) => {
       isGuest: role === "guest",
       isHost: privilege.isHost,
       identity,
+      cameraOrientation:
+        body.cameraOrientation === "portrait" || body.cameraOrientation === "landscape"
+          ? body.cameraOrientation
+          : undefined,
     });
 
     if (!payload.token || !payload.livekitUrl) {
@@ -6036,20 +6388,20 @@ app.post("/api/livekit/end-room", async (req, res) => {
   });
 });
 
-// Live Translation Proxy (Quota-guarded Gemini Flash Lite / Hydrogen + Google Translate GTX / dict-chrome-ex / MyMemory fallback, LRU cached)
-const liveTranslationCache = new Map<string, string>();
+// Live Translation Proxy (Quota-guarded Gemini Flash Lite / Hydrogen + Google Translate GTX / dict-chrome-ex / MyMemory fallback, byte-bounded LRU cached)
+const liveTranslationCache = new ByteBoundedLruCache<string>({
+  maxEntries: 5000,
+  maxBytes: 8 * 1024 * 1024,
+  defaultTtlMs: 6 * 3600 * 1000,
+  sizeOf: (v) => v.length * 2,
+});
 const inFlightServerTranslations = new Map<
   string,
   Promise<{ translatedText: string; detectedSourceLang: string }>
 >();
-const MAX_SERVER_TRANSLATION_CACHE = 3000;
 
 const setServerTranslationCache = (key: string, value: string) => {
   if (!value) return;
-  if (liveTranslationCache.size >= MAX_SERVER_TRANSLATION_CACHE) {
-    const oldestKey = liveTranslationCache.keys().next().value;
-    if (oldestKey) liveTranslationCache.delete(oldestKey);
-  }
   liveTranslationCache.set(key, value);
 };
 
@@ -6276,9 +6628,13 @@ app.post("/api/translate/batch", async (req, res) => {
   }
 });
 
-// Free Non-AI Text-to-Speech Audio Proxy (ensures audible translated voice on all languages & devices)
-const ttsAudioCache = new Map<string, Buffer>();
-const MAX_TTS_AUDIO_CACHE = 300;
+// Free Non-AI Text-to-Speech Audio Proxy (byte-bounded LRU cache prevents OOM under load)
+const ttsAudioCache = new ByteBoundedLruCache<Buffer>({
+  maxEntries: 300,
+  maxBytes: 24 * 1024 * 1024,
+  defaultTtlMs: 4 * 3600 * 1000,
+  sizeOf: (buf) => buf.byteLength,
+});
 
 const splitTtsChunks = (text: string, maxLen = 180): string[] => {
   const cleaned = text.replace(/\s+/g, " ").trim();
@@ -6372,10 +6728,6 @@ app.get("/api/tts", async (req, res) => {
     }
 
     const finalBuffer = mp3Parts.length === 1 ? mp3Parts[0] : Buffer.concat(mp3Parts);
-    if (ttsAudioCache.size >= MAX_TTS_AUDIO_CACHE) {
-      const oldest = ttsAudioCache.keys().next().value;
-      if (oldest) ttsAudioCache.delete(oldest);
-    }
     ttsAudioCache.set(cacheKey, finalBuffer);
 
     res.setHeader("Content-Type", "audio/mpeg");
@@ -6387,14 +6739,19 @@ app.get("/api/tts", async (req, res) => {
 });
 
 // Local Zero-Shot Speaker Voice Cloning TTS: transfers the live speaker's F0 pitch & 3-band formant timbre via ffmpeg
-const clonedTtsAudioCache = new Map<string, Buffer>();
-const MAX_CLONED_TTS_CACHE = 200;
+const clonedTtsAudioCache = new ByteBoundedLruCache<Buffer>({
+  maxEntries: 200,
+  maxBytes: 16 * 1024 * 1024,
+  defaultTtlMs: 4 * 3600 * 1000,
+  sizeOf: (buf) => buf.byteLength,
+});
 
 app.get("/api/tts/clone", async (req, res) => {
   const jobId = crypto.randomUUID();
   const tmpDir = os.tmpdir();
   const inMp3 = path.join(tmpDir, `bp_clone_in_${jobId}.mp3`);
   const outMp3 = path.join(tmpDir, `bp_clone_out_${jobId}.mp3`);
+  let releaseCloneSlot: (() => void) | null = null;
 
   try {
     const rawText = String(req.query?.text || "").trim();
@@ -6462,10 +6819,6 @@ app.get("/api/tts/clone", async (req, res) => {
       }
       if (mp3Parts.length > 0) {
         baseBuf = mp3Parts.length === 1 ? mp3Parts[0] : Buffer.concat(mp3Parts);
-        if (ttsAudioCache.size >= MAX_TTS_AUDIO_CACHE) {
-          const oldest = ttsAudioCache.keys().next().value;
-          if (oldest) ttsAudioCache.delete(oldest);
-        }
         ttsAudioCache.set(baseCacheKey, baseBuf);
       }
     }
@@ -6490,25 +6843,25 @@ app.get("/api/tts/clone", async (req, res) => {
     ].join(",");
 
     let clonedBuffer = baseBuf;
-    try {
-      await fs.promises.writeFile(inMp3, baseBuf);
-      await execFileAsync(
-        "/usr/bin/ffmpeg",
-        ["-y", "-i", inMp3, "-af", filterChain, "-c:a", "libmp3lame", "-b:a", "96k", outMp3],
-        { timeout: 8000 },
-      );
-      const rendered = await fs.promises.readFile(outMp3);
-      if (rendered.byteLength > 200) {
-        clonedBuffer = rendered;
+    const acquireClone = voiceCloneSemaphore.tryAcquire();
+    if (acquireClone) {
+      releaseCloneSlot = await acquireClone;
+      try {
+        await fs.promises.writeFile(inMp3, baseBuf);
+        await execFileAsync(
+          "/usr/bin/ffmpeg",
+          ["-y", "-i", inMp3, "-af", filterChain, "-c:a", "libmp3lame", "-b:a", "96k", outMp3],
+          { timeout: 8000 },
+        );
+        const rendered = await fs.promises.readFile(outMp3);
+        if (rendered.byteLength > 200) {
+          clonedBuffer = rendered;
+        }
+      } catch {
+        clonedBuffer = baseBuf;
       }
-    } catch {
-      clonedBuffer = baseBuf;
     }
 
-    if (clonedTtsAudioCache.size >= MAX_CLONED_TTS_CACHE) {
-      const oldest = clonedTtsAudioCache.keys().next().value;
-      if (oldest) clonedTtsAudioCache.delete(oldest);
-    }
     clonedTtsAudioCache.set(cloneKey, clonedBuffer);
 
     res.setHeader("Content-Type", "audio/mpeg");
@@ -6517,6 +6870,7 @@ app.get("/api/tts/clone", async (req, res) => {
   } catch (err) {
     return res.status(500).json({ success: false, error: String(err) });
   } finally {
+    releaseCloneSlot?.();
     fs.promises.unlink(inMp3).catch(() => {});
     fs.promises.unlink(outMp3).catch(() => {});
   }
@@ -6539,6 +6893,9 @@ interface ServerBlogPost {
   title?: string;
   subtitle?: string;
   coverImage?: string;
+  coverImageSize?: string;
+  coverImageCustomized?: boolean;
+  adminEditedAt?: string;
   isFeatured?: boolean;
   content: string;
   category?: string;
@@ -6670,6 +7027,8 @@ try {
 }
 
 const flushServerBlogPosts = () => {
+  void clusterBus.setJson("blog:posts", serverBlogPosts, 0);
+  clusterBus.publish("blog:sync", serverBlogPosts);
   try {
     fs.writeFile(BLOG_STORE_FILE, JSON.stringify(serverBlogPosts), () => {});
   } catch {
@@ -6678,6 +7037,8 @@ const flushServerBlogPosts = () => {
 };
 
 const flushServerAbuseReports = () => {
+  void clusterBus.setJson("abuse:reports", serverAbuseReports, 0);
+  clusterBus.publish("reports:sync", serverAbuseReports);
   try {
     fs.writeFile(REPORTS_STORE_FILE, JSON.stringify(serverAbuseReports), () => {});
   } catch {
@@ -6685,25 +7046,48 @@ const flushServerAbuseReports = () => {
   }
 };
 
-const isServerSuperAdminCaller = (role?: string, email?: string): boolean => {
-  const cleanRole = String(role || "").trim().toLowerCase();
-  const cleanEmail = String(email || "").trim().toLowerCase();
-  return cleanRole === "super_admin" || cleanEmail === "ekenehq@gmail.com";
-};
-
-app.get("/api/blog/posts", (_req, res) => {
-  return res.json({ success: true, posts: serverBlogPosts });
+clusterBus.subscribe<ServerBlogPost[]>("blog:sync", (posts) => {
+  if (Array.isArray(posts)) serverBlogPosts = posts;
 });
 
-app.post("/api/blog/posts", (req, res) => {
+clusterBus.subscribe<ServerAbuseReport[]>("reports:sync", (reports) => {
+  if (Array.isArray(reports)) serverAbuseReports = reports;
+});
+
+void (async () => {
+  const remoteBlog = await clusterBus.getJson<ServerBlogPost[]>("blog:posts");
+  if (Array.isArray(remoteBlog) && remoteBlog.length > 0) {
+    serverBlogPosts = remoteBlog;
+  }
+  const remoteReports = await clusterBus.getJson<ServerAbuseReport[]>("abuse:reports");
+  if (Array.isArray(remoteReports)) {
+    serverAbuseReports = remoteReports;
+  }
+})();
+
+app.get("/api/blog/posts", (req, res) => {
+  const authUser = (req as AuthenticatedRequest).authUser;
+  if (authUser?.isSuperAdmin) {
+    return res.json({ success: true, posts: serverBlogPosts });
+  }
+  const filtered = serverBlogPosts.filter(
+    (p) =>
+      p.approvalStatus === "approved" ||
+      (authUser?.uid && p.authorId === authUser.uid),
+  );
+  return res.json({ success: true, posts: filtered });
+});
+
+app.post("/api/blog/posts", requireAuth, (req, res) => {
+  const authUser = (req as AuthenticatedRequest).authUser!;
   const body = req.body || {};
   const content = String(body.content || "").trim();
-  const authorId = String(body.authorId || "").trim();
+  const authorId = authUser.uid;
   if (!content || !authorId) {
     return res.status(400).json({ success: false, error: "content and authorId are required" });
   }
   const now = new Date().toISOString();
-  const autoApproved = isServerSuperAdminCaller(body.authorRole, body.authorEmail);
+  const autoApproved = authUser.isSuperAdmin;
   const newPost: ServerBlogPost = {
     id: String(body.id || `post_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
     postKind: body.postKind === "organization" ? "organization" : "personal",
@@ -6740,15 +7124,19 @@ app.post("/api/blog/posts", (req, res) => {
   return res.json({ success: true, post: newPost });
 });
 
-app.put("/api/blog/posts/:id", (req, res) => {
+app.put("/api/blog/posts/:id", requireAuth, (req, res) => {
+  const authUser = (req as AuthenticatedRequest).authUser!;
   const postId = String(req.params.id || "");
   const body = req.body || {};
   const existing = serverBlogPosts.find((p) => p.id === postId);
   const now = new Date().toISOString();
-  const isAdmin = isServerSuperAdminCaller(body.actorRole || body.authorRole, body.actorEmail || body.authorEmail);
+  const isAdmin = authUser.isSuperAdmin;
 
   if (!existing && !isAdmin) {
     return res.status(404).json({ success: false, error: "Post not found" });
+  }
+  if (existing && !isAdmin && existing.authorId !== authUser.uid) {
+    return res.status(403).json({ success: false, error: "Only the author or Super Admin can edit this post." });
   }
 
   const basePost: ServerBlogPost = existing || {
@@ -6799,6 +7187,10 @@ app.put("/api/blog/posts/:id", (req, res) => {
     ...body,
     id: basePost.id,
     coverImage: resolvedCoverImage,
+    coverImageCustomized: hasCoverImageField
+      ? true
+      : Boolean(body.coverImageCustomized ?? basePost.coverImageCustomized),
+    adminEditedAt: isAdmin ? now : basePost.adminEditedAt,
     approvalStatus: nextApprovalStatus,
     rejectedAt: nextApprovalStatus === "pending" ? undefined : body.rejectedAt ?? basePost.rejectedAt,
     rejectionReason: nextApprovalStatus === "pending" ? undefined : body.rejectionReason ?? basePost.rejectionReason,
@@ -6813,12 +7205,10 @@ app.put("/api/blog/posts/:id", (req, res) => {
   return res.json({ success: true, post: updated });
 });
 
-app.post("/api/blog/posts/:id/approve", (req, res) => {
+app.post("/api/blog/posts/:id/approve", requireSuperAdmin, (req, res) => {
+  const authUser = (req as AuthenticatedRequest).authUser!;
   const postId = String(req.params.id || "");
   const body = req.body || {};
-  if (!isServerSuperAdminCaller(body.role, body.email)) {
-    return res.status(403).json({ success: false, error: "Only Super Admin can approve blog posts." });
-  }
   const existing = serverBlogPosts.find((p) => p.id === postId);
   if (!existing) {
     return res.status(404).json({ success: false, error: "Post not found" });
@@ -6828,7 +7218,7 @@ app.post("/api/blog/posts/:id/approve", (req, res) => {
     ...existing,
     approvalStatus: "approved",
     approvedAt: now,
-    approvedBy: String(body.approvedBy || body.email || "Super Admin"),
+    approvedBy: String(body.approvedBy || authUser.email || "Super Admin"),
     rejectedAt: undefined,
     rejectionReason: undefined,
     updatedAt: now,
@@ -6838,12 +7228,9 @@ app.post("/api/blog/posts/:id/approve", (req, res) => {
   return res.json({ success: true, post: updated });
 });
 
-app.post("/api/blog/posts/:id/reject", (req, res) => {
+app.post("/api/blog/posts/:id/reject", requireSuperAdmin, (req, res) => {
   const postId = String(req.params.id || "");
   const body = req.body || {};
-  if (!isServerSuperAdminCaller(body.role, body.email)) {
-    return res.status(403).json({ success: false, error: "Only Super Admin can reject blog posts." });
-  }
   const existing = serverBlogPosts.find((p) => p.id === postId);
   if (!existing) {
     return res.status(404).json({ success: false, error: "Post not found" });
@@ -6926,17 +7313,21 @@ const deleteCloudinaryAssetsOnServer = async (urls: string[]): Promise<void> => 
   }
 };
 
-app.post("/api/cloudinary/delete", async (req, res) => {
+app.post("/api/cloudinary/delete", requireAuth, async (req, res) => {
   const urls = Array.isArray(req.body?.urls)
-    ? req.body.urls.map((u: unknown) => String(u || ""))
+    ? req.body.urls.map((u: unknown) => String(u || "")).slice(0, 30)
     : [];
   await deleteCloudinaryAssetsOnServer(urls);
   return res.json({ success: true });
 });
 
-app.delete("/api/blog/posts/:id", (req, res) => {
+app.delete("/api/blog/posts/:id", requireAuth, (req, res) => {
+  const authUser = (req as AuthenticatedRequest).authUser!;
   const postId = String(req.params.id || "");
   const existing = serverBlogPosts.find((p) => p.id === postId);
+  if (existing && !authUser.isSuperAdmin && existing.authorId !== authUser.uid) {
+    return res.status(403).json({ success: false, error: "Only the author or Super Admin can delete this post." });
+  }
   if (existing) {
     const urls: string[] = [];
     if (existing.coverImage) urls.push(existing.coverImage);
@@ -6957,10 +7348,10 @@ app.delete("/api/blog/posts/:id", (req, res) => {
   return res.json({ success: true });
 });
 
-app.post("/api/blog/posts/:id/like", (req, res) => {
+app.post("/api/blog/posts/:id/like", requireAuth, (req, res) => {
+  const authUser = (req as AuthenticatedRequest).authUser!;
   const postId = String(req.params.id || "");
-  const userId = String(req.body?.userId || "").trim();
-  if (!userId) return res.status(400).json({ success: false, error: "userId required" });
+  const userId = authUser.uid;
   serverBlogPosts = serverBlogPosts.map((p) => {
     if (p.id !== postId) return p;
     const hasLiked = p.likes.includes(userId);
@@ -6970,7 +7361,8 @@ app.post("/api/blog/posts/:id/like", (req, res) => {
   return res.json({ success: true });
 });
 
-app.post("/api/blog/posts/:id/comments", (req, res) => {
+app.post("/api/blog/posts/:id/comments", requireAuth, (req, res) => {
+  const authUser = (req as AuthenticatedRequest).authUser!;
   const postId = String(req.params.id || "");
   const body = req.body || {};
   const text = String(body.text || "").trim();
@@ -6978,7 +7370,7 @@ app.post("/api/blog/posts/:id/comments", (req, res) => {
   const comment: ServerBlogComment = {
     id: String(body.id || `cmt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
     postId,
-    authorId: String(body.authorId || ""),
+    authorId: authUser.uid,
     authorName: String(body.authorName || "Backpack Member"),
     authorRole: String(body.authorRole || "student"),
     text: text.slice(0, 2000),
@@ -6991,9 +7383,20 @@ app.post("/api/blog/posts/:id/comments", (req, res) => {
   return res.json({ success: true, comment });
 });
 
-app.delete("/api/blog/posts/:id/comments/:commentId", (req, res) => {
+app.delete("/api/blog/posts/:id/comments/:commentId", requireAuth, (req, res) => {
+  const authUser = (req as AuthenticatedRequest).authUser!;
   const postId = String(req.params.id || "");
   const commentId = String(req.params.commentId || "");
+  const targetPost = serverBlogPosts.find((p) => p.id === postId);
+  const targetComment = targetPost?.comments?.find((c) => c.id === commentId);
+  if (
+    targetComment &&
+    !authUser.isSuperAdmin &&
+    targetComment.authorId !== authUser.uid &&
+    targetPost?.authorId !== authUser.uid
+  ) {
+    return res.status(403).json({ success: false, error: "Not authorized to delete this comment." });
+  }
   serverBlogPosts = serverBlogPosts.map((p) =>
     p.id === postId ? { ...p, comments: (p.comments || []).filter((c) => c.id !== commentId) } : p,
   );
@@ -7011,16 +7414,27 @@ app.post("/api/blog/posts/:id/share", (req, res) => {
 });
 
 // --- Anti-Fraud, Abuse & Misuse Reports API ---
-app.get("/api/reports", (_req, res) => {
-  return res.json({ success: true, reports: serverAbuseReports });
+app.get("/api/reports", (req, res) => {
+  const authUser = (req as AuthenticatedRequest).authUser;
+  if (!authUser) {
+    return res.json({ success: true, reports: [] });
+  }
+  if (authUser.isSuperAdmin) {
+    return res.json({ success: true, reports: serverAbuseReports });
+  }
+  return res.json({
+    success: true,
+    reports: serverAbuseReports.filter((r) => r.reporterId === authUser.uid),
+  });
 });
 
-app.post("/api/reports", (req, res) => {
+app.post("/api/reports", requireAuth, (req, res) => {
+  const authUser = (req as AuthenticatedRequest).authUser!;
   const body = req.body || {};
   const targetId = String(body.targetId || "").trim();
   const targetTitle = String(body.targetTitle || "").trim();
   const description = String(body.description || "").trim();
-  const reporterId = String(body.reporterId || "").trim();
+  const reporterId = authUser.uid;
   if (!targetId || !targetTitle || !description || !reporterId) {
     return res.status(400).json({
       success: false,
@@ -7037,7 +7451,7 @@ app.post("/api/reports", (req, res) => {
     orgName: body.orgName ? String(body.orgName) : undefined,
     reporterId,
     reporterName: String(body.reporterName || "Backpack Member"),
-    reporterEmail: body.reporterEmail ? String(body.reporterEmail) : undefined,
+    reporterEmail: authUser.email || (body.reporterEmail ? String(body.reporterEmail) : undefined),
     reporterRole: body.reporterRole ? String(body.reporterRole) : undefined,
     category: String(body.category || "misuse"),
     severity: body.severity || (body.category === "fraud" || body.category === "scam_payment" ? "high" : "medium"),
@@ -7052,12 +7466,10 @@ app.post("/api/reports", (req, res) => {
   return res.json({ success: true, report });
 });
 
-app.patch("/api/reports/:id", (req, res) => {
+app.patch("/api/reports/:id", requireSuperAdmin, (req, res) => {
+  const authUser = (req as AuthenticatedRequest).authUser!;
   const reportId = String(req.params.id || "");
   const body = req.body || {};
-  if (!isServerSuperAdminCaller(body.role, body.email)) {
-    return res.status(403).json({ success: false, error: "Only Super Admin can update abuse reports." });
-  }
   const existing = serverAbuseReports.find((r) => r.id === reportId);
   if (!existing) {
     return res.status(404).json({ success: false, error: "Report not found" });
@@ -7067,7 +7479,7 @@ app.patch("/api/reports/:id", (req, res) => {
     ...existing,
     status: body.status || existing.status,
     adminNote: body.adminNote !== undefined ? String(body.adminNote).slice(0, 1200) : existing.adminNote,
-    reviewedBy: String(body.reviewedBy || body.email || "Super Admin"),
+    reviewedBy: String(body.reviewedBy || authUser.email || "Super Admin"),
     reviewedAt: now,
     updatedAt: now,
   };
@@ -7077,7 +7489,7 @@ app.patch("/api/reports/:id", (req, res) => {
 });
 
 // --- 100% Free Parent / Guardian Progress Update Dispatch ---
-app.post("/api/guardian/send-update", (req, res) => {
+app.post("/api/guardian/send-update", requireAuth, (req, res) => {
   const body = req.body || {};
   const studentName = String(body.studentName || "").trim();
   const guardianName = String(body.guardianName || "").trim();
@@ -7169,13 +7581,77 @@ app.post("/api/contact", (req, res) => {
   });
 });
 
-// Health check
+// Periodic stale room & memory sweeper (keeps RAM flat over weeks of uptime)
+let isShuttingDown = false;
+const sweepMemoryAndStaleRooms = () => {
+  const now = Date.now();
+  const roomCutoff = now - 12 * 60 * 60 * 1000;
+  for (const [rm, meta] of roomMetaMap.entries()) {
+    if (meta.updatedAt < roomCutoff && !webrtcRooms.has(rm)) {
+      roomMetaMap.delete(rm);
+      liveKitActiveRooms.delete(rm);
+      roomWaitingMap.delete(rm);
+      roomModeratorsMap.delete(rm);
+      roomActiveEmailsMap.delete(rm);
+    }
+  }
+  for (const [rm] of roomActiveEmailsMap.entries()) {
+    pruneStaleRoomEmails(rm);
+  }
+  for (const [rm, msgs] of roomChatMessagesMap.entries()) {
+    const lastTs = msgs[msgs.length - 1]?.createdAt || 0;
+    if (lastTs < roomCutoff && !webrtcRooms.has(rm)) {
+      roomChatMessagesMap.delete(rm);
+    }
+  }
+  for (const [rm, entries] of roomTranscriptEntriesMap.entries()) {
+    const lastTs = entries[entries.length - 1]?.createdAt || 0;
+    if (lastTs < roomCutoff && !webrtcRooms.has(rm)) {
+      roomTranscriptEntriesMap.delete(rm);
+    }
+  }
+  liveTranslationCache.pruneExpired();
+  ttsAudioCache.pruneExpired();
+  clonedTtsAudioCache.pruneExpired();
+  shortLiveLinkRegistry.pruneExpired();
+};
+const memorySweeperTimer = setInterval(sweepMemoryAndStaleRooms, 60_000);
+memorySweeperTimer.unref?.();
+
+// Liveness & readiness health probes for load balancers / Kubernetes / Cloud Run
 app.get("/api/health", (_req, res) => {
+  let activeSseClients = 0;
+  for (const roomMap of webrtcRooms.values()) {
+    activeSseClients += roomMap.size;
+  }
+  const cluster = clusterBus.getStatus();
   res.json({
-    status: "ok",
+    status: isShuttingDown ? "draining" : "ok",
     gateway: KEYSAFE_PROXY_BASE,
     mode: "live",
+    instanceId: INSTANCE_ID,
+    clusterMode: cluster.mode,
+    redisConnected: cluster.connected,
+    activeRooms: webrtcRooms.size,
+    activeSseClients,
+    workers: {
+      stt: sttSemaphore.getStats(),
+      voiceClone: voiceCloneSemaphore.getStats(),
+    },
+    memoryMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+    uptimeSec: Math.round(process.uptime()),
   });
+});
+
+app.get("/api/health/ready", (_req, res) => {
+  if (isShuttingDown) {
+    return res.status(503).json({ ready: false, reason: "shutting_down" });
+  }
+  const cluster = clusterBus.getStatus();
+  if (cluster.configured && !cluster.connected) {
+    return res.status(503).json({ ready: false, reason: "redis_connecting", instanceId: INSTANCE_ID });
+  }
+  return res.json({ ready: true, instanceId: INSTANCE_ID, clusterMode: cluster.mode });
 });
 
 // Ensure unmatched /api/* endpoints return JSON instead of falling through to SPA HTML
@@ -7287,10 +7763,46 @@ async function startServer() {
   }
 
   const server = app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Backpack Paystack Split Server running on http://0.0.0.0:${PORT}`);
+    console.log(
+      `Backpack Server [${INSTANCE_ID}] running on http://0.0.0.0:${PORT} (${clusterBus.getStatus().mode})`,
+    );
   });
   server.keepAliveTimeout = 65000;
   server.headersTimeout = 66000;
+
+  const gracefulShutdown = async (signal: string) => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    console.log(`[Server] Received ${signal} — draining active connections gracefully...`);
+    clearInterval(keepAliveGatewayTimer);
+    clearInterval(memorySweeperTimer);
+
+    // Close open SSE streams cleanly so clients reconnect immediately to healthy replicas
+    for (const roomMap of webrtcRooms.values()) {
+      for (const peer of roomMap.values()) {
+        try {
+          peer.res.end();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    webrtcRooms.clear();
+
+    const forceExitTimer = setTimeout(() => {
+      process.exit(0);
+    }, 10_000);
+    forceExitTimer.unref?.();
+
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+    await clusterBus.shutdown();
+    process.exit(0);
+  };
+
+  process.on("SIGTERM", () => void gracefulShutdown("SIGTERM"));
+  process.on("SIGINT", () => void gracefulShutdown("SIGINT"));
 }
 
 startServer();

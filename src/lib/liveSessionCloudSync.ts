@@ -335,8 +335,11 @@ export interface CloudLiveRoomState {
     grantedBy?: string;
   }>;
   authorizedScreenSharers?: string[];
+  recordingPermissionMode?: "none" | "moderators" | "all";
   breakoutState?: unknown;
+  breakoutStateJson?: string | null;
   breakoutBroadcast?: unknown;
+  breakoutBroadcastJson?: string | null;
   breakoutDeletedAt?: number;
 }
 
@@ -349,18 +352,25 @@ export async function publishCloudRoomState(
   const roomKey = getSafeRoomDocKey(roomName);
   const now = Date.now();
   try {
-    await setDoc(
-      doc(db, "webrtc_rooms", roomKey),
-      {
-        roomName: normalizeLiveRoomName(roomName),
-        courseId: scope?.courseId || null,
-        eventId: scope?.eventId || null,
-        lastActivityAt: now,
-        ...patch,
-        updatedAt: patch.updatedAt ?? now,
-      },
-      { merge: true }
-    );
+    const payload: Record<string, unknown> = {
+      roomName: normalizeLiveRoomName(roomName),
+      courseId: scope?.courseId || null,
+      eventId: scope?.eventId || null,
+      lastActivityAt: now,
+      ...patch,
+      updatedAt: patch.updatedAt ?? now,
+    };
+    if (patch.breakoutState !== undefined) {
+      delete payload.breakoutState;
+      payload.breakoutStateJson =
+        patch.breakoutState === null ? null : JSON.stringify(patch.breakoutState);
+    }
+    if (patch.breakoutBroadcast !== undefined) {
+      delete payload.breakoutBroadcast;
+      payload.breakoutBroadcastJson =
+        patch.breakoutBroadcast === null ? null : JSON.stringify(patch.breakoutBroadcast);
+    }
+    await setDoc(doc(db, "webrtc_rooms", roomKey), payload, { merge: true });
   } catch (err) {
     handleCloudSyncError(err, "publish-room-state");
   }
@@ -377,9 +387,27 @@ export function subscribeCloudRoomStatus(
       doc(db, "webrtc_rooms", roomKey),
       (snap) => {
         if (!snap.exists()) return;
-        const data = snap.data() as CloudLiveRoomState | undefined;
-        if (!data) return;
-        onState(data);
+        const rawData = snap.data() as CloudLiveRoomState | undefined;
+        if (!rawData) return;
+        const normalized: CloudLiveRoomState = { ...rawData };
+        if (typeof rawData.breakoutStateJson === "string" && rawData.breakoutStateJson.trim()) {
+          try {
+            normalized.breakoutState = JSON.parse(rawData.breakoutStateJson);
+          } catch {
+            /* ignore malformed breakoutStateJson */
+          }
+        }
+        if (
+          typeof rawData.breakoutBroadcastJson === "string" &&
+          rawData.breakoutBroadcastJson.trim()
+        ) {
+          try {
+            normalized.breakoutBroadcast = JSON.parse(rawData.breakoutBroadcastJson);
+          } catch {
+            /* ignore malformed breakoutBroadcastJson */
+          }
+        }
+        onState(normalized);
       },
       (err) => {
         handleCloudSyncError(err, "subscribe-room-status");
@@ -390,4 +418,5 @@ export function subscribeCloudRoomStatus(
     return () => {};
   }
 }
+
 

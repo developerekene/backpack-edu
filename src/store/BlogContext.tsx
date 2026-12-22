@@ -29,6 +29,7 @@ import {
   warnFirestoreQuotaOnce,
 } from "../lib/firebase";
 import { useAuth } from "./AuthContext";
+import { authFetch } from "../lib/authFetch";
 
 interface BlogContextValue {
   posts: BlogPost[];
@@ -156,15 +157,36 @@ function mergeWithEditorialPosts(incoming: BlogPost[]): BlogPost[] {
   }
   for (const post of incoming) {
     const canonicalEditorial = EDITORIAL_POST_BY_ID.get(post.id);
-    const hasAdminCustomization = Boolean(
-      post.coverImageCustomized || post.adminEditedAt,
-    );
+    const hasAdminTextEdit = Boolean(post.adminEditedAt);
+    const hasCustomCoverFlag = Boolean(post.coverImageCustomized);
     if (canonicalEditorial) {
-      if (hasAdminCustomization) {
+      // Strictly preserve any cover image, gallery media, or attachments uploaded in Firestore
+      const preservedCoverImage = hasCustomCoverFlag
+        ? post.coverImage || undefined
+        : post.coverImage || canonicalEditorial.coverImage || undefined;
+      const preservedCoverImageSize = post.coverImageSize || canonicalEditorial.coverImageSize;
+      const preservedMedia =
+        Array.isArray(post.media) && post.media.length > 0
+          ? post.media
+          : canonicalEditorial.media;
+      const preservedMediaLayout =
+        post.mediaLayout && post.mediaLayout !== "none"
+          ? post.mediaLayout
+          : canonicalEditorial.mediaLayout;
+      const preservedAttachments =
+        Array.isArray(post.attachments) && post.attachments.length > 0
+          ? post.attachments
+          : canonicalEditorial.attachments;
+
+      if (hasAdminTextEdit) {
         byId.set(post.id, {
           ...canonicalEditorial,
           ...post,
-          coverImage: post.coverImage ? post.coverImage : undefined,
+          coverImage: preservedCoverImage,
+          coverImageSize: preservedCoverImageSize,
+          media: preservedMedia,
+          mediaLayout: preservedMediaLayout,
+          attachments: preservedAttachments,
           likes: Array.isArray(post.likes) ? post.likes : canonicalEditorial.likes,
           comments: Array.isArray(post.comments) ? post.comments : canonicalEditorial.comments,
           sharesCount: Number(post.sharesCount ?? canonicalEditorial.sharesCount ?? 0),
@@ -173,25 +195,33 @@ function mergeWithEditorialPosts(incoming: BlogPost[]): BlogPost[] {
         byId.set(post.id, {
           ...post,
           ...canonicalEditorial,
-          coverImage: canonicalEditorial.coverImage || undefined,
+          coverImage: preservedCoverImage,
+          coverImageSize: preservedCoverImageSize,
+          coverImageCustomized: post.coverImageCustomized || Boolean(post.coverImage),
+          media: preservedMedia,
+          mediaLayout: preservedMediaLayout,
+          attachments: preservedAttachments,
           likes: Array.isArray(post.likes) ? post.likes : canonicalEditorial.likes,
           comments: Array.isArray(post.comments) ? post.comments : canonicalEditorial.comments,
           sharesCount: Number(post.sharesCount ?? canonicalEditorial.sharesCount ?? 0),
         });
       }
     } else if (post.id === "post_welcome_journal" && WELCOME_POST_CANONICAL) {
-      if (hasAdminCustomization) {
+      const preservedCoverImage = hasCustomCoverFlag
+        ? post.coverImage || undefined
+        : post.coverImage || WELCOME_POST_CANONICAL.coverImage || undefined;
+      if (hasAdminTextEdit) {
         byId.set(post.id, {
           ...WELCOME_POST_CANONICAL,
           ...post,
-          coverImage: post.coverImage ? post.coverImage : undefined,
+          coverImage: preservedCoverImage,
         });
       } else {
         byId.set(post.id, {
           ...post,
           content: WELCOME_POST_CANONICAL.content,
-          coverImage: WELCOME_POST_CANONICAL.coverImage || undefined,
-          isFeatured: false,
+          coverImage: preservedCoverImage,
+          isFeatured: Boolean(post.isFeatured),
         });
       }
     } else if (
@@ -290,7 +320,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }
       }
 
-      const res = await fetch("/api/blog/posts");
+      const res = await authFetch("/api/blog/posts");
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.posts) && data.posts.length > 0) {
@@ -331,32 +361,35 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                 const rawById = new Map(rawDocs.map((p) => [p.id, p]));
                 for (const canonical of INITIAL_EDITORIAL_BLOG_POSTS) {
                   const existing = rawById.get(canonical.id);
-                  if (existing?.coverImageCustomized || existing?.adminEditedAt) {
-                    continue;
-                  }
-                  if (
-                    !existing ||
-                    existing.authorName !== canonical.authorName ||
-                    (existing.coverImage || "") !== (canonical.coverImage || "") ||
-                    existing.title !== canonical.title ||
-                    existing.updatedAt !== canonical.updatedAt
-                  ) {
+                  if (!existing) {
                     const mergedDoc = firestorePosts.find((p) => p.id === canonical.id) || canonical;
                     void syncPostToFirestore(mergedDoc);
+                    continue;
                   }
-                }
-                const existingWelcome = rawById.get("post_welcome_journal");
-                if (
-                  existingWelcome &&
-                  !existingWelcome.coverImageCustomized &&
-                  !existingWelcome.adminEditedAt &&
-                  WELCOME_POST_CANONICAL &&
-                  (existingWelcome.coverImage || "") !==
-                    (WELCOME_POST_CANONICAL.coverImage || "")
-                ) {
-                  const mergedWelcome = firestorePosts.find((p) => p.id === "post_welcome_journal");
-                  if (mergedWelcome) {
-                    void syncPostToFirestore(mergedWelcome);
+                  if (existing.adminEditedAt) {
+                    continue;
+                  }
+                  // Only patch editorial text fields via merge — NEVER overwrite coverImage, media, or attachments
+                  if (
+                    existing.authorName !== canonical.authorName ||
+                    existing.title !== canonical.title ||
+                    existing.subtitle !== canonical.subtitle ||
+                    existing.content !== canonical.content ||
+                    existing.updatedAt !== canonical.updatedAt
+                  ) {
+                    void setDoc(
+                      getBlogPostDoc(canonical.id),
+                      sanitizeForFirestore({
+                        title: canonical.title,
+                        subtitle: canonical.subtitle,
+                        content: canonical.content,
+                        category: canonical.category,
+                        tags: canonical.tags,
+                        authorName: canonical.authorName,
+                        updatedAt: canonical.updatedAt,
+                      }),
+                      { merge: true },
+                    ).catch((err) => handleFirestoreError(err, `mergeEditorial(${canonical.id})`));
                   }
                 }
                 for (const rawPost of rawDocs) {
@@ -428,7 +461,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
 
     try {
-      const res = await fetch("/api/blog/posts", {
+      const res = await authFetch("/api/blog/posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -508,7 +541,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
 
     try {
-      await fetch(`/api/blog/posts/${encodeURIComponent(postId)}`, {
+      await authFetch(`/api/blog/posts/${encodeURIComponent(postId)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -569,7 +602,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
 
     try {
-      await fetch(`/api/blog/posts/${encodeURIComponent(postId)}/approve`, {
+      await authFetch(`/api/blog/posts/${encodeURIComponent(postId)}/approve`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -627,7 +660,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
 
     try {
-      await fetch(`/api/blog/posts/${encodeURIComponent(postId)}/reject`, {
+      await authFetch(`/api/blog/posts/${encodeURIComponent(postId)}/reject`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -665,7 +698,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
 
     try {
-      await fetch(`/api/blog/posts/${encodeURIComponent(postId)}`, {
+      await authFetch(`/api/blog/posts/${encodeURIComponent(postId)}`, {
         method: "DELETE",
       });
     } catch {
@@ -734,7 +767,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       `toggleLike(${postId})`,
     );
 
-    void fetch(`/api/blog/posts/${encodeURIComponent(postId)}/like`, {
+    void authFetch(`/api/blog/posts/${encodeURIComponent(postId)}/like`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ userId: actorId }),
@@ -777,7 +810,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       `addComment(${postId})`,
     );
 
-    void fetch(`/api/blog/posts/${encodeURIComponent(postId)}/comments`, {
+    void authFetch(`/api/blog/posts/${encodeURIComponent(postId)}/comments`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(newComment),
@@ -815,7 +848,7 @@ export const BlogProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       );
     }
 
-    void fetch(
+    void authFetch(
       `/api/blog/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
       { method: "DELETE" },
     ).catch(() => {

@@ -21,6 +21,7 @@ import { AuthProvider, useAuth } from "../../store/AuthContext";
 import { ThemeProvider } from "../../store/ThemeContext";
 import { EventProvider } from "../../store/EventContext";
 import { BlogProvider } from "../../store/BlogContext";
+import { PollProvider } from "../../store/PollContext";
 import { AccessibilityProvider } from "../../store/AccessibilityContext";
 import { ColorFilterOverlay } from "./accessibility/ColorFilterOverlay";
 import { ReadingFocusRuler } from "./accessibility/ReadingFocusRuler";
@@ -34,6 +35,9 @@ import Contact from "../pages/Contact";
 import Blog from "../pages/Blog";
 import BlogEditorPage from "../pages/BlogEditorPage";
 import BlogManagePage from "../pages/BlogManagePage";
+import Polls from "../pages/Polls";
+import PollEditorPage from "../pages/PollEditorPage";
+import PollManagePage from "../pages/PollManagePage";
 import { LiveRoomPage } from "../pages/LiveRoomPage";
 import { ShortLiveRedirectPage } from "../pages/ShortLiveRedirectPage";
 import { IncomingLiveClassCallModal } from "./IncomingLiveClassCallModal";
@@ -346,6 +350,32 @@ const AppShell: React.FC = () => {
             }
           />
           <Route path="/blog/:postId" element={<PageWrapper><Blog /></PageWrapper>} />
+          <Route path="/polls" element={<PageWrapper><Polls /></PageWrapper>} />
+          <Route
+            path="/polls/manage"
+            element={
+              <ProtectedRoute>
+                <PageWrapper><PollManagePage /></PageWrapper>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/polls/create"
+            element={
+              <ProtectedRoute>
+                <PageWrapper><PollEditorPage /></PageWrapper>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/polls/edit/:pollId"
+            element={
+              <ProtectedRoute>
+                <PageWrapper><PollEditorPage /></PageWrapper>
+              </ProtectedRoute>
+            }
+          />
+          <Route path="/polls/:pollId" element={<PageWrapper><Polls /></PageWrapper>} />
           <Route path="*" element={<PageWrapper><NotFound /></PageWrapper>} />
         </Routes>
       </main>
@@ -360,16 +390,18 @@ const Index: React.FC = () => {
         <AppProvider>
           <EventProvider>
             <BlogProvider>
-              <AccessibilityProvider>
-                <BrowserRouter>
-                  <ScrollToTop />
-                  <GlobalLoader />
-                  <ColorFilterOverlay />
-                  <ReadingFocusRuler />
-                  <TTSFloatingController />
-                  <AppShell />
-                </BrowserRouter>
-              </AccessibilityProvider>
+              <PollProvider>
+                <AccessibilityProvider>
+                  <BrowserRouter>
+                    <ScrollToTop />
+                    <GlobalLoader />
+                    <ColorFilterOverlay />
+                    <ReadingFocusRuler />
+                    <TTSFloatingController />
+                    <AppShell />
+                  </BrowserRouter>
+                </AccessibilityProvider>
+              </PollProvider>
             </BlogProvider>
           </EventProvider>
         </AppProvider>

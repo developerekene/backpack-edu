@@ -8,7 +8,7 @@ export const ADSENSE_CLIENT_ID = "ca-pub-5528750606185925";
 export const SITE_NAME = "Backpack";
 export const LEGAL_ENTITY_NAME = "Backpack Inc.";
 export const PHYSICAL_ADDRESS =
-  "Plot 14, Independence Layout, Enugu, Enugu State, Nigeria";
+  "17 Okokifor Street, off Okominor street, Niger cat., Ekpan, Warri, Delta State, Nigeria.";
 export const SUPPORT_EMAIL = "hello@backpack-edu.com";
 
 function normalizePathname(rawPathname: string): string {
@@ -38,6 +38,7 @@ export function isPublicAdSenseEligiblePath(rawPathname: string): boolean {
     path === "/courses" ||
     path === "/events" ||
     path === "/journal" ||
+    path === "/polls" ||
     path === "/blog" ||
     path === "/privacy" ||
     path === "/terms" ||
@@ -52,6 +53,19 @@ export function isPublicAdSenseEligiblePath(rawPathname: string): boolean {
 
   if (path.startsWith("/journal/")) {
     const rest = path.slice("/journal/".length);
+    if (
+      !rest ||
+      rest === "manage" ||
+      rest === "create" ||
+      rest.startsWith("edit/")
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  if (path.startsWith("/polls/")) {
+    const rest = path.slice("/polls/".length);
     if (
       !rest ||
       rest === "manage" ||
@@ -99,6 +113,9 @@ export function isPrivateAppPath(rawPathname: string): boolean {
     "/blog/manage",
     "/blog/create",
     "/blog/edit",
+    "/polls/manage",
+    "/polls/create",
+    "/polls/edit",
     "/verify-report",
   ];
   return privatePrefixes.some(
@@ -129,9 +146,9 @@ function buildOrganizationJsonLd(origin: string): Record<string, unknown> {
       "Pan-African learning and organisation management platform for schools, universities, vocational academies, instructors, and students.",
     address: {
       "@type": "PostalAddress",
-      streetAddress: "Plot 14, Independence Layout",
-      addressLocality: "Enugu",
-      addressRegion: "Enugu State",
+      streetAddress: "17 Okokifor Street, off Okominor street, Niger cat., Ekpan",
+      addressLocality: "Warri",
+      addressRegion: "Delta State",
       addressCountry: "NG",
     },
     contactPoint: {
@@ -251,6 +268,19 @@ export function getRouteSeoMeta(
     };
   }
 
+  if (path === "/polls" || path.startsWith("/polls/")) {
+    return {
+      title: "Backpack Polls – Community, Organisation & Classroom Voting",
+      description:
+        "Participate in public community polls, organisation elections, live event votes, and classroom check-ins on Backpack.",
+      canonicalUrl,
+      robots,
+      ogType: "website",
+      adSenseEligible,
+      jsonLd: [orgSchema],
+    };
+  }
+
   if (path === "/journal" || path === "/blog") {
     return {
       title: "Backpack Journal – Education Guides, Research & Campus News",
@@ -359,7 +389,7 @@ export function getRouteSeoMeta(
     return {
       title: "Contact Backpack – Support, Office Address & Legal Enquiries",
       description:
-        "Contact Backpack Inc. in Enugu & Lagos, Nigeria for school onboarding, learner support, privacy rights, or editorial enquiries.",
+        "Contact Backpack Inc. in Ekpan, Warri, Delta State, Nigeria for school onboarding, learner support, privacy rights, or editorial enquiries.",
       canonicalUrl,
       robots,
       ogType: "website",
@@ -480,8 +510,7 @@ export function renderPublicSsrHtml(rawPathname: string): string {
         <p>We build modern educational technology infrastructure for African primary &amp; secondary schools, universities, polytechnics, and vocational academies, simplifying curriculum delivery, live instruction, academic record-keeping, and direct institutional tuition settlements.</p>
         <h2>Corporate Registration &amp; Physical Office</h2>
         <p><strong>Legal Entity:</strong> ${escapeHtml(LEGAL_ENTITY_NAME)}, incorporated in the Federal Republic of Nigeria under the Corporate Affairs Commission (CAC) framework.</p>
-        <p><strong>Head Office:</strong> ${escapeHtml(PHYSICAL_ADDRESS)}.</p>
-        <p><strong>Lagos Liaison Office:</strong> Admiralty Way, Lekki Phase 1, Lagos, Nigeria.</p>
+        <p><strong>Head Office:</strong> ${escapeHtml(PHYSICAL_ADDRESS)}</p>
         <p><strong>Official Contact:</strong> <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a> · <a href="/contact">Contact Form</a></p>
         <h2>Editorial Desk &amp; Authors</h2>
         <ul>${teamList}</ul>
@@ -609,7 +638,7 @@ export function renderPublicSsrHtml(rawPathname: string): string {
     return renderSsrShell(`
       <article>
         <h1>Privacy Policy, Cookies &amp; Advertising Disclosure</h1>
-        <p><strong>Controller:</strong> ${escapeHtml(LEGAL_ENTITY_NAME)}, ${escapeHtml(PHYSICAL_ADDRESS)}. Contact: <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a>.</p>
+        <p><strong>Controller:</strong> ${escapeHtml(LEGAL_ENTITY_NAME)}, ${escapeHtml(PHYSICAL_ADDRESS)} Contact: <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a>.</p>
         <p>This Privacy Policy explains what personal information Backpack collects from students, instructors, parents, and educational institutions, how we protect it, and your privacy rights.</p>
         <h2>Cookies, Advertising &amp; Google AdSense Disclosure</h2>
         <p>We use essential cookies for authentication and security, preference cookies for theme and accessibility settings, analytics cookies, and advertising cookies strictly on our public informational pages.</p>
@@ -648,7 +677,6 @@ export function renderPublicSsrHtml(rawPathname: string): string {
         <ul>
           <li><strong>Legal Entity:</strong> ${escapeHtml(LEGAL_ENTITY_NAME)}</li>
           <li><strong>Head Office Address:</strong> ${escapeHtml(PHYSICAL_ADDRESS)}</li>
-          <li><strong>Lagos Liaison Office:</strong> Admiralty Way, Lekki Phase 1, Lagos, Nigeria</li>
           <li><strong>Email:</strong> <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a></li>
           <li><strong>Support Hours:</strong> Monday – Friday, 8:00 AM – 6:00 PM WAT (UTC+1)</li>
         </ul>

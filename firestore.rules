@@ -2,7 +2,7 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    
+
     function isAuthenticated() {
       return request.auth != null;
     }
@@ -12,58 +12,116 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isAuthenticated() && 
-        request.auth.token.email != null && 
+      return isAuthenticated() &&
+        request.auth.token.email != null &&
         request.auth.token.email.toLowerCase() == 'ekenehq@gmail.com';
     }
 
-    // Main user documents collection
-    match /backpack/{userId} {
+    // Platform Journal / Blog Posts (Super Admin approval gate enforced in rules)
+    match /backpack/platform_blog/posts/{postId} {
       allow read: if true;
-      allow create: if true;
-      allow delete: if isOwner(userId) || isSuperAdmin();
-      allow update: if isOwner(userId) || isSuperAdmin() || (
-        // Allow updating shared fields (course enrollments, ratings, etc.)
-        !('user' in request.resource.data) ||
-        !('user' in resource.data) ||
-        !('personalInformation' in resource.data.user) ||
-        request.resource.data.user.personalInformation == resource.data.user.personalInformation
+      allow create: if isAuthenticated() && (
+        isSuperAdmin() ||
+        request.resource.data.approvalStatus != 'approved'
+      );
+      allow delete: if isSuperAdmin() || (
+        isAuthenticated() && resource.data.authorId == request.auth.uid
+      );
+      allow update: if isSuperAdmin() || (
+        isAuthenticated() &&
+        resource.data.authorId == request.auth.uid &&
+        request.resource.data.approvalStatus != 'approved'
+      ) || (
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'likes', 'comments', 'sharesCount', 'updatedAt'
+        ])
       );
     }
 
-    // All subcollections (courses, events, enrollments, submissions, notifications, etc.)
+    // Platform Polls & Votes (Super Admin approval gate for public polls + voter integrity)
+    match /backpack/platform_polls/polls/{pollId} {
+      allow read: if true;
+      allow create: if isAuthenticated() && (
+        isSuperAdmin() ||
+        request.resource.data.visibility != 'public' ||
+        request.resource.data.approvalStatus != 'approved'
+      );
+      allow delete: if isSuperAdmin() || (
+        isAuthenticated() && resource.data.creatorId == request.auth.uid
+      );
+      allow update: if isSuperAdmin() || (
+        isAuthenticated() && resource.data.creatorId == request.auth.uid
+      ) || (
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'options', 'totalVotes', 'updatedAt'
+        ])
+      );
+
+      match /votes/{voterId} {
+        allow read: if true;
+        allow create, update: if isAuthenticated()
+          ? (voterId == request.auth.uid || isSuperAdmin())
+          : voterId.matches('^guest_.*');
+        allow delete: if isSuperAdmin() || (isAuthenticated() && voterId == request.auth.uid);
+      }
+    }
+
+    // Platform Testimonials
+    match /backpack/platform_testimonials/entries/{entryId} {
+      allow read: if true;
+      allow create: if isAuthenticated();
+      allow update, delete: if isSuperAdmin() || (
+        isAuthenticated() && resource.data.userId == request.auth.uid
+      );
+    }
+
+    // Main user & organisation documents collection (preserves existing document structure)
+    match /backpack/{userId} {
+      allow read: if true;
+      allow create: if isOwner(userId) || isSuperAdmin();
+      allow delete: if isOwner(userId) || isSuperAdmin();
+      allow update: if isOwner(userId) || isSuperAdmin() || (
+        isAuthenticated() && (
+          !('user' in request.resource.data) ||
+          !('user' in resource.data) ||
+          !('personalInformation' in resource.data.user) ||
+          request.resource.data.user.personalInformation == resource.data.user.personalInformation
+        )
+      );
+    }
+
+    // Subcollections (academic results, registrations, etc.) — public read for QR verification, authenticated writes only
     match /backpack/{userId}/{document=**} {
       allow read: if true;
-      allow write: if true;
+      allow write: if isAuthenticated();
     }
 
     // WebRTC Real-Time Classroom Signaling, Presence, and Cloud-Synced Live Chat / Transcripts
     match /webrtc_rooms/{roomId} {
-      allow read, write: if true;
+      allow read: if true;
+      allow create, update: if request.resource.data.keys().size() <= 40;
+      allow delete: if isSuperAdmin();
 
       match /messages/{messageId} {
         allow read: if true;
-        allow write: if request.resource.data.text is string
+        allow create, update: if request.resource.data.text is string
           && request.resource.data.text.size() > 0
           && request.resource.data.text.size() <= 2000;
+        allow delete: if isAuthenticated();
       }
 
       match /transcripts/{entryId} {
         allow read: if true;
-        allow delete: if true;
+        allow delete: if isAuthenticated();
         allow create, update: if request.resource.data.text is string
           && request.resource.data.text.size() > 0
           && request.resource.data.text.size() <= 3000;
       }
 
       match /{subPath=**} {
-        allow read, write: if true;
+        allow read: if true;
+        allow write: if isAuthenticated();
       }
-    }
-
-    // Legacy nested signaling path (Open to all participants & guest speakers)
-    match /backpack/webrtc_rooms/{document=**} {
-      allow read, write: if true;
     }
 
     // Catch-all rule: Super Admin has global access to all documents

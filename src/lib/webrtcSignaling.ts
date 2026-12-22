@@ -46,6 +46,8 @@ export interface WebRtcSignal {
     | 'caption'
     | 'host-media-control'
     | 'screenshare-auth'
+    | 'recording-auth'
+    | 'recording-request'
     | 'room-ended';
   data?: unknown;
   createdAt: number;

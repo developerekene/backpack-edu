@@ -84,6 +84,7 @@ export interface BreakoutCallerContext {
   email?: string;
   displayName: string;
   participantKey?: string;
+  cameraOrientation?: 'landscape' | 'portrait';
 }
 
 export interface BreakoutTokenResponse {

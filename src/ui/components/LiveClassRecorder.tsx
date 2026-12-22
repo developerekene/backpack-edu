@@ -35,6 +35,8 @@ interface LiveClassRecorderProps {
   getLocalMediaStream?: () => MediaStream | null;
   getScreenMediaStream?: () => MediaStream | null;
   hideIdleTrigger?: boolean;
+  canRecord?: boolean;
+  onPermissionDenied?: () => void;
   recorderRef?: React.MutableRefObject<LiveClassRecorderHandle | null>;
   onStateChange?: (state: {
     recordingState: 'idle' | 'recording' | 'paused' | 'stopped';
@@ -88,6 +90,8 @@ export const LiveClassRecorder: React.FC<LiveClassRecorderProps> = ({
   getLocalMediaStream,
   getScreenMediaStream,
   hideIdleTrigger = false,
+  canRecord = true,
+  onPermissionDenied,
   recorderRef,
   onStateChange,
 }) => {
@@ -745,6 +749,11 @@ export const LiveClassRecorder: React.FC<LiveClassRecorderProps> = ({
   };
 
   const startRecording = async () => {
+    if (!canRecord) {
+      setErrorMessage('Host permission is required to record this session.');
+      onPermissionDenied?.();
+      return;
+    }
     setErrorMessage(null);
     recordedChunksRef.current = [];
     setRecordingTimeSec(0);
@@ -930,6 +939,12 @@ export const LiveClassRecorder: React.FC<LiveClassRecorderProps> = ({
   });
 
   useEffect(() => {
+    if (!canRecord && (recordingState === 'recording' || recordingState === 'paused')) {
+      stopRecording();
+    }
+  }, [canRecord, recordingState, stopRecording]);
+
+  useEffect(() => {
     onStateChange?.({
       recordingState,
       hasRecording: Boolean(recordedBlobUrl),
@@ -970,7 +985,7 @@ export const LiveClassRecorder: React.FC<LiveClassRecorderProps> = ({
   };
 
   const hasInlineControls =
-    (!hideIdleTrigger && recordingState === 'idle') ||
+    (!hideIdleTrigger && canRecord && recordingState === 'idle') ||
     recordingState === 'recording' ||
     recordingState === 'paused' ||
     (!hideIdleTrigger && Boolean(recordedBlobUrl) && recordingState === 'stopped');
@@ -979,7 +994,7 @@ export const LiveClassRecorder: React.FC<LiveClassRecorderProps> = ({
     <>
       {hasInlineControls && (
         <div className="flex items-center space-x-2">
-          {!hideIdleTrigger && recordingState === 'idle' && (
+          {!hideIdleTrigger && canRecord && recordingState === 'idle' && (
             <button
               type="button"
               onClick={startRecording}

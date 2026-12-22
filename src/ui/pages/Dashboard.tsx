@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useAppContext } from "../../store/AppContext";
 import { useAuth } from "../../store/AuthContext";
 import { getQualificationTypeLabel } from "../../lib/qualifications";
+import { authFetch } from "../../lib/authFetch";
 import {
   CheckCircle,
   XCircle,
@@ -584,7 +585,7 @@ const Dashboard = () => {
     setSendingGuardianUpdate(true);
     setGuardianNotice(null);
     try {
-      const res = await fetch("/api/guardian/send-update", {
+      const res = await authFetch("/api/guardian/send-update", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

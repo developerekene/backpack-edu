@@ -30,6 +30,7 @@ import {
 import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import { useBlogContext } from "../../store/BlogContext";
+import { usePollContext } from "../../store/PollContext";
 import {
   BLOG_CATEGORIES,
   canUserManagePost,
@@ -234,6 +235,19 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
   const [attachments, setAttachments] = useState<BlogAttachmentItem[]>(
     editingPost?.attachments || [],
   );
+  const { polls: platformPolls } = usePollContext();
+  const [embeddedPollId, setEmbeddedPollId] = useState<string>(
+    editingPost?.embeddedPollId || "",
+  );
+  const selectablePolls = useMemo(
+    () =>
+      platformPolls.filter(
+        (p) =>
+          p.authorId === currentUser.id ||
+          (p.visibility === "public" && p.approvalStatus === "approved"),
+      ),
+    [platformPolls, currentUser.id],
+  );
 
   const [visibility, setVisibility] = useState<BlogVisibility>(
     editingPost?.visibility || "public",
@@ -319,6 +333,7 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
     mediaLayout: resolvedLayout,
     media,
     attachments,
+    embeddedPollId: embeddedPollId || undefined,
     visibility,
     allowedUserIds: visibility === "custom" ? allowedUserIds : [],
     excludedUserIds,
@@ -541,6 +556,7 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
         mediaLayout: resolvedLayout,
         media,
         attachments,
+        embeddedPollId: embeddedPollId || undefined,
         visibility,
         allowedUserIds: visibility === "custom" ? allowedUserIds : [],
         excludedUserIds,
@@ -1216,6 +1232,38 @@ const BlogEditorForm: React.FC<BlogEditorFormProps> = ({
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* Optional Embedded Interactive Poll */}
+            <div className="bg-white dark:bg-[#0f2231] rounded-2xl border border-[#d6e9f8] dark:border-[#1e3a52] p-5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200 font-heading block">
+                    Attach Interactive Poll (Optional)
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Embed a live Backpack poll inside your journal article so readers can vote directly.
+                  </span>
+                </div>
+                <Link
+                  to="/polls/create"
+                  className="text-xs font-semibold text-[#0078d4] dark:text-[#04a4ec] hover:underline whitespace-nowrap shrink-0"
+                >
+                  + Create Poll
+                </Link>
+              </div>
+              <select
+                value={embeddedPollId}
+                onChange={(e) => setEmbeddedPollId(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f8fafd] dark:bg-[#0a1824] text-xs text-slate-800 dark:text-slate-100"
+              >
+                <option value="">No poll attached</option>
+                {selectablePolls.map((poll) => (
+                  <option key={poll.id} value={poll.id}>
+                    {poll.question} ({poll.visibility})
+                  </option>
+                ))}
+              </select>
             </div>
 
             {/* Audience & Visibility */}

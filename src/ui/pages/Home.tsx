@@ -33,9 +33,9 @@ import {
   Clock,
   UserCheck,
   XCircle,
-  Smartphone,
+  // Smartphone,
   Calendar,
-  AlertCircle,
+  // AlertCircle,
   FileSpreadsheet,
   FileText,
   Bell,
@@ -52,10 +52,15 @@ import {
   Mic,
   Wifi,
   Hourglass,
+  Newspaper,
+  Monitor,
+  Lock,
 } from "lucide-react";
 import { useAppContext } from "../../store/AppContext";
 import { useAuth } from "../../store/AuthContext";
 import { useEventContext, userToCreator } from "../../store/EventContext";
+import { useBlogContext } from "../../store/BlogContext";
+import { usePollContext } from "../../store/PollContext";
 import { Course } from "../../types";
 import { CourseDonationModal } from "../components/CourseDonationModal";
 import { Pagination } from "../components/Pagination";
@@ -147,6 +152,15 @@ const Home: React.FC = () => {
     getRegistrationCount,
     requestJoinEvent,
   } = useEventContext();
+  const { posts: blogPosts } = useBlogContext();
+  const { polls: platformPolls } = usePollContext();
+  const featuredPublicPolls = useMemo(
+    () =>
+      platformPolls
+        .filter((p) => p.visibility === "public" && p.approvalStatus === "approved")
+        .slice(0, 3),
+    [platformPolls],
+  );
   const [donatingCourse, setDonatingCourse] = useState<Course | null>(null);
 
   // Courses & Events pagination state (10 per page)
@@ -298,10 +312,10 @@ const Home: React.FC = () => {
     }
   };
 
-  // Secondary school tracking suite interactive tab
+  // Live classroom & school administration suite interactive tab
   const [activeSchoolTab, setActiveSchoolTab] = useState<
-    "signin_signout" | "grades" | "performance" | "parents"
-  >("signin_signout");
+    "live_class" | "signin_signout" | "grades" | "performance" | "parents"
+  >("live_class");
 
   // Step-by-Step Workflow state
   const [activeStepTab, setActiveStepTab] = useState<"students" | "creators">("students");
@@ -393,6 +407,20 @@ const Home: React.FC = () => {
           !evaluateEventAvailability(e).isExpired,
       ),
     [sortedHomeEvents],
+  );
+
+  const featuredJournalPosts = useMemo(
+    () =>
+      blogPosts
+        .filter(
+          (p) =>
+            p.approvalStatus !== "pending" &&
+            p.approvalStatus !== "rejected" &&
+            p.visibility === "public" &&
+            Boolean(p.title?.trim()),
+        )
+        .slice(0, 3),
+    [blogPosts],
   );
 
   const studentSteps = [
@@ -508,8 +536,7 @@ const Home: React.FC = () => {
               </h1>
 
               <p className="text-sm sm:text-lg md:text-xl text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl mx-auto font-normal font-body px-2">
-                Backpack connects students, secondary schools, universities, and vocational academies. 
-                Attend live HD video classes, manage school attendance and grading, and settle tuition in regional African currencies.
+                Backpack brings together live classrooms, global live events, and independent journals across Africa. Teach courses, host summits and community gatherings, publish long-form stories, and settle payments in regional currencies.
               </p>
             </div>
 
@@ -541,20 +568,20 @@ const Home: React.FC = () => {
             {/* Proof Bar (Microsoft / Coursera Metric Tiles) */}
             <div className="pt-6 sm:pt-8 grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 max-w-3xl sm:max-w-4xl mx-auto w-full">
               <div className="p-3 sm:p-5 rounded-xl sm:rounded-2xl bg-white dark:bg-[#0f2231]/90 border border-[#d6e9f8] dark:border-[#1e3a52] text-center shadow-xs hover:border-blue-300 dark:hover:border-blue-700 transition-colors">
-                <div className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-heading text-slate-900 dark:text-white tracking-tight">100+</div>
-                <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1 font-medium font-body leading-tight">Partner Academies</div>
+                <div className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-heading text-slate-900 dark:text-white tracking-tight tabular-nums">100+</div>
+                <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1 font-medium font-body leading-tight">Partner Organisations</div>
               </div>
               <div className="p-3 sm:p-5 rounded-xl sm:rounded-2xl bg-white dark:bg-[#0f2231]/90 border border-[#d6e9f8] dark:border-[#1e3a52] text-center shadow-xs hover:border-blue-300 dark:hover:border-blue-700 transition-colors">
-                <div className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-heading text-[#0078d4] tracking-tight">15+</div>
+                <div className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-heading text-[#0078d4] tracking-tight tabular-nums">15+</div>
                 <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1 font-medium font-body leading-tight">Regional Currencies</div>
               </div>
               <div className="p-3 sm:p-5 rounded-xl sm:rounded-2xl bg-white dark:bg-[#0f2231]/90 border border-[#d6e9f8] dark:border-[#1e3a52] text-center shadow-xs hover:border-blue-300 dark:hover:border-blue-700 transition-colors">
-                <div className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-heading text-emerald-600 dark:text-emerald-400 tracking-tight">100%</div>
+                <div className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-heading text-emerald-600 dark:text-emerald-400 tracking-tight tabular-nums">100%</div>
                 <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1 font-medium font-body leading-tight">Direct Bank Settlement</div>
               </div>
               <div className="p-3 sm:p-5 rounded-xl sm:rounded-2xl bg-white dark:bg-[#0f2231]/90 border border-[#d6e9f8] dark:border-[#1e3a52] text-center shadow-xs hover:border-blue-300 dark:hover:border-blue-700 transition-colors">
-                <div className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-heading text-slate-900 dark:text-white tracking-tight">HD Live</div>
-                <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1 font-medium font-body leading-tight">Interactive Classrooms</div>
+                <div className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-heading text-slate-900 dark:text-white tracking-tight">Live + Print</div>
+                <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1 font-medium font-body leading-tight">Events, Classes &amp; Journals</div>
               </div>
             </div>
           </div>
@@ -601,11 +628,11 @@ const Home: React.FC = () => {
           <span className="text-xs font-bold text-[#0078d4] uppercase tracking-wider font-heading">
             Why Choose Backpack
           </span>
-          <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold font-heading text-slate-900 dark:text-white tracking-tight">
-            Built for Real Academic Outcomes
+          <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold font-heading text-slate-900 dark:text-white tracking-tight text-balance">
+            Built for Learning, Live Gatherings &amp; Publishing
           </h2>
           <p className="text-slate-600 dark:text-slate-400 text-sm sm:text-base font-body">
-            Equipping African educators and learners with modern, dependable infrastructure.
+            Dependable digital infrastructure for schools, event organisers, communities, writers, and learners across Africa.
           </p>
         </div>
 
@@ -618,7 +645,7 @@ const Home: React.FC = () => {
               Pan-African Reach
             </h3>
             <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed font-body">
-              Empower students across Nigeria, Ghana, Kenya, and beyond with localised pricing, direct bank settlements, and seamless cross-border course delivery.
+              Reach audiences across Nigeria, Ghana, Kenya, and beyond with localised pricing, direct bank settlements, and borderless access to programmes and events.
             </p>
             <div className="pt-2 text-xs font-semibold text-[#0078d4] flex items-center gap-1 font-heading">
               <span>Multi-currency support</span>
@@ -631,30 +658,278 @@ const Home: React.FC = () => {
               <Video className="w-6 h-6" />
             </div>
             <h3 className="text-xl font-bold font-heading text-slate-900 dark:text-white">
-              Live HD Classrooms
+              Live Classes &amp; Global Events
             </h3>
             <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed font-body">
-              Deliver immersive HD video lectures directly in the browser. Screen sharing, real-time chat, collaborative workspaces, and automatic cloud recording.
+              Host interactive HD classes, summits, town halls, and workshops directly in the browser with breakout rooms, screen sharing, host-controlled recording, and structured notes.
             </p>
             <div className="pt-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1 font-heading">
-              <span>Interactive real-time rooms</span>
+              <span>Built for cohorts &amp; large audiences</span>
               <ChevronRight className="w-4 h-4" />
             </div>
           </div>
 
           <div className="bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 rounded-2xl p-6 sm:p-8 space-y-4 shadow-xs hover:shadow-md transition-all">
             <div className="w-12 h-12 rounded-xl bg-amber-50 dark:bg-amber-950/70 border border-amber-100 dark:border-amber-900 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-              <GraduationCap className="w-6 h-6" />
+              <Newspaper className="w-6 h-6" />
             </div>
             <h3 className="text-xl font-bold font-heading text-slate-900 dark:text-white">
-              Academic Progress &amp; Records
+              Journals &amp; Academic Records
             </h3>
             <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed font-body">
-              Track student mastery with continuous assessment gradebooks, attendance check-ins, early remediation flags, and verifiable digital completion certificates.
+              Publish long-form essays, industry commentary, and community updates on Backpack Journal alongside verified attendance logs, gradebooks, and digital credentials.
             </p>
             <div className="pt-2 text-xs font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-1 font-heading">
-              <span>Automated scorecards & transcripts</span>
+              <span>Publishing &amp; verified outcomes</span>
               <ChevronRight className="w-4 h-4" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ======================================================== */}
+      {/* 2B. BEYOND THE CLASSROOM: LIVE EVENTS & BACKPACK JOURNAL */}
+      {/* ======================================================== */}
+      <section className="space-y-8">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6">
+          <div className="space-y-2 max-w-2xl">
+            <p className="text-xs font-semibold text-[#0078d4] dark:text-[#04a4ec] font-heading">
+              Beyond the Classroom
+            </p>
+            <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold font-heading text-slate-900 dark:text-white tracking-tight text-balance">
+              Host Live Events, Publish Journals &amp; Run Polls for Any Audience
+            </h2>
+            <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed font-body">
+              Backpack is more than a school platform. Founders, communities, corporate teams, faith groups, and independent writers use Backpack to gather live, publish long-form stories, and run verified polls.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-4 text-xs sm:text-sm font-semibold font-heading shrink-0">
+            <Link
+              to="/events"
+              className="text-[#0078d4] dark:text-[#04a4ec] hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <span>Browse Live Events</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+            <Link
+              to="/journal"
+              className="text-slate-700 dark:text-slate-200 hover:text-[#0078d4] dark:hover:text-[#04a4ec] hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <span>Open Backpack Journal</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+            <Link
+              to="/polls"
+              className="text-slate-700 dark:text-slate-200 hover:text-[#0078d4] dark:hover:text-[#04a4ec] hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <span>Explore Polls</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+          {/* 01. Live Events & Global Gatherings */}
+          <div className="lg:col-span-4 bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-6">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+                <span className="font-semibold text-[#0078d4] dark:text-[#04a4ec] font-heading">
+                  01. Live Events &amp; Gatherings
+                </span>
+                <span className="tabular-nums">
+                  {goLiveEventsList.length > 0
+                    ? `${goLiveEventsList.length} upcoming live ${goLiveEventsList.length === 1 ? "session" : "sessions"}`
+                    : "Browser-based live rooms"}
+                </span>
+              </div>
+
+              <h3 className="text-xl sm:text-2xl font-bold font-heading text-slate-900 dark:text-white leading-snug text-balance">
+                Conferences, Summits, Town Halls &amp; Workshops
+              </h3>
+
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-body">
+                Launch public or private live sessions for teams, communities, and audiences of any size. Manage attendee registration, shareable event pages, waiting rooms, breakout sessions, live Q&amp;A, host-controlled recording, and structured meeting notes without installing extra software.
+              </p>
+
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-700/80 space-y-2.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 font-body">
+                <div className="flex items-start gap-2.5">
+                  <CalendarDays className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-slate-900 dark:text-white">Dedicated Event Pages &amp; Registration:</strong> Custom banners, schedules, speaker details, and attendee sign-ups.
+                  </span>
+                </div>
+                <div className="flex items-start gap-2.5">
+                  <Radio className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-slate-900 dark:text-white">Interactive Stage &amp; Breakouts:</strong> Host panel discussions, spotlight speakers, split into group rooms, and capture cloud-synced chat.
+                  </span>
+                </div>
+                <div className="flex items-start gap-2.5">
+                  <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-slate-900 dark:text-white">Host Recording Controls:</strong> Choose whether only moderators, all participants, or no one may record your event.
+                  </span>
+                </div>
+              </div>
+
+              <p className="text-xs text-slate-500 dark:text-slate-400 pt-1">
+                Tech summits · Community town halls · Business webinars · Product launches · Workshops
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-slate-100 dark:border-slate-700/80 font-heading">
+              <Link
+                to="/events"
+                className="px-5 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs sm:text-sm font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <span>Explore Live Events</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+              <Link
+                to={currentUser ? "/events" : "/signup"}
+                className="px-4 py-2.5 text-slate-700 dark:text-slate-200 hover:text-[#0078d4] dark:hover:text-[#04a4ec] text-xs sm:text-sm font-semibold transition whitespace-nowrap"
+              >
+                Host an Event
+              </Link>
+            </div>
+          </div>
+
+          {/* 02. Backpack Journal & Publishing */}
+          <div className="lg:col-span-4 bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-6">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+                <span className="font-semibold text-[#0078d4] dark:text-[#04a4ec] font-heading">
+                  02. Backpack Journal
+                </span>
+                <span>Independent &amp; Organisational Publishing</span>
+              </div>
+
+              <h3 className="text-xl sm:text-2xl font-bold font-heading text-slate-900 dark:text-white leading-snug text-balance">
+                Long-Form Articles, Research &amp; Community Stories
+              </h3>
+
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-body">
+                Publish essays, news, product updates, cultural commentary, and practical guides directly on Backpack Journal. Built for fast reading on mobile and desktop with cover media, reader comments, and direct link sharing.
+              </p>
+
+              {/* Live Published Journal Preview */}
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-700/80 divide-y divide-slate-100 dark:divide-slate-700/80">
+                {featuredJournalPosts.length > 0 ? (
+                  featuredJournalPosts.map((post) => (
+                    <Link
+                      key={post.id}
+                      to={`/journal/${post.id}`}
+                      className="py-3 first:pt-1 last:pb-0 flex items-start justify-between gap-3 group"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="text-sm font-semibold font-heading text-slate-900 dark:text-white group-hover:text-[#0078d4] dark:group-hover:text-[#04a4ec] transition-colors line-clamp-1">
+                          {post.title}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                          <span className="truncate">{post.authorName}</span>
+                          {post.category && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{post.category}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#0078d4] dark:group-hover:text-[#04a4ec] shrink-0 mt-1 transition-colors" />
+                    </Link>
+                  ))
+                ) : (
+                  <p className="py-2 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Read original perspectives, product guides, announcements, and community publications from writers and organisations across Africa.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-slate-100 dark:border-slate-700/80 font-heading">
+              <Link
+                to="/journal"
+                className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 rounded-xl text-xs sm:text-sm font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <span>Read Backpack Journal</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+              <Link
+                to={currentUser ? "/journal/create" : "/signup"}
+                className="px-4 py-2.5 text-slate-700 dark:text-slate-200 hover:text-[#0078d4] dark:hover:text-[#04a4ec] text-xs sm:text-sm font-semibold transition whitespace-nowrap"
+              >
+                Write a Journal Post
+              </Link>
+            </div>
+          </div>
+
+          {/* 03. Backpack Polls */}
+          <div className="lg:col-span-4 bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-6">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+                <span className="font-semibold text-[#0078d4] dark:text-[#04a4ec] font-heading">
+                  03. Backpack Polls
+                </span>
+                <span>Public, Org &amp; Live Voting</span>
+              </div>
+
+              <h3 className="text-xl sm:text-2xl font-bold font-heading text-slate-900 dark:text-white leading-snug text-balance">
+                Community Votes, Elections &amp; Instant Live Feedback
+              </h3>
+
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-body">
+                Launch single-choice, multi-select, yes/no, or 1–5 rating polls for public audiences, organisations, live calls, journals, and classrooms with real-time tallies and CSV export.
+              </p>
+
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-700/80 divide-y divide-slate-100 dark:divide-slate-700/80">
+                {featuredPublicPolls.length > 0 ? (
+                  featuredPublicPolls.map((poll) => (
+                    <Link
+                      key={poll.id}
+                      to={`/polls/${poll.id}`}
+                      className="py-3 first:pt-1 last:pb-0 flex items-start justify-between gap-3 group"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="text-sm font-semibold font-heading text-slate-900 dark:text-white group-hover:text-[#0078d4] dark:group-hover:text-[#04a4ec] transition-colors line-clamp-1">
+                          {poll.question}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                          <span>{poll.totalVotes} votes</span>
+                          {poll.category && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-sans">{poll.category}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#0078d4] dark:group-hover:text-[#04a4ec] shrink-0 mt-1 transition-colors" />
+                    </Link>
+                  ))
+                ) : (
+                  <p className="py-2 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Run transparent elections, gather audience questions during live sessions, and embed live polls inside Backpack Journal posts.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-slate-100 dark:border-slate-700/80 font-heading">
+              <Link
+                to="/polls"
+                className="px-5 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs sm:text-sm font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <span>Explore Polls</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+              <Link
+                to={currentUser ? "/polls/create" : "/signup"}
+                className="px-4 py-2.5 text-slate-700 dark:text-slate-200 hover:text-[#0078d4] dark:hover:text-[#04a4ec] text-xs sm:text-sm font-semibold transition whitespace-nowrap"
+              >
+                Create a Poll
+              </Link>
             </div>
           </div>
         </div>
@@ -952,29 +1227,29 @@ const Home: React.FC = () => {
         {/* Section Header */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-slate-200 dark:border-slate-700 pb-6">
           <div className="space-y-2 max-w-2xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-[#0078d4] dark:text-blue-300 text-xs font-semibold font-heading">
+            <div className="inline-flex items-center gap-2 text-[#0078d4] dark:text-[#04a4ec] text-xs font-semibold font-heading">
               <School className="w-3.5 h-3.5 shrink-0" />
-              <span>Secondary School Administration & Student Tracking</span>
+              <span>Live Classrooms, Attendance &amp; Assessment</span>
             </div>
-            <h2 className="text-2xl sm:text-3xl font-bold font-heading text-slate-900 dark:text-white tracking-tight break-words">
-              Complete Student, Gradebook & Guardian Management
+            <h2 className="text-2xl sm:text-3xl font-bold font-heading text-slate-900 dark:text-white tracking-tight break-words text-balance">
+              Live Classes, Daily Attendance &amp; Continuous Assessment
             </h2>
             <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed font-body">
-              Backpack gives school leaders, teachers, and parents unified control over student attendance, continuous assessment gradebooks, and performance reports.
+              Run interactive HD live classes with breakout rooms and structured notes, log verified daily attendance, and manage continuous assessment gradebooks from one connected workspace.
             </p>
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 w-full lg:w-auto shrink-0 font-heading">
             <Link
               to="/onboard"
-              className="w-full sm:w-auto px-5 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs sm:text-sm font-semibold transition shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full sm:w-auto px-5 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs sm:text-sm font-semibold transition shadow-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <span>Register Secondary School</span>
+              <span>Register an Organisation</span>
               <ArrowRight className="w-4 h-4" />
             </Link>
             <Link
               to="/about-us"
-              className="w-full sm:w-auto px-5 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs sm:text-sm font-semibold transition border border-slate-200 dark:border-slate-600 flex items-center justify-center cursor-pointer"
+              className="w-full sm:w-auto px-5 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs sm:text-sm font-semibold transition border border-slate-200 dark:border-slate-600 flex items-center justify-center cursor-pointer whitespace-nowrap"
             >
               Learn More
             </Link>
@@ -983,11 +1258,24 @@ const Home: React.FC = () => {
 
         {/* Interactive Feature Tabs */}
         <div className="space-y-6">
-          <div className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-2 lg:grid-cols-4 gap-1.5 sm:gap-2 p-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-heading">
+          <div className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-3 gap-1.5 sm:gap-2 p-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-heading">
+            <button
+              type="button"
+              onClick={() => setActiveSchoolTab("live_class")}
+              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap shrink-0 sm:shrink ${
+                activeSchoolTab === "live_class"
+                  ? "bg-white dark:bg-slate-800 text-[#0078d4] shadow-xs font-bold"
+                  : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+              }`}
+            >
+              <Video className="w-4 h-4 shrink-0" />
+              <span className="truncate">Live Class</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setActiveSchoolTab("signin_signout")}
-              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap sm:whitespace-normal shrink-0 sm:shrink ${
+              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap shrink-0 sm:shrink ${
                 activeSchoolTab === "signin_signout"
                   ? "bg-white dark:bg-slate-800 text-[#0078d4] shadow-xs font-bold"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
@@ -1000,7 +1288,7 @@ const Home: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveSchoolTab("grades")}
-              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap sm:whitespace-normal shrink-0 sm:shrink ${
+              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap shrink-0 sm:shrink ${
                 activeSchoolTab === "grades"
                   ? "bg-white dark:bg-slate-800 text-[#0078d4] shadow-xs font-bold"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
@@ -1010,7 +1298,7 @@ const Home: React.FC = () => {
               <span className="truncate">Continuous Assessment</span>
             </button>
 
-            <button
+            {/* <button
               type="button"
               onClick={() => setActiveSchoolTab("performance")}
               className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap sm:whitespace-normal shrink-0 sm:shrink ${
@@ -1034,22 +1322,143 @@ const Home: React.FC = () => {
             >
               <Users className="w-4 h-4 shrink-0" />
               <span className="truncate">Parents & Guardians</span>
-            </button>
+            </button> */}
           </div>
 
-          {/* Tab 1: Sign-In / Attendance */}
+          {/* Tab 1: Live Class */}
+          {activeSchoolTab === "live_class" && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch pt-2">
+              <div className="lg:col-span-5 space-y-4 flex flex-col justify-between">
+                <div className="space-y-3">
+                  <span className="text-xs font-bold text-[#0078d4] uppercase tracking-wider block font-heading">
+                    Module 01 · Live Classrooms
+                  </span>
+                  <h3 className="text-xl sm:text-2xl font-bold font-heading text-slate-900 dark:text-white break-words">
+                    Interactive HD Live Classes &amp; Breakout Rooms
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed font-body">
+                    Teach live directly inside the browser with adaptive HD video, screen sharing, breakout rooms, host-controlled recording permissions, and structured class notes that stay synced across devices.
+                  </p>
+                </div>
+
+                <div className="space-y-2 text-xs text-slate-700 dark:text-slate-300 pt-2 font-body">
+                  <div className="flex items-start gap-2">
+                    <Video className="w-4 h-4 text-[#0078d4] shrink-0 mt-0.5" />
+                    <span><strong>Built for Scale:</strong> Smooth audio and video classrooms engineered for cohorts, seminars, and large assemblies.</span>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <Users className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <span><strong>Breakout Rooms:</strong> Split learners into small discussion rooms and return everyone to the main class in one click.</span>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span><strong>Host Recording Permissions:</strong> Allow only moderators, all participants, or no one to record each live session.</span>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <FileText className="w-4 h-4 text-[#0078d4] shrink-0 mt-0.5" />
+                    <span><strong>Structured Notes &amp; Cloud Chat:</strong> Organised session summaries and persistent chat history available after class.</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Live Class Stage Preview */}
+              <div className="lg:col-span-7 bg-slate-950 rounded-xl border border-slate-800 p-4 sm:p-5 space-y-4 text-slate-100 flex flex-col justify-between">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 pb-3 border-b border-slate-800 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Video className="w-4 h-4 text-[#04a4ec] shrink-0" />
+                    <span className="font-semibold text-white truncate font-heading">
+                      Live Room · SS2 Physics &amp; Applied Mechanics
+                    </span>
+                  </div>
+                  <span className="text-slate-400 font-mono text-[11px] shrink-0 tabular-nums">
+                    48 Participants · 00:42:18
+                  </span>
+                </div>
+
+                {/* Main Presenter Stage + Participant Strip */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-8 rounded-xl bg-gradient-to-br from-slate-900 via-[#0f2231] to-slate-900 border border-slate-800 p-4 flex flex-col justify-between min-h-[168px]">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+                      <span className="inline-flex items-center gap-1.5 font-medium">
+                        <Monitor className="w-3.5 h-3.5 text-[#04a4ec]" />
+                        <span>Screen Share · Lecture Slides</span>
+                      </span>
+                      <span className="text-emerald-400 font-medium">HD Audio</span>
+                    </div>
+
+                    <div className="my-3 space-y-1">
+                      <div className="text-sm font-bold font-heading text-white">
+                        Electromagnetic Induction &amp; Faraday&apos;s Law
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">
+                        Worked circuit examples, magnetic flux walkthrough, and live student Q&amp;A.
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-between text-[11px] text-slate-400 pt-2 border-t border-white/10">
+                      <span>Mr. O. Balogun · Host</span>
+                      <span>Recording: Moderators Only</span>
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-4 grid grid-cols-2 sm:grid-cols-1 gap-2">
+                    <div className="rounded-lg bg-slate-900 border border-slate-800 p-2.5 flex items-center gap-2.5">
+                      <div className="w-7 h-7 rounded-full bg-emerald-900/70 text-emerald-300 flex items-center justify-center font-bold text-[11px] shrink-0 font-heading">
+                        AY
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-white truncate">Amina Yusuf</div>
+                        <div className="text-[10px] text-slate-400 truncate">Hand Raised · Q&amp;A</div>
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-900 border border-slate-800 p-2.5 flex items-center gap-2.5">
+                      <div className="w-7 h-7 rounded-full bg-[#0078d4]/30 text-sky-300 flex items-center justify-center font-bold text-[11px] shrink-0 font-heading">
+                        CO
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-white truncate">Chidi Okeke</div>
+                        <div className="text-[10px] text-slate-400 truncate">Mic Muted</div>
+                      </div>
+                    </div>
+                    <div className="col-span-2 sm:col-span-1 rounded-lg bg-slate-900 border border-slate-800 p-2.5 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-sky-300 truncate">3 Breakout Rooms</div>
+                        <div className="text-[10px] text-slate-400 truncate">Lab Groups A, B &amp; C</div>
+                      </div>
+                      <Users className="w-4 h-4 text-slate-400 shrink-0" />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Live Class Bottom Strip */}
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-300">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FileText className="w-3.5 h-3.5 text-[#04a4ec] shrink-0" />
+                    <span className="truncate">
+                      Structured Notes &amp; Cloud Chat Active
+                    </span>
+                  </div>
+                  <span className="text-emerald-400 font-semibold shrink-0">
+                    Attendance Logged Automatically
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Tab 2: Sign-In / Attendance */}
           {activeSchoolTab === "signin_signout" && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch pt-2">
               <div className="lg:col-span-5 space-y-4 flex flex-col justify-between">
                 <div className="space-y-3">
                   <span className="text-xs font-bold text-[#0078d4] uppercase tracking-wider block font-heading">
-                    Module 01 · Real-Time Attendance
+                    Module 02 · Real-Time Attendance
                   </span>
                   <h3 className="text-xl sm:text-2xl font-bold font-heading text-slate-900 dark:text-white break-words">
                     Automated Daily Sign-In & Sign-Out Tracking
                   </h3>
                   <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed font-body">
-                    Track student arrival at school gates or morning homerooms with verified timestamps, instant late flags, and automated guardian SMS notifications.
+                    Track student arrival at school gates or morning homerooms with verified timestamps, instant late flags, and automated absence logs.
                   </p>
                 </div>
 
@@ -1167,13 +1576,13 @@ const Home: React.FC = () => {
             </div>
           )}
 
-          {/* Tab 2: Grades & Continuous Assessment */}
+          {/* Tab 3: Grades & Continuous Assessment */}
           {activeSchoolTab === "grades" && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch pt-2">
               <div className="lg:col-span-5 space-y-4 flex flex-col justify-between">
                 <div className="space-y-3">
                   <span className="text-xs font-bold text-[#0078d4] uppercase tracking-wider block font-heading">
-                    Module 02 · Academic Evaluation
+                    Module 03 · Academic Evaluation
                   </span>
                   <h3 className="text-xl sm:text-2xl font-bold font-heading text-slate-900 dark:text-white break-words">
                     Continuous Assessment & Term Gradebook
@@ -1279,7 +1688,7 @@ const Home: React.FC = () => {
             </div>
           )}
 
-          {/* Tab 3: Performance Telemetry */}
+          {/* Tab 3: Performance Telemetry (commented out)
           {activeSchoolTab === "performance" && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch pt-2">
               <div className="lg:col-span-5 space-y-4 flex flex-col justify-between">
@@ -1311,7 +1720,6 @@ const Home: React.FC = () => {
                 </div>
               </div>
 
-              {/* Performance Card */}
               <div className="lg:col-span-7 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
@@ -1379,8 +1787,9 @@ const Home: React.FC = () => {
               </div>
             </div>
           )}
+          */}
 
-          {/* Tab 4: Parents & Guardians Portal */}
+          {/* Tab 4: Parents & Guardians Portal (commented out)
           {activeSchoolTab === "parents" && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch pt-2">
               <div className="lg:col-span-5 space-y-4 flex flex-col justify-between">
@@ -1412,7 +1821,6 @@ const Home: React.FC = () => {
                 </div>
               </div>
 
-              {/* Guardian Preview Card */}
               <div className="lg:col-span-7 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 pb-3 border-b border-slate-200 dark:border-slate-800 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
@@ -1463,6 +1871,7 @@ const Home: React.FC = () => {
               </div>
             </div>
           )}
+          */}
         </div>
       </section>
 
@@ -2062,7 +2471,7 @@ const Home: React.FC = () => {
               </h2>
 
               <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 font-body leading-relaxed max-w-xl">
-                Instructors and educational organisations will soon be able to launch interactive live video broadcasts directly from the browser. Anyone on the platform will be able to discover active sessions and participate with questions and screen sharing.
+                Event organisers, communities, educators, and teams can launch interactive live video sessions directly from the browser—complete with waiting rooms, breakout rooms, live Q&amp;A, structured notes, and host-controlled recording.
               </p>
 
               {/* Action Button */}
