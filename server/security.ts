@@ -1,6 +1,5 @@
 import crypto from "crypto";
 import type express from "express";
-import { clusterBus } from "./clusterBus";
 
 export interface VerifiedAuthUser {
   uid: string;
@@ -225,13 +224,25 @@ export function getClientIp(req: express.Request): string {
   return forwarded || req.ip || req.socket?.remoteAddress || "unknown";
 }
 
+const localRateWindows = new Map<string, { count: number; resetAtMs: number }>();
+const pruneLocalRateWindows = () => {
+  const now = Date.now();
+  for (const [key, entry] of localRateWindows.entries()) {
+    if (entry.resetAtMs <= now) {
+      localRateWindows.delete(key);
+    }
+  }
+};
+const rateSweepTimer = setInterval(pruneLocalRateWindows, 60_000);
+rateSweepTimer.unref?.();
+
 export function createRateLimiter(options: {
   name: string;
   limit: number;
   authenticatedLimit?: number;
   windowSec: number;
 }): express.RequestHandler {
-  return async (req, res, next) => {
+  return (req, res, next) => {
     const authUser = (req as AuthenticatedRequest).authUser;
     const identity = authUser?.uid ? `u:${authUser.uid}` : `ip:${getClientIp(req)}`;
     const effectiveLimit =
@@ -239,22 +250,32 @@ export function createRateLimiter(options: {
         ? options.authenticatedLimit
         : options.limit;
 
-    const result = await clusterBus.checkRateLimit(
-      `${options.name}:${identity}`,
-      effectiveLimit,
-      options.windowSec,
-    );
+    const now = Date.now();
+    const bucketKey = `${options.name}:${identity}`;
+    let entry = localRateWindows.get(bucketKey);
+    if (!entry || entry.resetAtMs <= now) {
+      if (localRateWindows.size >= 20_000) {
+        pruneLocalRateWindows();
+      }
+      entry = { count: 0, resetAtMs: now + options.windowSec * 1000 };
+      localRateWindows.set(bucketKey, entry);
+    }
+    entry.count += 1;
 
-    res.setHeader("X-RateLimit-Limit", String(result.limit));
-    res.setHeader("X-RateLimit-Remaining", String(result.remaining));
-    res.setHeader("X-RateLimit-Reset", String(Math.ceil(result.resetAtMs / 1000)));
+    const allowed = entry.count <= effectiveLimit;
+    const remaining = Math.max(0, effectiveLimit - entry.count);
+    const retryAfterSec = allowed ? 0 : Math.max(1, Math.ceil((entry.resetAtMs - now) / 1000));
 
-    if (!result.allowed) {
-      res.setHeader("Retry-After", String(result.retryAfterSec));
+    res.setHeader("X-RateLimit-Limit", String(effectiveLimit));
+    res.setHeader("X-RateLimit-Remaining", String(remaining));
+    res.setHeader("X-RateLimit-Reset", String(Math.ceil(entry.resetAtMs / 1000)));
+
+    if (!allowed) {
+      res.setHeader("Retry-After", String(retryAfterSec));
       return res.status(429).json({
         success: false,
         error: "Too many requests. Please slow down and try again shortly.",
-        retryAfterSec: result.retryAfterSec,
+        retryAfterSec,
       });
     }
     return next();

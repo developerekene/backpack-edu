@@ -14,7 +14,6 @@ import {
   buildSitemapXml,
   renderPublicSsrHtml,
 } from "./src/lib/publicSeoAndAdsense";
-import { clusterBus, INSTANCE_ID } from "./server/clusterBus";
 import {
   attachOptionalAuth,
   requireAuth,
@@ -26,6 +25,8 @@ import {
   type AuthenticatedRequest,
 } from "./server/security";
 import { ByteBoundedLruCache, AsyncSemaphore } from "./server/resourceGuard";
+
+const INSTANCE_ID = `bp_${process.pid}_${crypto.randomBytes(4).toString("hex")}`;
 
 const execFileAsync = promisify(execFile);
 
@@ -94,7 +95,7 @@ app.use(
 );
 app.use("/api", attachOptionalAuth);
 
-// Tiered distributed rate limiters (Redis-backed across instances when REDIS_URL is set)
+// Tiered rate limiters
 const apiGeneralLimiter = createRateLimiter({ name: "api-gen", limit: 240, authenticatedLimit: 600, windowSec: 60 });
 const apiFinancialLimiter = createRateLimiter({ name: "api-fin", limit: 30, authenticatedLimit: 60, windowSec: 60 });
 const apiHeavyComputeLimiter = createRateLimiter({ name: "api-cpu", limit: 25, authenticatedLimit: 60, windowSec: 60 });
@@ -279,13 +280,8 @@ app.get(["/api/paystack/banks", "/api/banks"], async (req, res) => {
   }
 });
 
-// --- Keep-Alive Ping for KeySafe Render Gateway (leader-locked across instances) ---
+// --- Keep-Alive Ping for KeySafe Render Gateway ---
 async function pingRenderGateway() {
-  if (String(process.env.ENABLE_KEYSAFE_KEEPALIVE || "true").toLowerCase() === "false") {
-    return;
-  }
-  const acquired = await clusterBus.tryAcquireLeaderLock("keysafe_keepalive", 150);
-  if (!acquired) return;
   fetch(`${KEYSAFE_PROXY_BASE}/subaccount`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1072,7 +1068,6 @@ interface ServerPayrollRun {
 const payrollRunLedger = new Map<string, ServerPayrollRun>();
 const splitCodeToRunRef = new Map<string, string>();
 const dvaAccountToRunRef = new Map<string, string>();
-const PAYROLL_TTL_SEC = 14 * 24 * 3600; // 14 days shared across instances
 
 const savePayrollRunShared = (
   reference: string,
@@ -1084,48 +1079,24 @@ const savePayrollRunShared = (
     const oldest = payrollRunLedger.keys().next().value;
     if (oldest && oldest !== reference) payrollRunLedger.delete(oldest);
   }
-  void clusterBus.setJson(`payroll:run:${reference}`, run, PAYROLL_TTL_SEC);
   if (extras?.splitCode) {
     splitCodeToRunRef.set(extras.splitCode, reference);
-    void clusterBus.setJson(`payroll:split:${extras.splitCode}`, reference, PAYROLL_TTL_SEC);
   }
   if (extras?.dvaAccount) {
     dvaAccountToRunRef.set(extras.dvaAccount, reference);
-    void clusterBus.setJson(`payroll:dva:${extras.dvaAccount}`, reference, PAYROLL_TTL_SEC);
   }
 };
 
 const getPayrollRunShared = async (reference: string): Promise<ServerPayrollRun | undefined> => {
-  const local = payrollRunLedger.get(reference);
-  if (local) return local;
-  const remote = await clusterBus.getJson<ServerPayrollRun>(`payroll:run:${reference}`);
-  if (remote) {
-    payrollRunLedger.set(reference, remote);
-    return remote;
-  }
-  return undefined;
+  return payrollRunLedger.get(reference);
 };
 
 const getPayrollRefBySplitShared = async (splitCode: string): Promise<string | undefined> => {
-  const local = splitCodeToRunRef.get(splitCode);
-  if (local) return local;
-  const remote = await clusterBus.getJson<string>(`payroll:split:${splitCode}`);
-  if (remote) {
-    splitCodeToRunRef.set(splitCode, remote);
-    return remote;
-  }
-  return undefined;
+  return splitCodeToRunRef.get(splitCode);
 };
 
 const getPayrollRefByDvaShared = async (dvaAccount: string): Promise<string | undefined> => {
-  const local = dvaAccountToRunRef.get(dvaAccount);
-  if (local) return local;
-  const remote = await clusterBus.getJson<string>(`payroll:dva:${dvaAccount}`);
-  if (remote) {
-    dvaAccountToRunRef.set(dvaAccount, remote);
-    return remote;
-  }
-  return undefined;
+  return dvaAccountToRunRef.get(dvaAccount);
 };
 
 const buildDigitalPayslips = (
@@ -1856,7 +1827,7 @@ app.post("/api/paystack/payroll/initialize", requireAuth, async (req, res) => {
 // --- 5d. POST /api/paystack/webhook ---
 // Listens for charge.success events from Paystack, verifies HMAC-SHA512 signature
 // (or independently verifies transaction reference with Paystack/KeySafe if webhook secret is unset),
-// marks payroll runs confirmed across all cluster instances, and automatically issues digital payslips.
+// marks payroll runs confirmed, and automatically issues digital payslips.
 app.post("/api/paystack/webhook", async (req, res) => {
   try {
     const authReq = req as AuthenticatedRequest;
@@ -2686,18 +2657,51 @@ app.post("/api/livekit/short-link", (req, res) => {
     updatedAt: Date.now(),
   };
   shortLiveLinkRegistry.set(cleanCode, record);
-  void clusterBus.setJson(`shortlink:${cleanCode}`, record, 30 * 24 * 3600);
+  const fsDocId = `__shortlink_${cleanCode.slice(0, 64)}`;
+  void fetch(
+    `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIRESTORE_PROJECT_ID)}/databases/(default)/documents/webrtc_rooms/${encodeURIComponent(fsDocId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      signal: AbortSignal.timeout(4000),
+      body: JSON.stringify({
+        fields: {
+          payloadJson: { stringValue: JSON.stringify(record) },
+          updatedAt: { integerValue: String(record.updatedAt) },
+        },
+      }),
+    },
+  ).catch(() => {});
   return res.json({ success: true, record });
 });
 
 app.get("/api/livekit/short-link/:code", async (req, res) => {
   const cleanCode = String(req.params.code || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
   let record = shortLiveLinkRegistry.get(cleanCode);
-  if (!record) {
-    const remote = await clusterBus.getJson<ShortLiveLinkRecord>(`shortlink:${cleanCode}`);
-    if (remote) {
-      shortLiveLinkRegistry.set(cleanCode, remote);
-      record = remote;
+  if (!record && cleanCode) {
+    try {
+      const fsDocId = `__shortlink_${cleanCode.slice(0, 64)}`;
+      const fsRes = await fetch(
+        `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIRESTORE_PROJECT_ID)}/databases/(default)/documents/webrtc_rooms/${encodeURIComponent(fsDocId)}`,
+        {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          signal: AbortSignal.timeout(4000),
+        },
+      );
+      if (fsRes.ok) {
+        const doc = (await fsRes.json().catch(() => null)) as {
+          fields?: { payloadJson?: { stringValue?: string } };
+        } | null;
+        const raw = doc?.fields?.payloadJson?.stringValue;
+        if (raw) {
+          const parsed = JSON.parse(raw) as ShortLiveLinkRecord;
+          shortLiveLinkRegistry.set(cleanCode, parsed);
+          record = parsed;
+        }
+      }
+    } catch {
+      /* ignore Firestore read fallback errors */
     }
   }
   if (!record) {
@@ -2980,7 +2984,7 @@ const getAllRoomWaitingEntries = (room: string): ServerWaitingParticipant[] => {
   return Array.from(waiting.values()).sort((a, b) => a.requestedAt - b.requestedAt);
 };
 
-const broadcastRoomEventLocal = (
+const broadcastRoomEvent = (
   room: string,
   payload: Record<string, unknown>,
   excludePeerId?: string,
@@ -2992,115 +2996,6 @@ const broadcastRoomEventLocal = (
     writeSseEvent(client.res, payload);
   }
 };
-
-const broadcastRoomEvent = (
-  room: string,
-  payload: Record<string, unknown>,
-  excludePeerId?: string,
-) => {
-  broadcastRoomEventLocal(room, payload, excludePeerId);
-  clusterBus.publish("room:sse", { room, payload, excludePeerId });
-};
-
-// Subscribe to cross-instance SSE broadcasts so rooms span any number of server replicas
-clusterBus.subscribe<{
-  room: string;
-  payload: Record<string, unknown>;
-  excludePeerId?: string;
-}>("room:sse", ({ room, payload, excludePeerId }) => {
-  if (!room || !payload) return;
-  broadcastRoomEventLocal(room, payload, excludePeerId);
-});
-
-clusterBus.subscribe<{
-  room: string;
-  senderId?: string;
-}>("room:closed", ({ room, senderId }) => {
-  if (!room) return;
-  closeWebRtcRoom(room, senderId, true);
-});
-
-clusterBus.subscribe<{
-  roomMeta?: Record<string, { status: "active" | "ended" | "empty"; startedAt: number; endedAt?: number; updatedAt: number; lastHostSeenAt?: number; isEventRoom?: boolean }>;
-  activeEntityRooms?: Record<string, string>;
-  liveKitRooms?: string[];
-  admittedWaiting?: Record<string, ServerWaitingParticipant[]>;
-}>("room:state_sync", (snapshot) => {
-  if (!snapshot) return;
-  if (snapshot.roomMeta) {
-    for (const [rm, meta] of Object.entries(snapshot.roomMeta)) {
-      const existing = roomMetaMap.get(rm);
-      if (!existing || meta.updatedAt >= existing.updatedAt) {
-        roomMetaMap.set(rm, meta);
-      }
-    }
-  }
-  if (snapshot.activeEntityRooms) {
-    for (const [k, v] of Object.entries(snapshot.activeEntityRooms)) {
-      if (roomMetaMap.get(v)?.status === "active") {
-        activeEntityRoomMap.set(k, v);
-      }
-    }
-  }
-  if (Array.isArray(snapshot.liveKitRooms)) {
-    for (const rm of snapshot.liveKitRooms) {
-      if (roomMetaMap.get(rm)?.status === "active") {
-        liveKitActiveRooms.add(rm);
-      }
-    }
-  }
-  if (snapshot.admittedWaiting) {
-    for (const [rm, entries] of Object.entries(snapshot.admittedWaiting)) {
-      let map = roomWaitingMap.get(rm);
-      if (!map) {
-        map = new Map<string, ServerWaitingParticipant>();
-        roomWaitingMap.set(rm, map);
-      }
-      for (const entry of entries) {
-        if (entry?.userId && !map.has(entry.userId)) {
-          map.set(entry.userId, entry);
-        }
-      }
-    }
-  }
-});
-
-// Hydrate shared room/blog/report state from Redis on startup for multi-instance replicas
-void (async () => {
-  const remoteRoomState = await clusterBus.getJson<{
-    roomMeta?: Record<string, { status: "active" | "ended" | "empty"; startedAt: number; endedAt?: number; updatedAt: number; lastHostSeenAt?: number; isEventRoom?: boolean }>;
-    activeEntityRooms?: Record<string, string>;
-    liveKitRooms?: string[];
-    admittedWaiting?: Record<string, ServerWaitingParticipant[]>;
-  }>("rooms:state");
-  if (remoteRoomState?.roomMeta) {
-    for (const [rm, meta] of Object.entries(remoteRoomState.roomMeta)) {
-      const existing = roomMetaMap.get(rm);
-      if (!existing || meta.updatedAt >= existing.updatedAt) {
-        roomMetaMap.set(rm, meta);
-      }
-    }
-    if (remoteRoomState.activeEntityRooms) {
-      for (const [k, v] of Object.entries(remoteRoomState.activeEntityRooms)) {
-        if (roomMetaMap.get(v)?.status === "active") activeEntityRoomMap.set(k, v);
-      }
-    }
-    if (Array.isArray(remoteRoomState.liveKitRooms)) {
-      for (const rm of remoteRoomState.liveKitRooms) {
-        if (roomMetaMap.get(rm)?.status === "active") liveKitActiveRooms.add(rm);
-      }
-    }
-    if (remoteRoomState.admittedWaiting) {
-      for (const [rm, list] of Object.entries(remoteRoomState.admittedWaiting)) {
-        const map = roomWaitingMap.get(rm) || new Map<string, ServerWaitingParticipant>();
-        for (const entry of list) {
-          if (entry?.userId) map.set(entry.userId, entry);
-        }
-        if (map.size > 0) roomWaitingMap.set(rm, map);
-      }
-    }
-  }
-})();
 
 const hasActiveHostInRoom = (room: string, isEventRoom?: boolean): boolean => {
   const roomMap = webrtcRooms.get(room);
@@ -3246,8 +3141,6 @@ const scheduleRoomStateFlush = () => {
         liveKitRooms: Array.from(liveKitActiveRooms),
         admittedWaiting,
       };
-      void clusterBus.setJson("rooms:state", snapshot, 12 * 3600);
-      clusterBus.publish("room:state_sync", snapshot);
       fs.writeFile(
         ROOM_STATE_CACHE_FILE,
         JSON.stringify(snapshot),
@@ -5068,7 +4961,7 @@ app.post("/api/webrtc/leave", (req, res) => {
   return res.json({ isRoomNowEmpty: false, remainingCount });
 });
 
-function closeWebRtcRoom(room: string, senderId?: string, fromCluster = false) {
+function closeWebRtcRoom(room: string, senderId?: string) {
   if (!room) return;
   const now = Date.now();
   const prev = roomMetaMap.get(room);
@@ -5087,16 +4980,13 @@ function closeWebRtcRoom(room: string, senderId?: string, fromCluster = false) {
     updatedAt: now,
     isEventRoom: prev?.isEventRoom,
   });
-  if (!fromCluster) {
-    scheduleRoomStateFlush();
-    clusterBus.publish("room:closed", { room, senderId });
-    void writeFirestoreRoomStatus(room, {
-      status: "ended",
-      startedAt: prev?.startedAt || now,
-      endedAt: now,
-      updatedAt: now,
-    });
-  }
+  scheduleRoomStateFlush();
+  void writeFirestoreRoomStatus(room, {
+    status: "ended",
+    startedAt: prev?.startedAt || now,
+    endedAt: now,
+    updatedAt: now,
+  });
 
   if (webrtcRooms.has(room)) {
     const roomMap = webrtcRooms.get(room)!;
@@ -7027,8 +6917,6 @@ try {
 }
 
 const flushServerBlogPosts = () => {
-  void clusterBus.setJson("blog:posts", serverBlogPosts, 0);
-  clusterBus.publish("blog:sync", serverBlogPosts);
   try {
     fs.writeFile(BLOG_STORE_FILE, JSON.stringify(serverBlogPosts), () => {});
   } catch {
@@ -7037,33 +6925,12 @@ const flushServerBlogPosts = () => {
 };
 
 const flushServerAbuseReports = () => {
-  void clusterBus.setJson("abuse:reports", serverAbuseReports, 0);
-  clusterBus.publish("reports:sync", serverAbuseReports);
   try {
     fs.writeFile(REPORTS_STORE_FILE, JSON.stringify(serverAbuseReports), () => {});
   } catch {
     /* ignore */
   }
 };
-
-clusterBus.subscribe<ServerBlogPost[]>("blog:sync", (posts) => {
-  if (Array.isArray(posts)) serverBlogPosts = posts;
-});
-
-clusterBus.subscribe<ServerAbuseReport[]>("reports:sync", (reports) => {
-  if (Array.isArray(reports)) serverAbuseReports = reports;
-});
-
-void (async () => {
-  const remoteBlog = await clusterBus.getJson<ServerBlogPost[]>("blog:posts");
-  if (Array.isArray(remoteBlog) && remoteBlog.length > 0) {
-    serverBlogPosts = remoteBlog;
-  }
-  const remoteReports = await clusterBus.getJson<ServerAbuseReport[]>("abuse:reports");
-  if (Array.isArray(remoteReports)) {
-    serverAbuseReports = remoteReports;
-  }
-})();
 
 app.get("/api/blog/posts", (req, res) => {
   const authUser = (req as AuthenticatedRequest).authUser;
@@ -7624,14 +7491,11 @@ app.get("/api/health", (_req, res) => {
   for (const roomMap of webrtcRooms.values()) {
     activeSseClients += roomMap.size;
   }
-  const cluster = clusterBus.getStatus();
   res.json({
     status: isShuttingDown ? "draining" : "ok",
     gateway: KEYSAFE_PROXY_BASE,
     mode: "live",
     instanceId: INSTANCE_ID,
-    clusterMode: cluster.mode,
-    redisConnected: cluster.connected,
     activeRooms: webrtcRooms.size,
     activeSseClients,
     workers: {
@@ -7647,11 +7511,7 @@ app.get("/api/health/ready", (_req, res) => {
   if (isShuttingDown) {
     return res.status(503).json({ ready: false, reason: "shutting_down" });
   }
-  const cluster = clusterBus.getStatus();
-  if (cluster.configured && !cluster.connected) {
-    return res.status(503).json({ ready: false, reason: "redis_connecting", instanceId: INSTANCE_ID });
-  }
-  return res.json({ ready: true, instanceId: INSTANCE_ID, clusterMode: cluster.mode });
+  return res.json({ ready: true, instanceId: INSTANCE_ID });
 });
 
 // Ensure unmatched /api/* endpoints return JSON instead of falling through to SPA HTML
@@ -7763,9 +7623,7 @@ async function startServer() {
   }
 
   const server = app.listen(PORT, "0.0.0.0", () => {
-    console.log(
-      `Backpack Server [${INSTANCE_ID}] running on http://0.0.0.0:${PORT} (${clusterBus.getStatus().mode})`,
-    );
+    console.log(`Backpack Server [${INSTANCE_ID}] running on http://0.0.0.0:${PORT}`);
   });
   server.keepAliveTimeout = 65000;
   server.headersTimeout = 66000;
@@ -7777,7 +7635,7 @@ async function startServer() {
     clearInterval(keepAliveGatewayTimer);
     clearInterval(memorySweeperTimer);
 
-    // Close open SSE streams cleanly so clients reconnect immediately to healthy replicas
+    // Close open SSE streams cleanly so clients reconnect immediately
     for (const roomMap of webrtcRooms.values()) {
       for (const peer of roomMap.values()) {
         try {
@@ -7797,7 +7655,6 @@ async function startServer() {
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
     });
-    await clusterBus.shutdown();
     process.exit(0);
   };
 
