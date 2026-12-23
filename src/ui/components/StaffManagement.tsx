@@ -100,9 +100,9 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({
     () => [...FULL_INSTITUTION_ADMIN_PERMISSIONS],
   );
 
-  // Load registered users from Firestore when modal opens
+  // Reuse AppContext allUsers cache first; only fall back to Firestore if empty
   useEffect(() => {
-    if (!showAddModal) return;
+    if (!showAddModal || allUsers.length > 0) return;
     let active = true;
     const loadRegisteredUsers = async () => {
       setLoadingUsers(true);
@@ -136,7 +136,7 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({
     return () => {
       active = false;
     };
-  }, [showAddModal, currentUser?.id]);
+  }, [showAddModal, currentUser?.id, allUsers.length]);
 
   // Combined directory of registered platform users
   const platformUsers = useMemo(() => {

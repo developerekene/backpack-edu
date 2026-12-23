@@ -53,7 +53,13 @@ import {
   Flag,
   Star,
   GraduationCap,
+  TrendingUp,
 } from "lucide-react";
+import { PerformanceTelemetryPanel } from "../components/PerformanceTelemetryPanel";
+import {
+  buildCourseClassTelemetry,
+  buildCourseStudentTelemetry,
+} from "../../lib/performanceTelemetry";
 import { PublicCourseDetails } from "../components/PublicCourseDetails";
 import { EditCourseDetailsModal } from "../components/EditCourseDetailsModal";
 import { LiveKitCall } from "../components/LiveKitCall";
@@ -101,6 +107,7 @@ import {
   formatShortYmd,
   getEffectiveCourseAdmissionState,
 } from "../../lib/admissionPolicy";
+import { dispatchFeedbackPrompt } from "../../lib/testimonials";
 
 const CourseDetails = () => {
   const { courseId } = useParams();
@@ -128,6 +135,9 @@ const CourseDetails = () => {
     approveCourse,
     rejectCourse,
     addCourseReview,
+    assessments,
+    submissions,
+    allUsers,
   } = useAppContext();
   const { currentUser } = useAuth();
   
@@ -159,6 +169,7 @@ const CourseDetails = () => {
     | "lunch"
     | "people"
     | "assessments"
+    | "telemetry"
     | "schedule"
     | "attendance"
     | "certificate"
@@ -180,6 +191,7 @@ const CourseDetails = () => {
         "lunch",
         "people",
         "assessments",
+        "telemetry",
         "schedule",
         "attendance",
         "certificate",
@@ -830,6 +842,13 @@ const CourseDetails = () => {
         }
       }
     }
+    if (!canStartVideoCall && course && currentUser) {
+      dispatchFeedbackPrompt({
+        kind: "course_review",
+        courseId: course.id,
+        courseTitle: course.title,
+      });
+    }
   };
 
   const handleEndCall = useCallback(async () => {
@@ -907,12 +926,21 @@ const CourseDetails = () => {
     } catch (err) {
       console.warn("Notice updating live class events on call end:", err);
     }
+    if (canStartVideoCall && currentUser) {
+      dispatchFeedbackPrompt({
+        kind: "platform_testimonial",
+        context: "class_ended",
+        sessionTitle: course?.title,
+      });
+    }
   }, [
     activeCallRoomName,
     liveCallActiveEvent,
     activeCall,
     courseId,
-    currentUser?.id,
+    course?.title,
+    canStartVideoCall,
+    currentUser,
     setScheduleEvents,
     navigate,
     location.pathname,
@@ -1990,6 +2018,13 @@ const CourseDetails = () => {
           {isStudent ? "Transcripts" : "Assessments"}
         </button>
         <button
+          onClick={() => setActiveTab("telemetry")}
+          className={`pb-3 font-semibold text-sm flex items-center transition-colors whitespace-nowrap cursor-pointer font-heading border-b-2 ${activeTab === "telemetry" ? "text-[#0078d4] dark:text-[#04a4ec] border-[#0078d4] dark:border-[#04a4ec]" : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 border-transparent"}`}
+        >
+          <TrendingUp className={`w-4 h-4 mr-1.5 ${activeTab === "telemetry" ? "text-[#0078d4] dark:text-[#04a4ec]" : "text-slate-400"}`} />{" "}
+          Growth &amp; Telemetry
+        </button>
+        <button
           onClick={() => setActiveTab("schedule")}
           className={`pb-3 font-semibold text-sm flex items-center transition-colors whitespace-nowrap cursor-pointer font-heading border-b-2 ${activeTab === "schedule" ? "text-[#0078d4] dark:text-[#04a4ec] border-[#0078d4] dark:border-[#04a4ec]" : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 border-transparent"}`}
         >
@@ -2469,6 +2504,87 @@ const CourseDetails = () => {
                 <CourseAssessments courseId={course.id} isStudent={isStudent} />
               </div>
             )}
+
+            {activeTab === "telemetry" && (() => {
+              const courseAssessments = assessments.filter((a) => a.courseId === course.id);
+              const courseSubmissions = submissions.filter((s) => s.courseId === course.id);
+              const institutionName =
+                actualCourseOrg?.name || course.instructorName || "Backpack Academy";
+              const telemetryOwnerId =
+                actualCourseOrg?.ownerId ||
+                actualCourseOrg?.id ||
+                course.instructorId ||
+                course.createdBy ||
+                currentUser?.id ||
+                "backpack";
+
+              if (isStudent && currentUser) {
+                const studentTelemetry = buildCourseStudentTelemetry({
+                  studentId: currentUser.id,
+                  studentName: currentUser.name || currentUser.email || "Student",
+                  courses: [course],
+                  assessments: courseAssessments,
+                  submissions: courseSubmissions,
+                });
+                return (
+                  <div className="animate-in fade-in">
+                    <PerformanceTelemetryPanel
+                      mode="student"
+                      studentReport={studentTelemetry}
+                      institutionName={institutionName}
+                      ownerId={telemetryOwnerId}
+                      issuedBy={course.instructorName || institutionName}
+                      scopeLabel={course.title}
+                    />
+                  </div>
+                );
+              }
+
+              const rosterMap = new Map<string, string>();
+              enrollmentRequests
+                .filter((r) => r.courseId === course.id && r.status === "approved")
+                .forEach((r) => {
+                  const sid = r.userId || r.studentId;
+                  if (sid) rosterMap.set(sid, r.userName || r.userEmail || "Student");
+                });
+              orgMembers
+                .filter((m) => m.role === "student" && m.courseIds?.includes(course.id))
+                .forEach((m) => {
+                  const sid = m.userId || m.id;
+                  if (sid && !rosterMap.has(sid)) {
+                    rosterMap.set(sid, m.name || m.email || "Student");
+                  }
+                });
+              allUsers.forEach((u) => {
+                if (u.id && rosterMap.has(u.id) && rosterMap.get(u.id) === "Student") {
+                  rosterMap.set(u.id, u.name || u.email || "Student");
+                }
+              });
+
+              const classTelemetry = buildCourseClassTelemetry({
+                scopeTitle: course.title,
+                courses: [course],
+                assessments: courseAssessments,
+                submissions: courseSubmissions,
+                rosterStudents: Array.from(rosterMap.entries()).map(([id, name]) => ({
+                  id,
+                  name,
+                })),
+              });
+
+              return (
+                <div className="animate-in fade-in">
+                  <PerformanceTelemetryPanel
+                    mode="instructor"
+                    classSummary={classTelemetry}
+                    institutionName={institutionName}
+                    ownerId={telemetryOwnerId}
+                    issuedBy={currentUser?.name || course.instructorName || institutionName}
+                    scopeLabel={course.title}
+                  />
+                </div>
+              );
+            })()}
             
             {activeTab === "certificate" && (
               <div className="animate-in fade-in">

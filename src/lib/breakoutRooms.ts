@@ -1,4 +1,5 @@
 import { normalizeLiveRoomName } from './liveClass';
+import { getFirebaseAuthHeaders } from './authFetch';
 
 export const MAX_BREAKOUT_ROOMS = 20;
 
@@ -330,9 +331,10 @@ export function saveLocalBreakoutPreAssign(
 }
 
 async function postBreakoutJson<T>(url: string, body: Record<string, unknown>): Promise<T> {
+  const authHeaders = await getFirebaseAuthHeaders(false);
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...authHeaders },
     body: JSON.stringify(body),
   });
   const data = (await res.json().catch(() => ({}))) as T & { success?: boolean; error?: string };

@@ -19,6 +19,7 @@ import {
   Send,
   Settings2,
   ShieldCheck,
+  TrendingUp,
   Unlock,
   UserPlus,
   Users,
@@ -74,6 +75,8 @@ import {
   getUserHigherEducationOrgs,
   isHigherEducationOrg,
 } from "../../lib/academicSetup";
+import { PerformanceTelemetryPanel } from "../components/PerformanceTelemetryPanel";
+import { buildHigherHubTelemetry } from "../../lib/performanceTelemetry";
 
 type HubTab =
   | "registration"
@@ -81,6 +84,7 @@ type HubTab =
   | "scores"
   | "broadsheet"
   | "transcripts"
+  | "telemetry"
   | "registry";
 
 const createFeePaymentReceipt = (
@@ -285,6 +289,7 @@ export const HigherEducationHubPage: React.FC = () => {
         "scores",
         "broadsheet",
         "transcripts",
+        "telemetry",
         "registry",
       ].includes(initialTabParam)
       ? initialTabParam
@@ -1371,6 +1376,12 @@ export const HigherEducationHubPage: React.FC = () => {
                 id: "transcripts" as HubTab,
                 label: "Results, Transcripts & Degree",
                 icon: Award,
+                show: true,
+              },
+              {
+                id: "telemetry" as HubTab,
+                label: "Growth & Telemetry",
+                icon: TrendingUp,
                 show: true,
               },
               {
@@ -3364,6 +3375,81 @@ export const HigherEducationHubPage: React.FC = () => {
               />
             </div>
           )}
+
+          {/* Performance Telemetry & Multi-Semester Growth Curves */}
+          {activeTab === "telemetry" && (() => {
+            const mergedDocsMap = new Map<string, HigherSemesterResultDoc>();
+            allSemesterDocs.forEach((d) => {
+              if (d?.id) mergedDocsMap.set(d.id, d);
+            });
+            if (semesterDoc?.id) {
+              mergedDocsMap.set(semesterDoc.id, semesterDoc);
+            }
+            const scopedDocs = Array.from(mergedDocsMap.values()).filter(
+              (d) => !activeProgram || !d.programId || d.programId === activeProgram.id,
+            );
+            const scopeLabel = [
+              activeProgram?.name,
+              activeDept?.name,
+              activeSession?.name,
+            ]
+              .filter(Boolean)
+              .join(" · ") || institutionName;
+            const rosterStudents = (config.students || [])
+              .filter((s) => !activeProgram || s.programId === activeProgram.id)
+              .map((s) => ({
+                id: s.id,
+                name: s.name || s.matricNo || "Student",
+              }));
+
+            const summary = buildHigherHubTelemetry({
+              scopeTitle: scopeLabel,
+              semesterDocs: scopedDocs,
+              rosterStudents,
+              studentFilterId: roleInfo.isStudent ? activeStudent?.id : undefined,
+            });
+
+            if (roleInfo.isStudent) {
+              const ownReport =
+                summary.students.find((s) => s.studentId === activeStudent?.id) ||
+                summary.students[0] || {
+                  studentId: activeStudent?.id || myUid || "student",
+                  studentName:
+                    activeStudent?.name || currentUser?.name || "Student",
+                  overallAverage: null,
+                  growthDelta: null,
+                  strongestSubject: null,
+                  totalGradedCount: 0,
+                  subjectMatters: [],
+                  cycles: [],
+                  subjectStrengths: [],
+                  subjectSummaries: [],
+                  earlyWarnings: [],
+                  records: [],
+                };
+              return (
+                <PerformanceTelemetryPanel
+                  mode="student"
+                  studentReport={ownReport}
+                  institutionName={institutionName}
+                  ownerId={orgOwnerId || activeOrg.id}
+                  issuedBy={institutionName}
+                  scopeLabel={scopeLabel}
+                />
+              );
+            }
+
+            return (
+              <PerformanceTelemetryPanel
+                mode="instructor"
+                classSummary={summary}
+                institutionName={institutionName}
+                ownerId={orgOwnerId || activeOrg.id}
+                issuedBy={currentUser?.name || institutionName}
+                scopeLabel={scopeLabel}
+              />
+            );
+          })()}
         </>
       )}
     </div>

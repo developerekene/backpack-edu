@@ -214,14 +214,114 @@ export function getEmbedVideoUrl(url: string): string | null {
   return null;
 }
 
+const ALLOWED_BLOG_TAGS = new Set([
+  "p",
+  "br",
+  "strong",
+  "b",
+  "em",
+  "i",
+  "u",
+  "s",
+  "del",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "ul",
+  "ol",
+  "li",
+  "blockquote",
+  "pre",
+  "code",
+  "a",
+  "img",
+  "hr",
+  "span",
+  "div",
+  "sub",
+  "sup",
+  "table",
+  "thead",
+  "tbody",
+  "tr",
+  "th",
+  "td",
+  "figure",
+  "figcaption",
+]);
+
+const VOID_BLOG_TAGS = new Set(["br", "hr", "img"]);
+
+const STRIP_WITH_CONTENT_TAGS = new Set([
+  "script",
+  "style",
+  "iframe",
+  "object",
+  "embed",
+  "svg",
+  "math",
+  "form",
+  "input",
+  "button",
+  "textarea",
+  "select",
+  "link",
+  "meta",
+  "base",
+  "template",
+  "noscript",
+]);
+
+const escapeHtmlText = (input: string): string =>
+  input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+export function isSafeBlogUrl(rawUrl: string, allowDataImage = false): boolean {
+  const cleaned = Array.from(rawUrl)
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code > 32 && code !== 127;
+    })
+    .join("")
+    .trim();
+  if (!cleaned) return false;
+  if (cleaned.startsWith("#")) return true;
+  if (cleaned.startsWith("/") && !cleaned.startsWith("//")) return true;
+  const lower = cleaned.toLowerCase();
+  if (allowDataImage && /^data:image\/(png|jpe?g|gif|webp);base64,/i.test(cleaned)) {
+    return true;
+  }
+  if (
+    lower.startsWith("https://") ||
+    lower.startsWith("http://") ||
+    lower.startsWith("mailto:")
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function plainTextFromHtml(raw: string): string {
   if (!raw) return "";
-  if (typeof document !== "undefined") {
-    const div = document.createElement("div");
-    div.innerHTML = raw;
-    return (div.textContent || div.innerText || "").trim();
+  if (typeof DOMParser !== "undefined") {
+    const parsed = new DOMParser().parseFromString(raw, "text/html");
+    parsed
+      .querySelectorAll("script, style, noscript, iframe, object, embed, svg, math")
+      .forEach((el) => el.remove());
+    return (parsed.body?.textContent || "").replace(/\s+/g, " ").trim();
   }
-  return raw.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  return raw
+    .replace(/<(script|style|noscript|iframe|object|embed|svg|math)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export function estimateReadingTime(rawContent: string): string {
@@ -231,24 +331,149 @@ export function estimateReadingTime(rawContent: string): string {
   return `${mins} min read`;
 }
 
+const sanitizeNodeBrowser = (node: Node, targetDoc: Document): Node | null => {
+  if (node.nodeType === 3) {
+    return targetDoc.createTextNode(node.textContent || "");
+  }
+  if (node.nodeType !== 1) return null;
+
+  const sourceEl = node as Element;
+  const tag = sourceEl.tagName.toLowerCase();
+
+  if (STRIP_WITH_CONTENT_TAGS.has(tag)) {
+    return null;
+  }
+
+  if (!ALLOWED_BLOG_TAGS.has(tag)) {
+    const fragment = targetDoc.createDocumentFragment();
+    Array.from(sourceEl.childNodes).forEach((child) => {
+      const cleanChild = sanitizeNodeBrowser(child, targetDoc);
+      if (cleanChild) fragment.appendChild(cleanChild);
+    });
+    return fragment;
+  }
+
+  const cleanEl = targetDoc.createElement(tag);
+
+  if (tag === "a") {
+    const href = (sourceEl.getAttribute("href") || "").trim();
+    if (isSafeBlogUrl(href, false)) {
+      cleanEl.setAttribute("href", href);
+      if (/^https?:\/\//i.test(href)) {
+        cleanEl.setAttribute("target", "_blank");
+        cleanEl.setAttribute("rel", "noopener noreferrer");
+      }
+    }
+    const title = (sourceEl.getAttribute("title") || "").trim();
+    if (title) cleanEl.setAttribute("title", title);
+  } else if (tag === "img") {
+    const src = (sourceEl.getAttribute("src") || "").trim();
+    if (!isSafeBlogUrl(src, true)) {
+      return null;
+    }
+    cleanEl.setAttribute("src", src);
+    const alt = sourceEl.getAttribute("alt");
+    if (alt !== null) cleanEl.setAttribute("alt", alt);
+    const title = (sourceEl.getAttribute("title") || "").trim();
+    if (title) cleanEl.setAttribute("title", title);
+  } else if (tag === "td" || tag === "th") {
+    const colspan = sourceEl.getAttribute("colspan");
+    const rowspan = sourceEl.getAttribute("rowspan");
+    if (colspan && /^\d{1,2}$/.test(colspan)) cleanEl.setAttribute("colspan", colspan);
+    if (rowspan && /^\d{1,2}$/.test(rowspan)) cleanEl.setAttribute("rowspan", rowspan);
+  }
+
+  if (!VOID_BLOG_TAGS.has(tag)) {
+    Array.from(sourceEl.childNodes).forEach((child) => {
+      const cleanChild = sanitizeNodeBrowser(child, targetDoc);
+      if (cleanChild) cleanEl.appendChild(cleanChild);
+    });
+  }
+
+  return cleanEl;
+};
+
+const extractAttribute = (attrString: string, attrName: string): string => {
+  const re = new RegExp(
+    `(?:^|\\s)${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>` + "`" + `]+))`,
+    "i",
+  );
+  const match = attrString.match(re);
+  if (!match) return "";
+  return (match[1] ?? match[2] ?? match[3] ?? "").trim();
+};
+
+const sanitizeBlogHtmlFallback = (raw: string): string => {
+  let working = raw.replace(/<!--[\s\S]*?-->/g, "");
+  for (const dangerousTag of STRIP_WITH_CONTENT_TAGS) {
+    const blockRe = new RegExp(
+      `<${dangerousTag}\\b[^>]*>[\\s\\S]*?<\\/${dangerousTag}\\s*>`,
+      "gi",
+    );
+    const openOnlyRe = new RegExp(`<${dangerousTag}\\b[^>]*\\/?>`, "gi");
+    working = working.replace(blockRe, "").replace(openOnlyRe, "");
+  }
+
+  return working.replace(/<(\/?)([a-z][a-z0-9-]*)([^>]*)>/gi, (_full, slash, rawTag, attrs) => {
+    const tag = String(rawTag).toLowerCase();
+    if (!ALLOWED_BLOG_TAGS.has(tag)) return "";
+    if (slash) {
+      return VOID_BLOG_TAGS.has(tag) ? "" : `</${tag}>`;
+    }
+
+    const cleanAttrs: string[] = [];
+    if (tag === "a") {
+      const href = extractAttribute(attrs, "href");
+      if (isSafeBlogUrl(href, false)) {
+        cleanAttrs.push(`href="${escapeHtmlText(href)}"`);
+        if (/^https?:\/\//i.test(href)) {
+          cleanAttrs.push(`target="_blank"`, `rel="noopener noreferrer"`);
+        }
+      }
+      const title = extractAttribute(attrs, "title");
+      if (title) cleanAttrs.push(`title="${escapeHtmlText(title)}"`);
+    } else if (tag === "img") {
+      const src = extractAttribute(attrs, "src");
+      if (!isSafeBlogUrl(src, true)) return "";
+      cleanAttrs.push(`src="${escapeHtmlText(src)}"`);
+      const alt = extractAttribute(attrs, "alt");
+      if (alt) cleanAttrs.push(`alt="${escapeHtmlText(alt)}"`);
+      const title = extractAttribute(attrs, "title");
+      if (title) cleanAttrs.push(`title="${escapeHtmlText(title)}"`);
+    } else if (tag === "td" || tag === "th") {
+      const colspan = extractAttribute(attrs, "colspan");
+      const rowspan = extractAttribute(attrs, "rowspan");
+      if (colspan && /^\d{1,2}$/.test(colspan)) cleanAttrs.push(`colspan="${colspan}"`);
+      if (rowspan && /^\d{1,2}$/.test(rowspan)) cleanAttrs.push(`rowspan="${rowspan}"`);
+    }
+
+    const attrSuffix = cleanAttrs.length ? ` ${cleanAttrs.join(" ")}` : "";
+    return VOID_BLOG_TAGS.has(tag) ? `<${tag}${attrSuffix} />` : `<${tag}${attrSuffix}>`;
+  });
+};
+
 export function sanitizeBlogHtml(raw: string): string {
   if (!raw) return "";
-  // If plain text without HTML tags, convert newlines to paragraphs
+  // If plain text without HTML tags, escape and convert newlines to paragraphs
   const looksLikeHtml = /<\/?[a-z][\s\S]*>/i.test(raw);
   if (!looksLikeHtml) {
     return raw
       .split(/\n{2,}/)
-      .map((para) => `<p>${para.replace(/\n/g, "<br/>")}</p>`)
+      .map((para) => `<p>${escapeHtmlText(para).replace(/\n/g, "<br/>")}</p>`)
       .join("");
   }
 
-  return raw
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "")
-    .replace(/<style[\s\S]*?>[\s\S]*?<\/style>/gi, "")
-    .replace(/<iframe[\s\S]*?>[\s\S]*?<\/iframe>/gi, "")
-    .replace(/\son\w+\s*=\s*(['"]).*?\1/gi, "")
-    .replace(/\son\w+\s*=\s*[^\s>]+/gi, "")
-    .replace(/javascript:/gi, "");
+  if (typeof DOMParser !== "undefined" && typeof document !== "undefined") {
+    const parsed = new DOMParser().parseFromString(raw, "text/html");
+    const container = document.createElement("div");
+    Array.from(parsed.body.childNodes).forEach((child) => {
+      const cleanChild = sanitizeNodeBrowser(child, document);
+      if (cleanChild) container.appendChild(cleanChild);
+    });
+    return container.innerHTML;
+  }
+
+  return sanitizeBlogHtmlFallback(raw);
 }
 
 export const INITIAL_SAMPLE_POSTS: BlogPost[] = [

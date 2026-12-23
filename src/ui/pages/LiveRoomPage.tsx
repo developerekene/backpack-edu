@@ -58,6 +58,8 @@ import {
   isEventOrganizer,
   saveGuestIdentity,
 } from "../../lib/eventEligibility";
+import { verifyLiveCallInAdmission } from "../../lib/liveCallIn";
+import { dispatchFeedbackPrompt } from "../../lib/testimonials";
 import type { EventWaitingParticipant } from "../../types";
 
 export const LiveRoomPage: React.FC = () => {
@@ -95,6 +97,8 @@ export const LiveRoomPage: React.FC = () => {
     .toLowerCase()
     .replace(/[^a-z0-9]/g, "");
   const queryRole = searchParams.get("role") || "";
+  const queryCallInId = (searchParams.get("callInId") || "").trim();
+  const [callInVerifiedLocally, setCallInVerifiedLocally] = useState<boolean>(false);
   const queryIsSpeaker =
     queryRole.toLowerCase() === "speaker" ||
     queryRole.toLowerCase() === "guest_speaker" ||
@@ -187,6 +191,7 @@ export const LiveRoomPage: React.FC = () => {
 
   // Never drop users into a fabricated fallback room when an invite link or event/course ID fails to resolve
   const isUnresolvedSession =
+    !callInVerifiedLocally &&
     !isWaitingForEventHydration &&
     !matchedEvent &&
     !matchedCourse &&
@@ -628,9 +633,12 @@ export const LiveRoomPage: React.FC = () => {
   >({});
   const [waitingSearchQuery, setWaitingSearchQuery] = useState<string>("");
 
-  // Subscribe to real-time room status so non-hosts are gated until the host starts or restarts the session
+  // Subscribe to real-time room status so non-hosts are gated until the host starts or restarts the session.
+  // Once a non-host attendee is latched inside LiveKitCall, LiveKitCall syncs room-ended, moderators, and
+  // breakouts natively via Firestore + LiveKit DataChannel, so we close this Express SSE watcher socket.
   useEffect(() => {
     if (!canonicalRoomName) return;
+    if (!isHostUser && latchedInCallKey !== null) return;
     let disposed = false;
 
     const statusParams = new URLSearchParams({
@@ -957,13 +965,46 @@ export const LiveRoomPage: React.FC = () => {
     startEventLiveSession,
   ]);
 
-  const waitingStatus = serverAdmittedLocally
-    ? "admitted"
-    : serverRejectedLocally
-    ? "rejected"
-    : matchedEvent
-    ? getWaitingRoomStatus(matchedEvent.id, activeParticipantId)
-    : null;
+  // Verify direct host/moderator call-in invitation (?callInId=...) so called-in users bypass waiting rooms seamlessly
+  useEffect(() => {
+    if (!queryCallInId || !canonicalRoomName || !activeParticipantId || isHostUser) return;
+    let cancelled = false;
+    void verifyLiveCallInAdmission({
+      callInId: queryCallInId,
+      roomName: canonicalRoomName,
+      userId: activeParticipantId,
+      courseId: matchedEvent?.courseId || matchedCourse?.id || queryCourseId,
+      eventId: matchedEvent?.id || queryEventId || undefined,
+    }).then((admitted) => {
+      if (cancelled || !admitted) return;
+      setCallInVerifiedLocally(true);
+      setServerAdmittedLocally(true);
+      setServerRejectedLocally(false);
+      setServerRoomStatus("active");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    queryCallInId,
+    canonicalRoomName,
+    activeParticipantId,
+    isHostUser,
+    matchedEvent?.courseId,
+    matchedEvent?.id,
+    matchedCourse?.id,
+    queryCourseId,
+    queryEventId,
+  ]);
+
+  const waitingStatus =
+    serverAdmittedLocally || callInVerifiedLocally
+      ? "admitted"
+      : serverRejectedLocally
+      ? "rejected"
+      : matchedEvent
+      ? getWaitingRoomStatus(matchedEvent.id, activeParticipantId)
+      : null;
   const attending = matchedEvent && activeParticipantId
     ? isAttending(matchedEvent.id, activeParticipantId)
     : false;
@@ -2271,7 +2312,7 @@ export const LiveRoomPage: React.FC = () => {
                 : currentUser?.role || "guest"
             }
             isHost={isHostUser}
-            courseId={matchedEvent?.courseId || queryCourseId}
+            courseId={matchedEvent?.courseId || matchedCourse?.id || queryCourseId}
             courseTitle={isEventSession ? undefined : matchedCourse?.title}
             eventId={isEventSession ? (matchedEvent?.id || queryEventId || undefined) : undefined}
             eventTitle={isEventSession ? matchedEvent?.title : undefined}
@@ -2290,6 +2331,21 @@ export const LiveRoomPage: React.FC = () => {
             onLeaveOnly={() => {
               setLatchedInCallKey(null);
               setHostEndedCallNoticeKey(null);
+              if (!isHostUser && currentUser) {
+                if (isEventSession && matchedEvent) {
+                  dispatchFeedbackPrompt({
+                    kind: "event_review",
+                    eventId: matchedEvent.id,
+                    eventTitle: matchedEvent.title,
+                  });
+                } else if (matchedCourse) {
+                  dispatchFeedbackPrompt({
+                    kind: "course_review",
+                    courseId: matchedCourse.id,
+                    courseTitle: matchedCourse.title,
+                  });
+                }
+              }
               navigate(
                 isEventSession
                   ? resolvedEventDetailsPath
@@ -2301,6 +2357,21 @@ export const LiveRoomPage: React.FC = () => {
             onClose={() => {
               setLatchedInCallKey(null);
               setHostEndedCallNoticeKey(null);
+              if (!isHostUser && currentUser) {
+                if (isEventSession && matchedEvent) {
+                  dispatchFeedbackPrompt({
+                    kind: "event_review",
+                    eventId: matchedEvent.id,
+                    eventTitle: matchedEvent.title,
+                  });
+                } else if (matchedCourse) {
+                  dispatchFeedbackPrompt({
+                    kind: "course_review",
+                    courseId: matchedCourse.id,
+                    courseTitle: matchedCourse.title,
+                  });
+                }
+              }
               navigate(
                 isEventSession
                   ? resolvedEventDetailsPath

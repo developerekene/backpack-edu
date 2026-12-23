@@ -83,6 +83,11 @@ import {
   type HigherAcademicSelection,
 } from "../components/AcademicSetupGateAndBar";
 import { SchoolOnboardingChecklist } from "../components/SchoolOnboardingChecklist";
+import { PerformanceTelemetryPanel } from "../components/PerformanceTelemetryPanel";
+import {
+  buildCourseClassTelemetry,
+  buildCourseStudentTelemetry,
+} from "../../lib/performanceTelemetry";
 
 const Dashboard = () => {
   const {
@@ -313,6 +318,7 @@ const Dashboard = () => {
   };
   const { currentUser, updateCurrentUser } = useAuth();
   const [showDutyModal, setShowDutyModal] = useState(false);
+  const [telemetryExpanded, setTelemetryExpanded] = useState<boolean | null>(null);
   const [guardianQuickName, setGuardianQuickName] = useState(
     () => currentUser?.parentGuardian?.name || "",
   );
@@ -829,6 +835,70 @@ const Dashboard = () => {
             </div>
           </div>
         </div>
+
+        {/* Performance Telemetry & Growth Curves (Auto-computed across all enrolled subjects) */}
+        {(() => {
+          const enrolledIds = new Set(enrolledCourses.map((c) => c.id));
+          const studentReport = buildCourseStudentTelemetry({
+            studentId: currentUser.id,
+            studentName: currentUser.name || currentUser.email || "Student",
+            courses: enrolledCourses,
+            assessments: assessments.filter((a) => enrolledIds.has(a.courseId)),
+            submissions: submissions.filter((s) => enrolledIds.has(s.courseId)),
+          });
+          const primaryOrg = organizations.find((o) =>
+            enrolledCourses.some((c) => c.orgId === o.id || c.orgId === o.ownerId),
+          );
+          const isOpen =
+            telemetryExpanded !== null
+              ? telemetryExpanded
+              : studentReport.totalGradedCount > 0;
+          const activeFlagCount = studentReport.earlyWarnings.filter(
+            (w) => !w.recoveredLater,
+          ).length;
+
+          return (
+            <div className="bg-white dark:bg-[#0f2231] rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="p-2 rounded-xl bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] shrink-0">
+                    <TrendingUp className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
+                      Performance Telemetry &amp; Growth Curves
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                      {studentReport.totalGradedCount > 0
+                        ? `Overall ${studentReport.overallAverage?.toFixed(1)}% · ${studentReport.strongestSubject ? `Strongest in ${studentReport.strongestSubject}` : "Multi-subject tracking"} · ${activeFlagCount} ${activeFlagCount === 1 ? "topic" : "topics"} under 60%`
+                        : "Automatically tracks growth by subject matters treated in your courses with verifiable digital transcripts"}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTelemetryExpanded(!isOpen)}
+                  className="px-3.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 self-start sm:self-auto cursor-pointer"
+                >
+                  {isOpen ? "Hide Growth Curves" : "Open Growth Curves"}
+                </button>
+              </div>
+
+              {isOpen && (
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <PerformanceTelemetryPanel
+                    mode="student"
+                    studentReport={studentReport}
+                    institutionName={primaryOrg?.name || "Backpack Academy"}
+                    ownerId={primaryOrg?.ownerId || primaryOrg?.id || currentUser.id}
+                    issuedBy={primaryOrg?.name || "Backpack Academic Registry"}
+                    scopeLabel="All Enrolled Subjects & Courses"
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Parent / Guardian Confirmation & Free Progress Updates */}
         <div
@@ -1756,6 +1826,101 @@ const Dashboard = () => {
           orgMembers={orgMembers}
         />
       )}
+
+      {/* Academic Performance Telemetry (Auto-computed across all taught/managed courses) */}
+      {(() => {
+        const myAssessments = assessments.filter((a) =>
+          myCourseIdSet.has(a.courseId),
+        );
+        const mySubmissions = submissions.filter((s) =>
+          myCourseIdSet.has(s.courseId),
+        );
+        const rosterMap = new Map<string, string>();
+        orgRequests
+          .filter((r) => r.status === "approved")
+          .forEach((r) => {
+            const sid = r.userId || r.studentId;
+            if (sid) {
+              rosterMap.set(sid, r.userName || r.userEmail || "Student");
+            }
+          });
+        orgMembers
+          .filter(
+            (m) =>
+              m.role === "student" &&
+              (m.courseIds?.some((cid) => myCourseIdSet.has(cid)) ||
+                (myOrg && doesOrgMatchId(myOrg, m.orgId))),
+          )
+          .forEach((m) => {
+            const sid = m.userId || m.id;
+            if (sid && !rosterMap.has(sid)) {
+              rosterMap.set(sid, m.name || m.email || "Student");
+            }
+          });
+        allUsers.forEach((u) => {
+          if (u.id && rosterMap.has(u.id) && rosterMap.get(u.id) === "Student") {
+            rosterMap.set(u.id, u.name || u.email || "Student");
+          }
+        });
+
+        const classSummary = buildCourseClassTelemetry({
+          scopeTitle: myOrg?.name || "My Teaching Portfolio",
+          courses: myCourses,
+          assessments: myAssessments,
+          submissions: mySubmissions,
+          rosterStudents: Array.from(rosterMap.entries()).map(([id, name]) => ({
+            id,
+            name,
+          })),
+        });
+
+        const isOpen =
+          telemetryExpanded !== null
+            ? telemetryExpanded
+            : classSummary.activeStudentsWithScores > 0;
+
+        return (
+          <div className="bg-white dark:bg-[#0f2231] rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="p-2 rounded-xl bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] shrink-0">
+                  <TrendingUp className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
+                    Academic Performance Telemetry &amp; Early Intervention
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                    {classSummary.activeStudentsWithScores > 0
+                      ? `Cohort avg ${classSummary.classAverage?.toFixed(1)}% · ${classSummary.studentsNeedingSupportCount} ${classSummary.studentsNeedingSupportCount === 1 ? "student" : "students"} needing support (< 60%) · ${classSummary.totalFlagsCount} concept flags`
+                      : "Growth curves organized by subject matters treated, early alerts under 60%, and verifiable transcripts"}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTelemetryExpanded(!isOpen)}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 self-start sm:self-auto cursor-pointer"
+              >
+                {isOpen ? "Hide Telemetry" : "Open Telemetry"}
+              </button>
+            </div>
+
+            {isOpen && (
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                <PerformanceTelemetryPanel
+                  mode="instructor"
+                  classSummary={classSummary}
+                  institutionName={myOrg?.name || currentUser.name || "Backpack Academy"}
+                  ownerId={myOrg?.ownerId || myOrg?.id || currentUser.id}
+                  issuedBy={currentUser.name || myOrg?.name || "Academic Registry"}
+                  scopeLabel={myOrg?.name || "All Managed Courses"}
+                />
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Institutional Attendance & Engagement Tracker (Physical Campus & Online) */}
       {(() => {

@@ -25,6 +25,7 @@ import {
     splitDurationHoursMinutes,
 } from '../../lib/eventSchedule';
 import { endWebRtcClassroom, markWebRtcRoomActive } from '../../lib/webrtcSignaling';
+import { dispatchFeedbackPrompt } from '../../lib/testimonials';
 
 export const CourseSchedule = ({
     courseId,
@@ -450,6 +451,11 @@ export const CourseSchedule = ({
                         await updateScheduleEvent(evtToEnd.id, { isActive: false, endedAt: now, updatedAt: now }).catch(() => {});
                     }
                     setActiveLiveKitRoom(null);
+                    dispatchFeedbackPrompt({
+                        kind: 'platform_testimonial',
+                        context: 'class_ended',
+                        sessionTitle: evtToEnd.title || courses.find((c) => c.id === courseId)?.title,
+                    });
                 }}
                 onCancel={() => setPendingEndCallEvent(null)}
             />

@@ -25,6 +25,7 @@ import {
   Sliders,
   Sparkles,
   Trash2,
+  TrendingUp,
   Unlock,
   Upload,
   UserPlus,
@@ -106,8 +107,17 @@ import {
   getUserBasicEducationOrgs,
   isBasicEducationOrg,
 } from "../../lib/academicSetup";
+import { PerformanceTelemetryPanel } from "../components/PerformanceTelemetryPanel";
+import { buildBasicHubTelemetry } from "../../lib/performanceTelemetry";
 
-type HubTab = "scores" | "broadsheet" | "report_cards" | "certificates" | "roster" | "grading";
+type HubTab =
+  | "scores"
+  | "broadsheet"
+  | "report_cards"
+  | "telemetry"
+  | "certificates"
+  | "roster"
+  | "grading";
 
 const DEFAULT_TRACKS = ["General", "Science", "Arts", "Commercial", "Technical"];
 
@@ -1723,6 +1733,11 @@ export const BasicResultsHubPage: React.FC = () => {
           icon: <FileText className="w-4 h-4" />,
         },
         {
+          id: "telemetry",
+          label: "Growth & Transcript",
+          icon: <TrendingUp className="w-4 h-4" />,
+        },
+        {
           id: "certificates",
           label: "My Certificates",
           icon: <Award className="w-4 h-4" />,
@@ -1743,6 +1758,11 @@ export const BasicResultsHubPage: React.FC = () => {
           id: "report_cards",
           label: "Report Cards",
           icon: <FileText className="w-4 h-4" />,
+        },
+        {
+          id: "telemetry",
+          label: "Growth & Telemetry",
+          icon: <TrendingUp className="w-4 h-4" />,
         },
         {
           id: "certificates",
@@ -4756,6 +4776,91 @@ export const BasicResultsHubPage: React.FC = () => {
               certificateIdSeed={`${activeOrg.id}-${selectedMilestoneClass.id}-${previewStudentRow?.student.id || "TEMPLATE"}`}
             />
           </div>
+        );
+      })()}
+
+      {/* Performance Telemetry & Term-over-Term Growth Curves */}
+      {effectiveTab === "telemetry" && (() => {
+        const scopeLabel = [
+          activeClass?.name,
+          activeArm?.name ? `Arm ${activeArm.name}` : "",
+          activeSession?.name,
+        ]
+          .filter(Boolean)
+          .join(" · ") || activeOrg.name;
+        const schoolName = config.reportCardConfig?.schoolName || activeOrg.name;
+        const matchingStudentId = userSchoolRole.isStudent
+          ? activeStudents.find(
+              (s) =>
+                s.id === myUid ||
+                (myEmail && (s.email || "").toLowerCase() === myEmail),
+            )?.id || myUid
+          : undefined;
+
+        const summary = buildBasicHubTelemetry({
+          scopeTitle: scopeLabel,
+          records: sessionAllRecords,
+          subjects: activeSubjects.map((s) => ({
+            id: s.id,
+            name: s.name,
+            category: s.track,
+          })),
+          terms: (activeSession?.terms || []).map((t, idx) => ({
+            id: t.id,
+            name: t.name,
+            order: idx + 1,
+          })),
+          armDocs: allOrgDocs.filter(
+            (d) =>
+              (!activeSession || d.sessionId === activeSession.id) &&
+              (!activeClass || d.classId === activeClass.id) &&
+              (!activeArm || d.armId === activeArm.id),
+          ),
+          rosterStudents: activeStudents.map((s) => ({
+            id: s.id,
+            name: s.name,
+          })),
+          studentFilterId: matchingStudentId,
+        });
+
+        if (userSchoolRole.isStudent) {
+          const ownReport =
+            summary.students.find((s) => s.studentId === matchingStudentId) ||
+            summary.students[0] || {
+              studentId: matchingStudentId || myUid || "student",
+              studentName: currentUser?.name || "Student",
+              overallAverage: null,
+              growthDelta: null,
+              strongestSubject: null,
+              totalGradedCount: 0,
+              subjectMatters: [],
+              cycles: [],
+              subjectStrengths: [],
+              subjectSummaries: [],
+              earlyWarnings: [],
+              records: [],
+            };
+          return (
+            <PerformanceTelemetryPanel
+              mode="student"
+              studentReport={ownReport}
+              institutionName={schoolName}
+              ownerId={orgOwnerId || activeOrg.id}
+              issuedBy={schoolName}
+              scopeLabel={scopeLabel}
+            />
+          );
+        }
+
+        return (
+          <PerformanceTelemetryPanel
+            mode="instructor"
+            classSummary={summary}
+            institutionName={schoolName}
+            ownerId={orgOwnerId || activeOrg.id}
+            issuedBy={currentUser?.name || schoolName}
+            scopeLabel={scopeLabel}
+          />
         );
       })()}
 

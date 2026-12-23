@@ -21,6 +21,7 @@ import {
 } from "../components/AcademicSetupGateAndBar";
 import { generateId } from "../../lib/id";
 import { isSuperAdminUser } from "../../lib/approval";
+import { dispatchFeedbackPrompt } from "../../lib/testimonials";
 import { doesOrgMatchId, getUserAdminOrgs } from "../../lib/orgPermissions";
 import {
   isAcademicSetupComplete,
@@ -1513,6 +1514,11 @@ const CourseUpload = () => {
 
       deleteScopedCourseDraft(draftUserId, draftOrgScope, activeDraftId);
       navigate("/dashboard");
+      dispatchFeedbackPrompt({
+        kind: "platform_testimonial",
+        context: "course_setup",
+        sessionTitle: createdCourseTitles[0] || title.trim() || undefined,
+      });
     } catch (err) {
       console.error("Failed to upload course", err);
       const msg =

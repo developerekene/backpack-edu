@@ -1,20 +1,8 @@
-import React, { useEffect } from "react";
+import React, { Suspense, lazy, useEffect } from "react";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
-import Dashboard from "../pages/Dashboard";
-import ExploreOrgs from "../pages/ExploreOrgs";
-import Events from "../pages/Events";
-import EventDetailsPage from "../pages/EventDetailsPage";
-import MyCourses from "../pages/MyCourses";
 import Home from "../pages/Home";
-import Onboarding from "../pages/Onboarding";
-import CourseUpload from "../pages/CourseUpload";
 import Login from "../pages/Login";
 import Signup from "../pages/Signup";
-import CourseDetails from "../pages/CourseDetails";
-import Lunch from "../pages/Lunch";
-import { OrgProfile } from "../pages/OrgProfile";
-import { Settings } from "../pages/Settings";
-import { Profile } from "../pages/Profile";
 import { Navbar } from "./Navbar";
 import { AppProvider } from "../../store/AppContext";
 import { AuthProvider, useAuth } from "../../store/AuthContext";
@@ -27,31 +15,12 @@ import { ColorFilterOverlay } from "./accessibility/ColorFilterOverlay";
 import { ReadingFocusRuler } from "./accessibility/ReadingFocusRuler";
 import { TTSFloatingController } from "./accessibility/TTSFloatingController";
 import { UniversalAccessibilityModal } from "./accessibility/UniversalAccessibilityModal";
-import AboutUs from "../pages/AboutUs";
-import FeatureDetailsPage from "../pages/FeatureDetailsPage";
-import Policy from "../pages/Policy";
-import TermsOfService from "../pages/TermsOfService";
-import Contact from "../pages/Contact";
-import Blog from "../pages/Blog";
-import BlogEditorPage from "../pages/BlogEditorPage";
-import BlogManagePage from "../pages/BlogManagePage";
-import Polls from "../pages/Polls";
-import PollEditorPage from "../pages/PollEditorPage";
-import PollManagePage from "../pages/PollManagePage";
-import { LiveRoomPage } from "../pages/LiveRoomPage";
-import { ShortLiveRedirectPage } from "../pages/ShortLiveRedirectPage";
 import { IncomingLiveClassCallModal } from "./IncomingLiveClassCallModal";
+import { FeedbackPromptModal } from "./FeedbackPromptModal";
 import { EventReminderWatcher } from "./EventReminderWatcher";
 import { GlobalLoader } from "./GlobalLoader";
-import SuperAdmin from "../pages/SuperAdmin";
 import ScrollToTop from "./ScrollToTop";
-import { Notifications } from "../pages/Notifications";
-import { AttendancePage } from "../pages/AttendancePage";
-import { PayrollPage } from "../pages/PayrollPage";
-import { BasicResultsHubPage } from "../pages/BasicResultsHubPage";
-import { HigherEducationHubPage } from "../pages/HigherEducationHubPage";
-import { VerifyReportCardPage } from "../pages/VerifyReportCardPage";
-import NotFound from "../pages/NotFound";
+import { AppErrorBoundary } from "./AppErrorBoundary";
 import { buildLoginRedirectUrl } from "../../lib/authRedirect";
 
 import { SuspendedAccountScreen } from "./SuspendedAccountScreen";
@@ -61,6 +30,62 @@ import {
   getRouteSeoMeta,
   isPublicAdSenseEligiblePath,
 } from "../../lib/publicSeoAndAdsense";
+
+const Dashboard = lazy(() => import("../pages/Dashboard"));
+const ExploreOrgs = lazy(() => import("../pages/ExploreOrgs"));
+const Events = lazy(() => import("../pages/Events"));
+const EventDetailsPage = lazy(() => import("../pages/EventDetailsPage"));
+const MyCourses = lazy(() => import("../pages/MyCourses"));
+const Onboarding = lazy(() => import("../pages/Onboarding"));
+const CourseUpload = lazy(() => import("../pages/CourseUpload"));
+const CourseDetails = lazy(() => import("../pages/CourseDetails"));
+const Lunch = lazy(() => import("../pages/Lunch"));
+const OrgProfile = lazy(() =>
+  import("../pages/OrgProfile").then((m) => ({ default: m.OrgProfile })),
+);
+const Settings = lazy(() =>
+  import("../pages/Settings").then((m) => ({ default: m.Settings })),
+);
+const Profile = lazy(() =>
+  import("../pages/Profile").then((m) => ({ default: m.Profile })),
+);
+const AboutUs = lazy(() => import("../pages/AboutUs"));
+const FeatureDetailsPage = lazy(() => import("../pages/FeatureDetailsPage"));
+const Policy = lazy(() => import("../pages/Policy"));
+const TermsOfService = lazy(() => import("../pages/TermsOfService"));
+const Contact = lazy(() => import("../pages/Contact"));
+const Blog = lazy(() => import("../pages/Blog"));
+const BlogEditorPage = lazy(() => import("../pages/BlogEditorPage"));
+const BlogManagePage = lazy(() => import("../pages/BlogManagePage"));
+const Polls = lazy(() => import("../pages/Polls"));
+const PollEditorPage = lazy(() => import("../pages/PollEditorPage"));
+const PollManagePage = lazy(() => import("../pages/PollManagePage"));
+const LiveRoomPage = lazy(() =>
+  import("../pages/LiveRoomPage").then((m) => ({ default: m.LiveRoomPage })),
+);
+const ShortLiveRedirectPage = lazy(() =>
+  import("../pages/ShortLiveRedirectPage").then((m) => ({ default: m.ShortLiveRedirectPage })),
+);
+const SuperAdmin = lazy(() => import("../pages/SuperAdmin"));
+const Notifications = lazy(() =>
+  import("../pages/Notifications").then((m) => ({ default: m.Notifications })),
+);
+const AttendancePage = lazy(() =>
+  import("../pages/AttendancePage").then((m) => ({ default: m.AttendancePage })),
+);
+const PayrollPage = lazy(() =>
+  import("../pages/PayrollPage").then((m) => ({ default: m.PayrollPage })),
+);
+const BasicResultsHubPage = lazy(() =>
+  import("../pages/BasicResultsHubPage").then((m) => ({ default: m.BasicResultsHubPage })),
+);
+const HigherEducationHubPage = lazy(() =>
+  import("../pages/HigherEducationHubPage").then((m) => ({ default: m.HigherEducationHubPage })),
+);
+const VerifyReportCardPage = lazy(() =>
+  import("../pages/VerifyReportCardPage").then((m) => ({ default: m.VerifyReportCardPage })),
+);
+const NotFound = lazy(() => import("../pages/NotFound"));
 
 const PublicSeoAndAdSenseManager: React.FC = () => {
   const location = useLocation();
@@ -163,9 +188,17 @@ const AppShell: React.FC = () => {
       <PublicSeoAndAdSenseManager />
       <Navbar />
       <IncomingLiveClassCallModal />
+      <FeedbackPromptModal />
       <EventReminderWatcher />
       <UniversalAccessibilityModal />
       <main className="flex-1 w-full flex flex-col">
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center py-24">
+              <div className="w-7 h-7 rounded-full border-2 border-[#0078d4]/25 border-t-[#0078d4] animate-spin" />
+            </div>
+          }
+        >
         <Routes>
           {/* Home & AboutUs have full-width layout capabilities with edge-to-edge Hero */}
           <Route path="/" element={<Home />} />
@@ -378,6 +411,7 @@ const AppShell: React.FC = () => {
           <Route path="/polls/:pollId" element={<PageWrapper><Polls /></PageWrapper>} />
           <Route path="*" element={<PageWrapper><NotFound /></PageWrapper>} />
         </Routes>
+        </Suspense>
       </main>
     </div>
   );
@@ -385,28 +419,30 @@ const AppShell: React.FC = () => {
 
 const Index: React.FC = () => {
   return (
-    <ThemeProvider>
-      <AuthProvider>
-        <AppProvider>
-          <EventProvider>
-            <BlogProvider>
-              <PollProvider>
-                <AccessibilityProvider>
-                  <BrowserRouter>
-                    <ScrollToTop />
-                    <GlobalLoader />
-                    <ColorFilterOverlay />
-                    <ReadingFocusRuler />
-                    <TTSFloatingController />
-                    <AppShell />
-                  </BrowserRouter>
-                </AccessibilityProvider>
-              </PollProvider>
-            </BlogProvider>
-          </EventProvider>
-        </AppProvider>
-      </AuthProvider>
-    </ThemeProvider>
+    <AppErrorBoundary>
+      <ThemeProvider>
+        <AuthProvider>
+          <AppProvider>
+            <EventProvider>
+              <BlogProvider>
+                <PollProvider>
+                  <AccessibilityProvider>
+                    <BrowserRouter>
+                      <ScrollToTop />
+                      <GlobalLoader />
+                      <ColorFilterOverlay />
+                      <ReadingFocusRuler />
+                      <TTSFloatingController />
+                      <AppShell />
+                    </BrowserRouter>
+                  </AccessibilityProvider>
+                </PollProvider>
+              </BlogProvider>
+            </EventProvider>
+          </AppProvider>
+        </AuthProvider>
+      </ThemeProvider>
+    </AppErrorBoundary>
   );
 };
 

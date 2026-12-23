@@ -97,9 +97,23 @@ app.use("/api", attachOptionalAuth);
 
 // Tiered rate limiters
 const apiGeneralLimiter = createRateLimiter({ name: "api-gen", limit: 240, authenticatedLimit: 600, windowSec: 60 });
+const apiLiveCallLimiter = createRateLimiter({ name: "api-live", limit: 1800, authenticatedLimit: 1800, windowSec: 60 });
 const apiFinancialLimiter = createRateLimiter({ name: "api-fin", limit: 30, authenticatedLimit: 60, windowSec: 60 });
 const apiHeavyComputeLimiter = createRateLimiter({ name: "api-cpu", limit: 25, authenticatedLimit: 60, windowSec: 60 });
 const apiPublicWriteLimiter = createRateLimiter({ name: "api-pub-w", limit: 20, authenticatedLimit: 60, windowSec: 60 });
+
+const LIVE_CALL_HIGH_CONCURRENCY_PATHS = new Set([
+  "/livekit/token",
+  "/webrtc/room-status",
+  "/webrtc/waiting-room",
+  "/webrtc/waiting-room/request",
+  "/webrtc/waiting-room/admit",
+  "/webrtc/waiting-room/reject",
+  "/webrtc/heartbeat",
+  "/webrtc/moderators",
+  "/webrtc/chat",
+  "/webrtc/transcript",
+]);
 
 app.use("/api", (req, res, next) => {
   // Never rate-limit Paystack webhooks, health probes, or SSE event streams
@@ -110,6 +124,9 @@ app.use("/api", (req, res, next) => {
     req.path === "/webrtc/events"
   ) {
     return next();
+  }
+  if (LIVE_CALL_HIGH_CONCURRENCY_PATHS.has(req.path)) {
+    return apiLiveCallLimiter(req, res, next);
   }
   return apiGeneralLimiter(req, res, next);
 });
@@ -281,13 +298,20 @@ app.get(["/api/paystack/banks", "/api/banks"], async (req, res) => {
 });
 
 // --- Keep-Alive Ping for KeySafe Render Gateway ---
+let lastKeySafeWarmPingAt = 0;
 async function pingRenderGateway() {
+  lastKeySafeWarmPingAt = Date.now();
   fetch(`${KEYSAFE_PROXY_BASE}/subaccount`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({}),
     signal: AbortSignal.timeout(35000),
   }).catch(() => {});
+}
+function warmKeySafeIfNeeded() {
+  const now = Date.now();
+  if (now - lastKeySafeWarmPingAt < 60_000) return;
+  void pingRenderGateway();
 }
 void pingRenderGateway();
 const keepAliveGatewayTimer = setInterval(() => void pingRenderGateway(), 3 * 60 * 1000);
@@ -2329,6 +2353,55 @@ async function writeFirestoreBreakoutState(
   }
 }
 
+type LiveKitTokenSuccessPayload = {
+  success: true;
+  token: string;
+  wsUrl: string;
+  livekitUrl: string;
+  roomName: string;
+  room: string;
+  identity: string;
+};
+
+type LiveKitTokenErrorPayload = {
+  success: false;
+  token: null;
+  wsUrl: null;
+  livekitUrl: null;
+  roomName: string;
+  error: string;
+};
+
+type LiveKitTokenResult = LiveKitTokenSuccessPayload | LiveKitTokenErrorPayload;
+
+// Bounded per-identity LiveKit token cache so reconnects, page refreshes, and retries hit KeySafe 0 times
+const liveKitTokenCache = new ByteBoundedLruCache<LiveKitTokenSuccessPayload>({
+  maxEntries: 5000,
+  maxBytes: 12 * 1024 * 1024,
+  defaultTtlMs: 15 * 60 * 1000,
+  sizeOf: (v) => (v.token.length + v.wsUrl.length + v.roomName.length + v.identity.length) * 2 + 128,
+});
+const inFlightLiveKitTokens = new Map<string, Promise<LiveKitTokenResult>>();
+// Concurrency pacing gate to KeySafe (14 parallel lanes, up to 1,000 queued joins) prevents Render burst timeouts
+const keySafeTokenSemaphore = new AsyncSemaphore(14, 1000);
+
+function resolveJwtCacheTtlMs(jwt: string): number {
+  const MAX_CACHE_TTL_MS = 20 * 60 * 1000;
+  const SAFETY_MARGIN_MS = 5 * 60 * 1000;
+  try {
+    const parts = jwt.split(".");
+    if (parts.length !== 3) return 10 * 60 * 1000;
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as { exp?: unknown };
+    const expSec = Number(payload?.exp);
+    if (!Number.isFinite(expSec) || expSec <= 0) return 10 * 60 * 1000;
+    const remainingMs = expSec * 1000 - Date.now() - SAFETY_MARGIN_MS;
+    if (remainingMs < 60_000) return 0;
+    return Math.min(MAX_CACHE_TTL_MS, remainingMs);
+  } catch {
+    return 10 * 60 * 1000;
+  }
+}
+
 async function resolveLiveKitTokenPayload(params: {
   roomName: string;
   participantName: string;
@@ -2338,9 +2411,10 @@ async function resolveLiveKitTokenPayload(params: {
   isHost?: boolean;
   identity?: string;
   cameraOrientation?: "landscape" | "portrait";
-}) {
+}): Promise<LiveKitTokenResult> {
   const effectiveRoom = params.roomName || "backpack-live-class";
   const effectiveName = (params.participantName || "Guest Participant").trim();
+  const hasStableIdentity = Boolean((params.identity || "").trim());
   const participantIdentity =
     (params.identity || "").trim() ||
     `${params.isGuest ? "guest_" : ""}${(effectiveName || "user").replace(/[^a-zA-Z0-9_-]/g, "_")}_${Math.random().toString(36).substring(2, 7)}`;
@@ -2348,6 +2422,21 @@ async function resolveLiveKitTokenPayload(params: {
   const effectiveRole = params.isGuestSpeaker ? "guest_speaker" : params.role;
   const orientation: "landscape" | "portrait" =
     params.cameraOrientation === "portrait" ? "portrait" : "landscape";
+  const cacheKey = hasStableIdentity
+    ? `${effectiveRoom}::${participantIdentity}::${effectiveRole}::${Boolean(params.isHost) ? "1" : "0"}::${orientation}::${effectiveName.slice(0, 80)}`
+    : null;
+
+  if (cacheKey) {
+    const cached = liveKitTokenCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+    const existingInFlight = inFlightLiveKitTokens.get(cacheKey);
+    if (existingInFlight) {
+      return existingInFlight;
+    }
+  }
+
   const participantAttributes: Record<string, string> = {
     bp_name: effectiveName.slice(0, 80),
     bp_role: String(effectiveRole || "student").slice(0, 40),
@@ -2380,66 +2469,121 @@ async function resolveLiveKitTokenPayload(params: {
     canUpdateOwnMetadata: true,
   });
 
-  let lastError = "Unable to reach KeySafe LiveKit API";
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const response = await fetch(KEYSAFE_LIVEKIT_TOKEN_URL, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          "X-Requested-With": "XMLHttpRequest",
-        },
-        signal: AbortSignal.timeout(15000),
-        body: requestBody,
-      });
-      const json = await response.json().catch(() => null);
-      const targetUrl = json?.livekitUrl || json?.wsUrl;
-      if (response.ok && json?.token && targetUrl) {
+  const executeRelay = async (): Promise<LiveKitTokenResult> => {
+    let lastError = "Unable to reach KeySafe LiveKit API";
+    const maxAttempts = 3;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const acquirePromise = keySafeTokenSemaphore.tryAcquire();
+      if (!acquirePromise) {
         return {
-          success: true,
-          token: json.token,
-          wsUrl: targetUrl,
-          livekitUrl: targetUrl,
+          success: false,
+          token: null,
+          wsUrl: null,
+          livekitUrl: null,
           roomName: effectiveRoom,
-          room: effectiveRoom,
-          identity: json.identity || participantIdentity,
+          error: "Live call join queue is temporarily full. Please retry in a moment.",
         };
       }
-      lastError = json?.error || json?.detail || `KeySafe LiveKit token request failed (${response.status})`;
-      if (attempt === 0 && response.status >= 500) {
-        await new Promise((r) => setTimeout(r, 1200));
-        continue;
+
+      let retryAfterMs: number | null = null;
+      let shouldRetry = false;
+      const release = await acquirePromise;
+      try {
+        const timeoutMs = attempt === 0 ? 18000 : 15000;
+        const response = await fetch(KEYSAFE_LIVEKIT_TOKEN_URL, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "X-Requested-With": "XMLHttpRequest",
+          },
+          signal: AbortSignal.timeout(timeoutMs),
+          body: requestBody,
+        });
+        lastKeySafeWarmPingAt = Date.now();
+        const json = await response.json().catch(() => null);
+        const targetUrl = json?.livekitUrl || json?.wsUrl;
+        if (response.ok && json?.token && targetUrl) {
+          const result: LiveKitTokenSuccessPayload = {
+            success: true,
+            token: String(json.token),
+            wsUrl: String(targetUrl),
+            livekitUrl: String(targetUrl),
+            roomName: effectiveRoom,
+            room: effectiveRoom,
+            identity: String(json.identity || participantIdentity),
+          };
+          if (cacheKey) {
+            const ttlMs = resolveJwtCacheTtlMs(result.token);
+            if (ttlMs > 0) {
+              liveKitTokenCache.set(cacheKey, result, ttlMs);
+            }
+          }
+          return result;
+        }
+        lastError = json?.error || json?.detail || `KeySafe LiveKit token request failed (${response.status})`;
+        const isRetryableStatus =
+          response.status === 429 || response.status === 408 || response.status >= 500;
+        if (attempt < maxAttempts - 1 && isRetryableStatus) {
+          shouldRetry = true;
+          const retryHeader = Number(response.headers.get("retry-after"));
+          if (Number.isFinite(retryHeader) && retryHeader > 0) {
+            retryAfterMs = Math.min(4000, Math.round(retryHeader * 1000));
+          }
+        } else {
+          return {
+            success: false,
+            token: null,
+            wsUrl: null,
+            livekitUrl: null,
+            roomName: effectiveRoom,
+            error: lastError,
+          };
+        }
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : "Unable to reach KeySafe LiveKit API";
+        console.warn(`[LiveKit Token] KeySafe relay attempt ${attempt + 1} error:`, err);
+        if (attempt < maxAttempts - 1) {
+          shouldRetry = true;
+        }
+      } finally {
+        release();
       }
-      return {
-        success: false,
-        token: null,
-        wsUrl: null,
-        livekitUrl: null,
-        roomName: effectiveRoom,
-        error: lastError,
-      };
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : "Unable to reach KeySafe LiveKit API";
-      console.warn(`[LiveKit Token] KeySafe relay attempt ${attempt + 1} error:`, err);
-      if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 1200));
-        continue;
+
+      if (shouldRetry) {
+        const baseBackoff = attempt === 0 ? 350 : 1100;
+        const jitter = Math.floor(Math.random() * (attempt === 0 ? 350 : 700));
+        const waitMs = retryAfterMs ?? baseBackoff + jitter;
+        await new Promise((r) => setTimeout(r, waitMs));
       }
     }
-  }
-  return {
-    success: false,
-    token: null,
-    wsUrl: null,
-    livekitUrl: null,
-    roomName: effectiveRoom,
-    error: lastError,
+
+    return {
+      success: false,
+      token: null,
+      wsUrl: null,
+      livekitUrl: null,
+      roomName: effectiveRoom,
+      error: lastError,
+    };
   };
+
+  if (!cacheKey) {
+    return executeRelay();
+  }
+
+  const task = executeRelay().finally(() => {
+    if (inFlightLiveKitTokens.get(cacheKey) === task) {
+      inFlightLiveKitTokens.delete(cacheKey);
+    }
+  });
+  inFlightLiveKitTokens.set(cacheKey, task);
+  return task;
 }
 
 // --- Gemini AI Proxy (strictly via keysafe-ntia.onrender.com without fallbacks) ---
-app.use(["/api/gemini", "/api/ai"], async (req, res) => {
+app.use(["/api/gemini", "/api/ai"], requireAuth, async (req, res) => {
   try {
     const targetUrl = `${KEYSAFE_PROXY_BASE}${req.originalUrl}`;
     const hasBody = !["GET", "HEAD"].includes(req.method.toUpperCase());
@@ -2523,6 +2667,12 @@ app.post("/api/livekit/token", async (req, res) => {
     // eliminating single-instance RAM lockouts (roomActiveEmailsMap 409 races) at scale.
 
     if (isHostCaller) {
+      if (!(req as AuthenticatedRequest).authUser) {
+        return res.status(401).json({
+          success: false,
+          error: "Authentication is required to start or join a live room as host.",
+        });
+      }
       await activateSingleEntityRoom(canonicalEntityRoom, { courseId, eventId });
     } else {
       const isAdmittedInWaitingRoom =
@@ -2582,9 +2732,27 @@ app.post("/api/livekit/token", async (req, res) => {
     if (!payload.token || !payload.livekitUrl) {
       return res.status(502).json(payload);
     }
+    const wasAlreadyActive = liveKitActiveRooms.has(canonicalEntityRoom);
     liveKitActiveRooms.add(canonicalEntityRoom);
-    scheduleRoomStateFlush();
-    return res.status(200).json(payload);
+    if (!wasAlreadyActive) {
+      scheduleRoomStateFlush();
+    }
+    const issuedNow = Date.now();
+    let roomIssuances = recentLiveKitTokenIssuances.get(canonicalEntityRoom);
+    if (!roomIssuances) {
+      roomIssuances = new Map<string, number>();
+      recentLiveKitTokenIssuances.set(canonicalEntityRoom, roomIssuances);
+    }
+    const issuedKey = String(payload.identity || identity || userIdParam || effectiveName);
+    roomIssuances.set(issuedKey, issuedNow);
+    if (roomIssuances.size > 5000) {
+      const oldestKey = roomIssuances.keys().next().value;
+      if (oldestKey) roomIssuances.delete(oldestKey);
+    }
+    return res.status(200).json({
+      ...payload,
+      participantHintCount: roomIssuances.size,
+    });
   } catch (err) {
     return res.status(500).json({ error: String(err) });
   }
@@ -2769,6 +2937,7 @@ const roomActiveEmailsMap = new Map<string, Map<string, ActiveRoomEmailClaim>>()
 const roomMetaMap = new Map<string, { status: "active" | "ended" | "empty"; startedAt: number; endedAt?: number; updatedAt: number; lastHostSeenAt?: number; isEventRoom?: boolean }>();
 const activeEntityRoomMap = new Map<string, string>();
 const liveKitActiveRooms = new Set<string>();
+const recentLiveKitTokenIssuances = new Map<string, Map<string, number>>();
 
 const pruneStaleRoomEmails = (room: string): void => {
   const emailMap = roomActiveEmailsMap.get(room);
@@ -3242,6 +3411,7 @@ async function activateSingleEntityRoom(
   room: string,
   opts?: { courseId?: string; eventId?: string },
 ) {
+  warmKeySafeIfNeeded();
   const cleanRoom = sanitizeWebRtcRoom(room) || "backpack-live-class";
   const now = Date.now();
   const prevMeta = roomMetaMap.get(cleanRoom);
@@ -3424,7 +3594,7 @@ const broadcastPeersSnapshot = (room: string) => {
   peerSnapshotTimers.set(room, timer);
 };
 
-app.post("/api/webrtc/start-room", async (req, res) => {
+app.post("/api/webrtc/start-room", requireAuth, async (req, res) => {
   const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
   if (!rawRoom) {
     return res.status(400).json({ success: false, error: "room is required" });
@@ -3455,7 +3625,7 @@ app.post("/api/webrtc/start-room", async (req, res) => {
   return res.json({ success: true, room, status: "active", startedAt: meta?.startedAt || Date.now() });
 });
 
-app.post("/api/webrtc/heartbeat", (req, res) => {
+app.post("/api/webrtc/heartbeat", requireAuth, (req, res) => {
   const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
   if (!rawRoom) {
     return res.status(400).json({ success: false, error: "room is required" });
@@ -3576,7 +3746,7 @@ app.post("/api/webrtc/waiting-room/request", (req, res) => {
   });
 });
 
-app.post("/api/webrtc/waiting-room/admit", (req, res) => {
+app.post("/api/webrtc/waiting-room/admit", requireAuth, (req, res) => {
   const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
   if (!rawRoom) {
     return res.status(400).json({ success: false, error: "room is required" });
@@ -3664,7 +3834,7 @@ app.post("/api/webrtc/waiting-room/admit", (req, res) => {
   });
 });
 
-app.post("/api/webrtc/waiting-room/reject", (req, res) => {
+app.post("/api/webrtc/waiting-room/reject", requireAuth, (req, res) => {
   const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
   const targetUserId = String(req.body?.userId || "").trim();
   if (!rawRoom || !targetUserId) {
@@ -3711,6 +3881,7 @@ app.get("/api/webrtc/room-status", (req, res) => {
     return res.status(400).json({ error: "room is required" });
   }
   const room = resolveCanonicalEntityRoom(requestedRoom, { courseId, eventId });
+  warmKeySafeIfNeeded();
   const meta = roomMetaMap.get(room);
   const roomMap = webrtcRooms.get(room);
   const peerCount = getActivePeersList(roomMap).length;
@@ -3753,7 +3924,7 @@ app.get("/api/livekit/moderators", (req, res) => {
   });
 });
 
-app.post("/api/livekit/moderators", (req, res) => {
+app.post("/api/livekit/moderators", requireAuth, (req, res) => {
   const rawRoom = sanitizeWebRtcRoom(String(req.body?.roomName || req.body?.room || ""));
   if (!rawRoom) {
     return res.status(400).json({ success: false, error: "roomName is required" });
@@ -3830,6 +4001,455 @@ app.post("/api/livekit/moderators", (req, res) => {
     room,
     maxModerators: MAX_ROOM_MODERATORS,
     moderators: moderatorsList,
+  });
+});
+
+// --- Host & Moderator Live Call-In Engine (Real-Time Ringing + Pre-Admission) ---
+const CALL_IN_RING_TTL_MS = 60_000;
+const CALL_IN_HISTORY_TTL_MS = 30 * 60_000;
+
+interface ServerLiveCallIn {
+  id: string;
+  room: string;
+  courseId?: string;
+  eventId?: string;
+  sessionTitle: string;
+  isEventCall: boolean;
+  joinUrl: string;
+  note?: string;
+  targetUserId: string;
+  targetName: string;
+  targetEmail?: string;
+  targetRole?: string;
+  callerId: string;
+  callerName: string;
+  callerRole: "host" | "moderator";
+  status: "ringing" | "accepted" | "declined" | "cancelled" | "missed";
+  createdAt: number;
+  expiresAt: number;
+  respondedAt?: number;
+}
+
+const roomCallInsMap = new Map<string, Map<string, ServerLiveCallIn>>();
+const userCallInStreamsMap = new Map<string, Set<express.Response>>();
+
+const pushCallInSseToUser = (userId: string, payload: Record<string, unknown>) => {
+  const uid = String(userId || "").trim();
+  if (!uid) return;
+  const clients = userCallInStreamsMap.get(uid);
+  if (!clients || clients.size === 0) return;
+  for (const clientRes of clients) {
+    try {
+      writeSseEvent(clientRes, payload);
+    } catch {
+      clients.delete(clientRes);
+    }
+  }
+  if (clients.size === 0) {
+    userCallInStreamsMap.delete(uid);
+  }
+};
+
+const expireStaleRoomCallIns = (room: string): ServerLiveCallIn[] => {
+  const map = roomCallInsMap.get(room);
+  if (!map) return [];
+  const now = Date.now();
+  const expired: ServerLiveCallIn[] = [];
+  for (const [id, entry] of map.entries()) {
+    if (entry.status === "ringing" && entry.expiresAt <= now) {
+      entry.status = "missed";
+      entry.respondedAt = now;
+      expired.push(entry);
+    } else if (now - entry.createdAt > CALL_IN_HISTORY_TTL_MS && entry.status !== "ringing") {
+      map.delete(id);
+    }
+  }
+  if (expired.length > 0) {
+    const snapshot = Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
+    for (const item of expired) {
+      broadcastRoomEvent(room, {
+        type: "call-in-updated",
+        room,
+        callIn: item,
+        callIns: snapshot,
+        updatedAt: now,
+      });
+      pushCallInSseToUser(item.targetUserId, {
+        type: "call-in-status",
+        callIn: item,
+      });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
+};
+
+const cancelActiveRoomCallIns = (room: string) => {
+  const map = roomCallInsMap.get(room);
+  if (!map) return;
+  const now = Date.now();
+  for (const entry of map.values()) {
+    if (entry.status === "ringing") {
+      entry.status = "cancelled";
+      entry.respondedAt = now;
+      pushCallInSseToUser(entry.targetUserId, {
+        type: "call-in-status",
+        callIn: entry,
+      });
+    }
+  }
+  roomCallInsMap.delete(room);
+};
+
+const getPendingCallInsForUser = (userId: string, email?: string): ServerLiveCallIn[] => {
+  const uid = String(userId || "").trim();
+  const normalizedEmail = normalizeLiveEmail(email);
+  const active: ServerLiveCallIn[] = [];
+  for (const room of roomCallInsMap.keys()) {
+    const list = expireStaleRoomCallIns(room);
+    for (const item of list) {
+      if (item.status !== "ringing") continue;
+      const matchesUid = Boolean(uid && item.targetUserId === uid);
+      const matchesEmail = Boolean(
+        normalizedEmail && item.targetEmail && normalizeLiveEmail(item.targetEmail) === normalizedEmail,
+      );
+      if (matchesUid || matchesEmail) {
+        active.push(item);
+      }
+    }
+  }
+  return active.sort((a, b) => b.createdAt - a.createdAt);
+};
+
+app.post("/api/webrtc/call-in", requireAuth, (req, res) => {
+  const authUser = (req as AuthenticatedRequest).authUser!;
+  const body = (req.body || {}) as Record<string, unknown>;
+  const rawRoom = sanitizeWebRtcRoom(String(body.room || body.roomName || ""));
+  const targetUserId = String(body.targetUserId || "").trim().slice(0, 160);
+  if (!rawRoom || !targetUserId) {
+    return res.status(400).json({ success: false, error: "room and targetUserId are required" });
+  }
+  const courseId = body.courseId ? String(body.courseId).trim().slice(0, 160) : undefined;
+  const eventId = body.eventId ? String(body.eventId).trim().slice(0, 160) : undefined;
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const existingMeta = roomMetaMap.get(room);
+  const isEventCall = Boolean(eventId || room.startsWith("evt-") || existingMeta?.isEventRoom || body.isEventCall);
+
+  const role = String(body.role || "");
+  const isGuestSpeaker = Boolean(body.isGuestSpeaker || role === "guest_speaker" || role === "speaker");
+  const explicitHost = body.isHost === true || body.isHost === "1";
+  const callerName = String(body.callerName || authUser.email || "Host").trim().slice(0, 120) || "Host";
+  const senderId = String(body.senderId || authUser.uid).trim();
+
+  const isHostCaller = isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost, isEventCall);
+  const isModeratorCaller =
+    !isHostCaller &&
+    (body.isModerator === true ||
+      isRoomModerator(room, senderId, authUser.uid, callerName));
+
+  if (!isHostCaller && !isModeratorCaller) {
+    return res.status(403).json({
+      success: false,
+      error: "Only hosts or moderators can call users into a live call.",
+    });
+  }
+
+  if (targetUserId === authUser.uid) {
+    return res.status(400).json({
+      success: false,
+      error: "You cannot call yourself into the live call.",
+    });
+  }
+
+  const now = Date.now();
+  const callInId = String(
+    body.id || `callin_${now}_${crypto.randomBytes(4).toString("hex")}`,
+  ).slice(0, 100);
+  const targetName = String(body.targetName || "Participant").trim().slice(0, 120) || "Participant";
+  const targetEmail = body.targetEmail ? String(body.targetEmail).trim().slice(0, 180) : undefined;
+  const targetRole = body.targetRole ? String(body.targetRole).trim().slice(0, 60) : undefined;
+  const sessionTitle = String(body.sessionTitle || "Live Session").trim().slice(0, 180) || "Live Session";
+  const note = body.note ? String(body.note).trim().slice(0, 200) : undefined;
+
+  const rawJoinUrl = String(body.joinUrl || "").trim();
+  const safeJoinUrl =
+    rawJoinUrl.startsWith("/") && !rawJoinUrl.startsWith("//")
+      ? rawJoinUrl
+      : eventId
+        ? `/live/${encodeURIComponent(room)}?eventId=${encodeURIComponent(eventId)}&callInId=${encodeURIComponent(callInId)}`
+        : courseId
+          ? `/live/${encodeURIComponent(room)}?courseId=${encodeURIComponent(courseId)}&callInId=${encodeURIComponent(callInId)}`
+          : `/live/${encodeURIComponent(room)}?callInId=${encodeURIComponent(callInId)}`;
+
+  let roomMap = roomCallInsMap.get(room);
+  if (!roomMap) {
+    roomMap = new Map<string, ServerLiveCallIn>();
+    roomCallInsMap.set(room, roomMap);
+  }
+
+  // Replace any prior ringing entry for the same target user in this room
+  for (const prev of roomMap.values()) {
+    if (prev.targetUserId === targetUserId && prev.status === "ringing") {
+      prev.status = "cancelled";
+      prev.respondedAt = now;
+    }
+  }
+
+  const record: ServerLiveCallIn = {
+    id: callInId,
+    room,
+    courseId,
+    eventId,
+    sessionTitle,
+    isEventCall,
+    joinUrl: safeJoinUrl,
+    note,
+    targetUserId,
+    targetName,
+    targetEmail,
+    targetRole,
+    callerId: authUser.uid,
+    callerName,
+    callerRole: isHostCaller ? "host" : "moderator",
+    status: "ringing",
+    createdAt: now,
+    expiresAt: now + CALL_IN_RING_TTL_MS,
+  };
+  roomMap.set(callInId, record);
+
+  // Automatically pre-admit the called-in user so they bypass any waiting room on answer
+  let waitingMap = roomWaitingMap.get(room);
+  if (!waitingMap) {
+    waitingMap = new Map<string, ServerWaitingParticipant>();
+    roomWaitingMap.set(room, waitingMap);
+  }
+  const existingWait = waitingMap.get(targetUserId);
+  waitingMap.set(targetUserId, {
+    userId: targetUserId,
+    name: existingWait?.name || targetName,
+    email: existingWait?.email || targetEmail,
+    role: existingWait?.role || targetRole || "attendee",
+    requestedAt: existingWait?.requestedAt || now,
+    status: "admitted",
+    admittedAt: now,
+  });
+  scheduleRoomStateFlush();
+
+  const snapshot = expireStaleRoomCallIns(room);
+  broadcastRoomEvent(room, {
+    type: "call-in-updated",
+    room,
+    callIn: record,
+    callIns: snapshot,
+    updatedAt: now,
+  });
+  pushCallInSseToUser(targetUserId, {
+    type: "incoming-call-in",
+    callIn: record,
+  });
+
+  return res.status(200).json({
+    success: true,
+    room,
+    callIn: record,
+    callIns: snapshot,
+  });
+});
+
+app.get("/api/webrtc/call-in/room", requireAuth, (req, res) => {
+  const rawRoom = sanitizeWebRtcRoom(String(req.query.room || req.query.roomName || ""));
+  if (!rawRoom) {
+    return res.status(400).json({ success: false, error: "room is required" });
+  }
+  const courseId = req.query.courseId ? String(req.query.courseId).trim() : undefined;
+  const eventId = req.query.eventId ? String(req.query.eventId).trim() : undefined;
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const callIns = expireStaleRoomCallIns(room);
+  return res.json({ success: true, room, callIns });
+});
+
+app.get("/api/webrtc/call-in/pending", requireAuth, (req, res) => {
+  const authUser = (req as AuthenticatedRequest).authUser!;
+  const callIns = getPendingCallInsForUser(authUser.uid, authUser.email);
+  return res.json({ success: true, callIns });
+});
+
+app.get("/api/webrtc/call-in/verify", (req, res) => {
+  const callInId = String(req.query.callInId || "").trim();
+  const rawRoom = sanitizeWebRtcRoom(String(req.query.room || req.query.roomName || ""));
+  const userId = String(req.query.userId || "").trim();
+  if (!callInId || !rawRoom) {
+    return res.status(400).json({ success: false, admitted: false });
+  }
+  const courseId = req.query.courseId ? String(req.query.courseId).trim() : undefined;
+  const eventId = req.query.eventId ? String(req.query.eventId).trim() : undefined;
+  const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const entry = roomCallInsMap.get(room)?.get(callInId);
+  const matches = Boolean(
+    entry &&
+      (!userId || entry.targetUserId === userId) &&
+      (entry.status === "ringing" || entry.status === "accepted"),
+  );
+  return res.json({ success: true, admitted: matches, callIn: matches ? entry : null });
+});
+
+app.get("/api/webrtc/call-in/stream", (req, res) => {
+  const authUser = (req as AuthenticatedRequest).authUser;
+  const userId = String(authUser?.uid || req.query.userId || "").trim().slice(0, 160);
+  const email = authUser?.email || (req.query.email ? String(req.query.email).trim() : undefined);
+  if (!userId) {
+    return res.status(400).json({ success: false, error: "userId is required" });
+  }
+
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+
+  let clients = userCallInStreamsMap.get(userId);
+  if (!clients) {
+    clients = new Set<express.Response>();
+    userCallInStreamsMap.set(userId, clients);
+  }
+  // Keep at most 4 concurrent tabs per user so memory stays bounded
+  if (clients.size >= 4) {
+    const oldest = clients.values().next().value;
+    if (oldest) {
+      clients.delete(oldest);
+      try {
+        oldest.end();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  clients.add(res);
+
+  const pending = getPendingCallInsForUser(userId, email);
+  writeSseEvent(res, {
+    type: "call-in-init",
+    callIns: pending,
+  });
+
+  const keepAlive = setInterval(() => {
+    try {
+      res.write(": ping\n\n");
+    } catch {
+      clearInterval(keepAlive);
+    }
+  }, 25_000);
+
+  req.on("close", () => {
+    clearInterval(keepAlive);
+    const set = userCallInStreamsMap.get(userId);
+    if (set) {
+      set.delete(res);
+      if (set.size === 0) {
+        userCallInStreamsMap.delete(userId);
+      }
+    }
+  });
+});
+
+app.post("/api/webrtc/call-in/respond", requireAuth, (req, res) => {
+  const authUser = (req as AuthenticatedRequest).authUser!;
+  const body = (req.body || {}) as Record<string, unknown>;
+  const callInId = String(body.callInId || body.id || "").trim();
+  const nextStatus = String(body.status || "").trim().toLowerCase();
+  if (!callInId || !["accepted", "declined", "cancelled"].includes(nextStatus)) {
+    return res.status(400).json({ success: false, error: "callInId and valid status are required" });
+  }
+
+  let matchedRoom: string | null = null;
+  let matchedEntry: ServerLiveCallIn | null = null;
+
+  const rawRoom = sanitizeWebRtcRoom(String(body.room || body.roomName || ""));
+  if (rawRoom) {
+    const courseId = body.courseId ? String(body.courseId).trim() : undefined;
+    const eventId = body.eventId ? String(body.eventId).trim() : undefined;
+    const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+    const candidate = roomCallInsMap.get(room)?.get(callInId);
+    if (candidate) {
+      matchedRoom = room;
+      matchedEntry = candidate;
+    }
+  }
+
+  if (!matchedEntry) {
+    for (const [roomKey, roomMap] of roomCallInsMap.entries()) {
+      const candidate = roomMap.get(callInId);
+      if (candidate) {
+        matchedRoom = roomKey;
+        matchedEntry = candidate;
+        break;
+      }
+    }
+  }
+
+  if (!matchedEntry || !matchedRoom) {
+    return res.status(404).json({ success: false, error: "Call-in request was not found or already expired." });
+  }
+
+  const isTargetUser =
+    matchedEntry.targetUserId === authUser.uid ||
+    Boolean(
+      authUser.email &&
+        matchedEntry.targetEmail &&
+        normalizeLiveEmail(authUser.email) === normalizeLiveEmail(matchedEntry.targetEmail),
+    );
+  const isCallerOrMod =
+    matchedEntry.callerId === authUser.uid ||
+    body.isHost === true ||
+    body.isModerator === true ||
+    isRoomModerator(matchedRoom, String(body.senderId || authUser.uid), authUser.uid);
+
+  if ((nextStatus === "accepted" || nextStatus === "declined") && !isTargetUser) {
+    return res.status(403).json({ success: false, error: "Only the called user can accept or decline." });
+  }
+  if (nextStatus === "cancelled" && !isCallerOrMod && !isTargetUser) {
+    return res.status(403).json({ success: false, error: "Only hosts or moderators can cancel a call-in." });
+  }
+
+  const now = Date.now();
+  matchedEntry.status = nextStatus as ServerLiveCallIn["status"];
+  matchedEntry.respondedAt = now;
+
+  if (nextStatus === "accepted") {
+    let waitingMap = roomWaitingMap.get(matchedRoom);
+    if (!waitingMap) {
+      waitingMap = new Map<string, ServerWaitingParticipant>();
+      roomWaitingMap.set(matchedRoom, waitingMap);
+    }
+    const existingWait = waitingMap.get(matchedEntry.targetUserId);
+    waitingMap.set(matchedEntry.targetUserId, {
+      userId: matchedEntry.targetUserId,
+      name: existingWait?.name || matchedEntry.targetName,
+      email: existingWait?.email || matchedEntry.targetEmail,
+      role: existingWait?.role || matchedEntry.targetRole || "attendee",
+      requestedAt: existingWait?.requestedAt || now,
+      status: "admitted",
+      admittedAt: now,
+    });
+  }
+
+  const snapshot = expireStaleRoomCallIns(matchedRoom);
+  broadcastRoomEvent(matchedRoom, {
+    type: "call-in-updated",
+    room: matchedRoom,
+    callIn: matchedEntry,
+    callIns: snapshot,
+    updatedAt: now,
+  });
+  pushCallInSseToUser(matchedEntry.targetUserId, {
+    type: "call-in-status",
+    callIn: matchedEntry,
+  });
+
+  return res.json({
+    success: true,
+    room: matchedRoom,
+    callIn: matchedEntry,
+    callIns: snapshot,
   });
 });
 
@@ -4557,7 +5177,7 @@ app.post("/api/webrtc/transcribe", async (req, res) => {
   }
 });
 
-app.post("/api/livekit/mute-participant", async (req, res) => {
+app.post("/api/livekit/mute-participant", requireAuth, async (req, res) => {
   try {
     const rawRoom = String(req.body?.roomName || req.body?.room || "").trim();
     const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
@@ -4966,9 +5586,11 @@ function closeWebRtcRoom(room: string, senderId?: string) {
   const now = Date.now();
   const prev = roomMetaMap.get(room);
   liveKitActiveRooms.delete(room);
+  recentLiveKitTokenIssuances.delete(room);
   roomWaitingMap.delete(room);
   roomModeratorsMap.delete(room);
   roomActiveEmailsMap.delete(room);
+  cancelActiveRoomCallIns(room);
   void cleanupBreakoutStateOnMainRoomClose(room);
   for (const [k, v] of activeEntityRoomMap.entries()) {
     if (v === room) activeEntityRoomMap.delete(k);
@@ -5008,7 +5630,7 @@ function closeWebRtcRoom(room: string, senderId?: string) {
   }
 }
 
-app.post("/api/webrtc/end-room", (req, res) => {
+app.post("/api/webrtc/end-room", requireAuth, (req, res) => {
   const rawRoom = sanitizeWebRtcRoom(String(req.body?.room || req.body?.roomName || ""));
   const courseId = req.body?.courseId ? String(req.body.courseId).trim() : undefined;
   const eventId = req.body?.eventId ? String(req.body.eventId).trim() : undefined;
@@ -5533,7 +6155,7 @@ app.get("/api/breakout/state", (req, res) => {
   return res.json({ success: true, breakout: serializeBreakoutState(mainRoom) });
 });
 
-app.post("/api/breakout/pre-assign", (req, res) => {
+app.post("/api/breakout/pre-assign", requireAuth, (req, res) => {
   const body = (req.body || {}) as Record<string, unknown>;
   const rawRoom = sanitizeWebRtcRoom(String(body.room || body.roomName || ""));
   if (!rawRoom) {
@@ -5580,7 +6202,7 @@ app.post("/api/breakout/pre-assign", (req, res) => {
   return res.json({ success: true, breakout: snapshot });
 });
 
-app.post("/api/breakout/managers", (req, res) => {
+app.post("/api/breakout/managers", requireAuth, (req, res) => {
   const body = (req.body || {}) as Record<string, unknown>;
   const rawRoom = sanitizeWebRtcRoom(String(body.room || body.roomName || ""));
   if (!rawRoom) {
@@ -5642,7 +6264,7 @@ app.post("/api/breakout/managers", (req, res) => {
   return res.json({ success: true, breakout: snapshot });
 });
 
-app.post("/api/breakout/start", (req, res) => {
+app.post("/api/breakout/start", requireAuth, (req, res) => {
   const body = (req.body || {}) as Record<string, unknown>;
   const rawRoom = sanitizeWebRtcRoom(String(body.room || body.roomName || ""));
   if (!rawRoom) {
@@ -5842,7 +6464,7 @@ app.post("/api/breakout/start", (req, res) => {
   return res.json({ success: true, breakout: snapshot });
 });
 
-app.post("/api/breakout/assign", (req, res) => {
+app.post("/api/breakout/assign", requireAuth, (req, res) => {
   const body = (req.body || {}) as Record<string, unknown>;
   const rawRoom = sanitizeWebRtcRoom(String(body.room || body.roomName || ""));
   if (!rawRoom) {
@@ -6184,7 +6806,7 @@ app.post("/api/breakout/leave-room", (req, res) => {
   return res.json({ success: true });
 });
 
-app.post("/api/breakout/broadcast", (req, res) => {
+app.post("/api/breakout/broadcast", requireAuth, (req, res) => {
   const body = (req.body || {}) as Record<string, unknown>;
   const rawRoom = sanitizeWebRtcRoom(String(body.room || body.roomName || ""));
   const message = String(body.message || "").trim().slice(0, 280);
@@ -6225,7 +6847,7 @@ app.post("/api/breakout/broadcast", (req, res) => {
   return res.json({ success: true, broadcast, breakout: snapshot });
 });
 
-app.post("/api/breakout/close", (req, res) => {
+app.post("/api/breakout/close", requireAuth, (req, res) => {
   const body = (req.body || {}) as Record<string, unknown>;
   const rawRoom = sanitizeWebRtcRoom(String(body.room || body.roomName || ""));
   if (!rawRoom) {
@@ -6251,7 +6873,7 @@ app.post("/api/breakout/close", (req, res) => {
 });
 
 // LiveKit End Room Endpoint
-app.post("/api/livekit/end-room", async (req, res) => {
+app.post("/api/livekit/end-room", requireAuth, async (req, res) => {
   const { roomName, courseId, eventId, senderId } = req.body || {};
   const rawRoom = String(roomName || req.body?.room || "").trim();
   const cleanRoom = sanitizeWebRtcRoom(rawRoom);
@@ -7457,9 +8079,21 @@ const sweepMemoryAndStaleRooms = () => {
     if (meta.updatedAt < roomCutoff && !webrtcRooms.has(rm)) {
       roomMetaMap.delete(rm);
       liveKitActiveRooms.delete(rm);
+      recentLiveKitTokenIssuances.delete(rm);
       roomWaitingMap.delete(rm);
       roomModeratorsMap.delete(rm);
       roomActiveEmailsMap.delete(rm);
+    }
+  }
+  const tokenHintCutoff = now - 2 * 60 * 60 * 1000;
+  for (const [rm, issuedMap] of recentLiveKitTokenIssuances.entries()) {
+    for (const [idKey, ts] of issuedMap.entries()) {
+      if (ts < tokenHintCutoff) {
+        issuedMap.delete(idKey);
+      }
+    }
+    if (issuedMap.size === 0) {
+      recentLiveKitTokenIssuances.delete(rm);
     }
   }
   for (const [rm] of roomActiveEmailsMap.entries()) {
@@ -7481,6 +8115,7 @@ const sweepMemoryAndStaleRooms = () => {
   ttsAudioCache.pruneExpired();
   clonedTtsAudioCache.pruneExpired();
   shortLiveLinkRegistry.pruneExpired();
+  liveKitTokenCache.pruneExpired();
 };
 const memorySweeperTimer = setInterval(sweepMemoryAndStaleRooms, 60_000);
 memorySweeperTimer.unref?.();
@@ -7646,6 +8281,16 @@ async function startServer() {
       }
     }
     webrtcRooms.clear();
+    for (const clients of userCallInStreamsMap.values()) {
+      for (const clientRes of clients) {
+        try {
+          clientRes.end();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    userCallInStreamsMap.clear();
 
     const forceExitTimer = setTimeout(() => {
       process.exit(0);

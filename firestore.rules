@@ -80,12 +80,28 @@ service cloud.firestore {
       allow read: if true;
       allow create: if isOwner(userId) || isSuperAdmin();
       allow delete: if isOwner(userId) || isSuperAdmin();
-      allow update: if isOwner(userId) || isSuperAdmin() || (
-        isAuthenticated() && (
+      allow update: if isSuperAdmin() || (
+        isOwner(userId) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'isSuspended', 'suspensionReason'
+        ])
+      ) || (
+        isAuthenticated() &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'isSuspended', 'suspensionReason', 'role', 'isApproved', 'approvalStatus'
+        ]) &&
+        (
           !('user' in request.resource.data) ||
           !('user' in resource.data) ||
-          !('personalInformation' in resource.data.user) ||
-          request.resource.data.user.personalInformation == resource.data.user.personalInformation
+          (
+            resource.data.user is map &&
+            (!('personalInformation' in resource.data.user) ||
+              request.resource.data.user.personalInformation == resource.data.user.personalInformation)
+          ) ||
+          (
+            resource.data.user is list &&
+            request.resource.data.user == resource.data.user
+          )
         )
       );
     }
@@ -104,16 +120,20 @@ service cloud.firestore {
 
       match /messages/{messageId} {
         allow read: if true;
-        allow create, update: if request.resource.data.text is string
+        allow create, update: if request.resource.data.keys().size() <= 16
+          && request.resource.data.text is string
           && request.resource.data.text.size() > 0
           && request.resource.data.text.size() <= 2000;
-        allow delete: if isAuthenticated();
+        allow delete: if isSuperAdmin() || (
+          isAuthenticated() && resource.data.senderId == request.auth.uid
+        );
       }
 
       match /transcripts/{entryId} {
         allow read: if true;
         allow delete: if isAuthenticated();
-        allow create, update: if request.resource.data.text is string
+        allow create, update: if request.resource.data.keys().size() <= 16
+          && request.resource.data.text is string
           && request.resource.data.text.size() > 0
           && request.resource.data.text.size() <= 3000;
       }

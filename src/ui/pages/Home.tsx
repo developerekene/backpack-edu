@@ -1,13 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { collection, doc, onSnapshot, setDoc } from "firebase/firestore";
-import {
-  db,
-  isFirestoreQuotaCooldownActive,
-  isFirestoreQuotaError,
-  triggerFirestoreQuotaCooldown,
-} from "../../lib/firebase";
 import { buildLoginRedirectUrl } from "../../lib/authRedirect";
 import { getQualificationTypeLabel } from "../../lib/qualifications";
 import {
@@ -55,6 +48,8 @@ import {
   Newspaper,
   Monitor,
   Lock,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 import { useAppContext } from "../../store/AppContext";
 import { useAuth } from "../../store/AuthContext";
@@ -91,60 +86,22 @@ import { normalizeLiveRoomName } from "../../lib/liveClass";
 import { requestServerWaitingRoom } from "../../lib/webrtcSignaling";
 import Footer from "../components/Footer";
 
+import {
+  STARTER_TESTIMONIALS,
+  computeTestimonialSummary,
+  deletePlatformTestimonial,
+  readCachedTestimonials,
+  submitPlatformTestimonial,
+  subscribeTestimonials,
+  type TestimonialItem,
+} from "../../lib/testimonials";
+
 const HOME_ITEMS_PER_PAGE = 10;
-
-interface TestimonialItem {
-  id: string;
-  userId?: string;
-  name: string;
-  role: string;
-  rating: number;
-  message: string;
-  createdAt?: string;
-  createdAtIso?: string;
-}
-
-const TESTIMONIALS_CACHE_KEY = "bp_testimonials";
-
-const formatTestimonialDate = (iso?: string, fallback?: string): string => {
-  if (!iso) return fallback || "";
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return fallback || "";
-  return parsed.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-};
-
-const DEFAULT_TESTIMONIALS: TestimonialItem[] = [
-  {
-    id: "t1",
-    name: "Amaka Okafor",
-    role: "Instructor · Lagos Tech Academy",
-    rating: 5,
-    message: "Backpack makes organising courses and tracking cohorts straightforward. Having attendance records and live rooms in one platform saves our school hours.",
-  },
-  {
-    id: "t2",
-    name: "Chinedu Nwosu",
-    role: "Computer Science Student",
-    rating: 5,
-    message: "I love having my live classes, assignment submissions, and progress gradebook in one spot. The cloud recordings make exam revision so convenient.",
-  },
-  {
-    id: "t3",
-    name: "Esther James",
-    role: "School Administrator · Accra",
-    rating: 5,
-    message: "The automatic direct salary and tuition payout system is a gamechanger. Funds settle straight into our accounts with no reconciliation friction.",
-  },
-];
 
 const Home: React.FC = () => {
   const navigate = useNavigate();
   const { courses, organizations } = useAppContext();
-  const { currentUser } = useAuth();
+  const { currentUser, firebaseUser } = useAuth();
   const {
     events,
     addEvent,
@@ -187,70 +144,80 @@ const Home: React.FC = () => {
   const [selectedLiveCourseId, setSelectedLiveCourseId] = useState("");
   const [selectedLiveEventId, setSelectedLiveEventId] = useState("");
 
-  // Backpack Mobile Android launch pre-registration state
-  const [preRegisteredPlay, setPreRegisteredPlay] = useState(false);
-  const [showPlayToast, setShowPlayToast] = useState(false);
-
-  // Testimonials state (persisted globally in Firestore with local cache fallback)
+  // Testimonials state (persisted globally in Firestore with real-time sync, edit, and delete)
   const [showTestimonialModal, setShowTestimonialModal] = useState(false);
+  const [editingTestimonialId, setEditingTestimonialId] = useState<string | null>(null);
   const [newRating, setNewRating] = useState(5);
   const [newMessage, setNewMessage] = useState("");
   const [newRoleTitle, setNewRoleTitle] = useState("");
   const [testimonialSuccess, setTestimonialSuccess] = useState(false);
   const [isSavingTestimonial, setIsSavingTestimonial] = useState(false);
+  const [deletingTestimonialId, setDeletingTestimonialId] = useState<string | null>(null);
   const [testimonialError, setTestimonialError] = useState<string | null>(null);
+  const [testimonialStarFilter, setTestimonialStarFilter] = useState<"all" | "5" | "4plus">("all");
+  const [showAllTestimonials, setShowAllTestimonials] = useState(false);
 
-  const [userTestimonials, setUserTestimonials] = useState<TestimonialItem[]>(() => {
-    try {
-      const saved = localStorage.getItem(TESTIMONIALS_CACHE_KEY);
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [userTestimonials, setUserTestimonials] = useState<TestimonialItem[]>(() =>
+    readCachedTestimonials(),
+  );
 
   useEffect(() => {
-    if (isFirestoreQuotaCooldownActive()) return;
-    const colRef = collection(db, "backpack", "platform_testimonials", "entries");
-    const unsubscribe = onSnapshot(
-      colRef,
-      (snapshot) => {
-        const fetched: TestimonialItem[] = snapshot.docs
-          .map((d) => {
-            const data = d.data() as Partial<TestimonialItem>;
-            return {
-              id: data.id || d.id,
-              userId: data.userId,
-              name: data.name || "Backpack User",
-              role: data.role || "Community Member",
-              rating: typeof data.rating === "number" ? data.rating : 5,
-              message: data.message || "",
-              createdAtIso: data.createdAtIso,
-              createdAt: formatTestimonialDate(data.createdAtIso, data.createdAt),
-            };
-          })
-          .filter((item) => item.message.trim().length > 0)
-          .sort((a, b) => {
-            const ta = a.createdAtIso ? new Date(a.createdAtIso).getTime() : 0;
-            const tb = b.createdAtIso ? new Date(b.createdAtIso).getTime() : 0;
-            return tb - ta;
-          });
-
-        setUserTestimonials(fetched);
-        try {
-          localStorage.setItem(TESTIMONIALS_CACHE_KEY, JSON.stringify(fetched));
-        } catch {
-          /* ignore */
-        }
-      },
-      (err) => {
-        if (isFirestoreQuotaError(err)) {
-          triggerFirestoreQuotaCooldown();
-        }
-      },
-    );
-    return () => unsubscribe();
+    return subscribeTestimonials(setUserTestimonials);
   }, []);
+
+  const currentUserTestimonial = useMemo(() => {
+    if (!currentUser) return null;
+    return (
+      userTestimonials.find(
+        (t) =>
+          Boolean(t.userId) &&
+          (t.userId === currentUser.id ||
+            (firebaseUser?.uid && t.userId === firebaseUser.uid)),
+      ) || null
+    );
+  }, [currentUser, firebaseUser?.uid, userTestimonials]);
+
+  const displayedTestimonialsSource = useMemo(
+    () => (userTestimonials.length > 0 ? userTestimonials : STARTER_TESTIMONIALS),
+    [userTestimonials],
+  );
+
+  const testimonialSummary = useMemo(
+    () => computeTestimonialSummary(displayedTestimonialsSource),
+    [displayedTestimonialsSource],
+  );
+
+  const filteredTestimonials = useMemo(() => {
+    if (testimonialStarFilter === "5") {
+      return displayedTestimonialsSource.filter((t) => (t.rating || 5) === 5);
+    }
+    if (testimonialStarFilter === "4plus") {
+      return displayedTestimonialsSource.filter((t) => (t.rating || 5) >= 4);
+    }
+    return displayedTestimonialsSource;
+  }, [displayedTestimonialsSource, testimonialStarFilter]);
+
+  const visibleTestimonials = useMemo(
+    () => (showAllTestimonials ? filteredTestimonials : filteredTestimonials.slice(0, 6)),
+    [filteredTestimonials, showAllTestimonials],
+  );
+
+  const openTestimonialComposer = (existing?: TestimonialItem | null) => {
+    setTestimonialError(null);
+    setTestimonialSuccess(false);
+    if (existing) {
+      setEditingTestimonialId(existing.id);
+      setNewRating(existing.rating || 5);
+      setNewRoleTitle(existing.role || "");
+      setNewMessage(existing.message || "");
+    } else {
+      setEditingTestimonialId(null);
+      setNewRating(5);
+      setNewRoleTitle("");
+      setNewMessage("");
+    }
+    setShowTestimonialModal(true);
+  };
 
   const handleAddTestimonial = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -259,56 +226,61 @@ const Home: React.FC = () => {
     setIsSavingTestimonial(true);
     setTestimonialError(null);
 
-    const nowIso = new Date().toISOString();
-    const testimonial: TestimonialItem = {
-      id: `t_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      userId: currentUser.id,
-      name: currentUser.name || "Backpack User",
-      role:
-        newRoleTitle.trim() ||
-        (currentUser.role === "student"
-          ? "Student"
-          : currentUser.role === "instructor"
-            ? "Instructor"
-            : "School Administrator"),
-      rating: newRating,
-      message: newMessage.trim(),
-      createdAtIso: nowIso,
-      createdAt: formatTestimonialDate(nowIso, "Just now"),
-    };
-
     try {
-      await setDoc(
-        doc(db, "backpack", "platform_testimonials", "entries", testimonial.id),
-        testimonial,
-      );
+      const saved = await submitPlatformTestimonial({
+        userId: currentUser.id,
+        name: currentUser.name || "Backpack User",
+        role:
+          newRoleTitle.trim() ||
+          (currentUser.role === "student"
+            ? "Student"
+            : currentUser.role === "instructor"
+              ? "Instructor"
+              : "School Administrator"),
+        rating: newRating,
+        message: newMessage.trim(),
+        contextType: "manual",
+        existingId: editingTestimonialId || undefined,
+      });
 
       setUserTestimonials((prev) => {
-        if (prev.some((t) => t.id === testimonial.id)) return prev;
-        const updated = [testimonial, ...prev];
-        try {
-          localStorage.setItem(TESTIMONIALS_CACHE_KEY, JSON.stringify(updated));
-        } catch {
-          /* ignore */
+        if (editingTestimonialId) {
+          return prev.map((t) =>
+            t.id === editingTestimonialId
+              ? { ...t, ...saved, createdAt: t.createdAt || saved.createdAt, createdAtIso: t.createdAtIso || saved.createdAtIso }
+              : t,
+          );
         }
-        return updated;
+        if (prev.some((t) => t.id === saved.id)) return prev;
+        return [saved, ...prev];
       });
 
       setTestimonialSuccess(true);
       setTimeout(() => {
         setTestimonialSuccess(false);
         setShowTestimonialModal(false);
+        setEditingTestimonialId(null);
         setNewMessage("");
         setNewRoleTitle("");
         setNewRating(5);
-      }, 1200);
-    } catch (err) {
-      if (isFirestoreQuotaError(err)) {
-        triggerFirestoreQuotaCooldown();
-      }
+      }, 1100);
+    } catch {
       setTestimonialError("Could not publish your testimonial right now. Please try again.");
     } finally {
       setIsSavingTestimonial(false);
+    }
+  };
+
+  const handleDeleteTestimonial = async (id: string) => {
+    if (!id || deletingTestimonialId) return;
+    setDeletingTestimonialId(id);
+    try {
+      await deletePlatformTestimonial(id);
+      setUserTestimonials((prev) => prev.filter((t) => t.id !== id));
+    } catch {
+      /* ignore */
+    } finally {
+      setDeletingTestimonialId(null);
     }
   };
 
@@ -2685,16 +2657,12 @@ const Home: React.FC = () => {
                 </div>
               </div>
 
-              {/* Get it on Google Play Button & Pre-register Actions */}
+              {/* Get it on Google Play Button */}
               <div className="pt-3 flex flex-wrap items-center gap-4">
-                {/* Official styled Get it on Google Play Button */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPreRegisteredPlay(true);
-                    setShowPlayToast(true);
-                    setTimeout(() => setShowPlayToast(false), 4000);
-                  }}
+                <a
+                  href="https://play.google.com/store/apps/details?id=com.devekene.backpack"
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="group inline-flex items-center gap-3.5 px-5 py-2.5 rounded-2xl bg-black hover:bg-slate-900 border border-slate-700 hover:border-slate-500 text-white transition-all shadow-xl hover:scale-105 cursor-pointer"
                   title="Get Backpack Mobile on Google Play"
                 >
@@ -2731,167 +2699,20 @@ const Home: React.FC = () => {
                       Google Play
                     </span>
                   </div>
-                </button>
-
-                {/* Pre-register status pill */}
-                {preRegisteredPlay ? (
-                  <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-semibold font-heading animate-in fade-in">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                    <span>✓ Pre-registered for Android Launch</span>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPreRegisteredPlay(true);
-                      setShowPlayToast(true);
-                      setTimeout(() => setShowPlayToast(false), 4000);
-                    }}
-                    className="text-xs font-semibold text-slate-300 hover:text-white underline underline-offset-4 cursor-pointer"
-                  >
-                    Notify me when the APK is available
-                  </button>
-                )}
+                </a>
               </div>
-
-              {/* Toast confirmation */}
-              {showPlayToast && (
-                <div className="p-3 bg-emerald-950/80 border border-emerald-600/50 rounded-xl text-emerald-200 text-xs flex items-center gap-2 max-w-md animate-in slide-in-from-top-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>Success! You're on the priority notification list for the Google Play APK release.</span>
-                </div>
-              )}
             </div>
 
-            {/* Right Column: High-Fidelity Mobile App Mockup View */}
+            {/* Right Column: Actual Backpack Mobile App Screen */}
             <div className="lg:col-span-5 flex justify-center">
-              {/* Phone Frame */}
-              <div className="relative w-[280px] sm:w-[320px] rounded-[42px] p-3 bg-gradient-to-b from-slate-700 via-slate-800 to-slate-900 border-4 border-slate-700/80 shadow-2xl shadow-cyan-950/50 ring-1 ring-white/10">
-                {/* Speaker Ear Notch / Dynamic Island */}
-                <div className="absolute top-6 left-1/2 -translate-x-1/2 w-24 h-4 bg-black rounded-full z-30 flex items-center justify-center">
-                  <span className="w-2.5 h-2.5 rounded-full bg-slate-900 ring-1 ring-slate-800 mr-2" />
-                  <span className="w-8 h-1 rounded-full bg-slate-800" />
-                </div>
-
-                {/* Smartphone Screen Canvas */}
-                <div className="relative w-full rounded-[34px] overflow-hidden bg-[#091824] text-slate-100 flex flex-col font-sans select-none border border-slate-800">
-                  {/* Status Bar */}
-                  <div className="pt-3 px-5 pb-2 flex items-center justify-between text-[10px] font-bold text-slate-300">
-                    <span>9:41</span>
-                    <div className="flex items-center gap-1.5">
-                      <Wifi className="w-3 h-3" />
-                      <span className="text-[9px]">5G</span>
-                      <span className="w-4 h-2 border border-slate-300 rounded-[2px] p-[1px] flex items-center">
-                        <span className="w-full h-full bg-emerald-400 rounded-[1px]" />
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* App Screen Header */}
-                  <div className="px-4 py-3 bg-[#0f2231] border-b border-slate-800 flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="w-7 h-7 rounded-lg bg-[#0078d4] text-white flex items-center justify-center font-bold text-xs">
-                        BP
-                      </div>
-                      <div>
-                        <p className="text-[11px] font-bold text-white leading-tight">Backpack Mobile</p>
-                        <p className="text-[9px] text-sky-400">Student Portal</p>
-                      </div>
-                    </div>
-                    <div className="w-6 h-6 rounded-full bg-slate-800 flex items-center justify-center text-slate-300 relative">
-                      <Bell className="w-3.5 h-3.5" />
-                      <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-red-500" />
-                    </div>
-                  </div>
-
-                  {/* App Screen Body */}
-                  <div className="p-3.5 space-y-3 text-left">
-                    {/* Welcome pill */}
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-300">Welcome back, <strong>Chinedu</strong> 👋</span>
-                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[9px] font-bold">Enrolled</span>
-                    </div>
-
-                    {/* Instant QR Check-in Banner */}
-                    <div className="rounded-xl p-3 bg-gradient-to-r from-[#0078d4] to-[#04a4ec] text-white shadow-md space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-bold uppercase tracking-wider bg-white/20 px-2 py-0.5 rounded-full">
-                          Attendance
-                        </span>
-                        <QrCode className="w-4 h-4 text-white" />
-                      </div>
-                      <p className="text-xs font-bold font-heading">
-                        Scan Campus QR Attendance
-                      </p>
-                      <button
-                        type="button"
-                        className="w-full py-1.5 rounded-lg bg-white text-[#0078d4] text-[11px] font-bold flex items-center justify-center gap-1 shadow-xs"
-                      >
-                        <QrCode className="w-3 h-3" />
-                        <span>Tap to Scan Lecture Roll-Call</span>
-                      </button>
-                    </div>
-
-                    {/* Active Live Class Card */}
-                    <div className="rounded-xl p-2.5 bg-slate-800/90 border border-slate-700/80 space-y-1.5">
-                      <div className="flex items-center justify-between text-[10px]">
-                        <span className="flex items-center gap-1 text-red-400 font-bold">
-                          <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
-                          LIVE CLASSROOM
-                        </span>
-                        <span className="text-slate-400">10:00 AM</span>
-                      </div>
-                      <p className="text-xs font-bold text-white truncate">
-                        Data Structures &amp; Algorithms
-                      </p>
-                      <p className="text-[10px] text-slate-400 truncate">
-                        Dr. Adaora Eze · University of Ibadan
-                      </p>
-                      <div className="pt-1 flex items-center justify-between">
-                        <span className="text-[9px] text-emerald-400">Low-data optimised</span>
-                        <span className="px-2 py-0.5 rounded bg-[#0078d4] text-white text-[10px] font-bold">
-                          Enter Room
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Offline Downloads Widget */}
-                    <div className="rounded-xl p-2.5 bg-slate-800/60 border border-slate-700/60 flex items-center justify-between text-[10px]">
-                      <div className="flex items-center gap-2">
-                        <Download className="w-4 h-4 text-emerald-400" />
-                        <div>
-                          <p className="font-bold text-white">Offline Synced</p>
-                          <p className="text-slate-400">3 Lectures ready</p>
-                        </div>
-                      </div>
-                      <span className="text-emerald-400 font-bold">Available Offline</span>
-                    </div>
-                  </div>
-
-                  {/* App Bottom Navigation Bar */}
-                  <div className="mt-auto px-4 py-2.5 bg-[#0f2231] border-t border-slate-800 flex items-center justify-between text-slate-400 text-[9px]">
-                    <span className="flex flex-col items-center text-[#04a4ec] font-bold">
-                      <School className="w-3.5 h-3.5" />
-                      Home
-                    </span>
-                    <span className="flex flex-col items-center">
-                      <Video className="w-3.5 h-3.5" />
-                      Live
-                    </span>
-                    <span className="flex flex-col items-center">
-                      <GraduationCap className="w-3.5 h-3.5" />
-                      Courses
-                    </span>
-                    <span className="flex flex-col items-center">
-                      <UserCheck className="w-3.5 h-3.5" />
-                      Profile
-                    </span>
-                  </div>
-
-                  {/* Bottom Home Indicator */}
-                  <div className="pb-1.5 pt-1 flex justify-center bg-[#0f2231]">
-                    <span className="w-20 h-1 bg-slate-600 rounded-full" />
-                  </div>
+              <div className="relative w-[265px] sm:w-[295px] rounded-[38px] p-2.5 bg-gradient-to-b from-slate-700 via-slate-800 to-slate-900 border-4 border-slate-700/80 shadow-2xl shadow-cyan-950/50 ring-1 ring-white/10">
+                <div className="relative w-full rounded-[30px] overflow-hidden bg-[#0e1726] border border-slate-800">
+                  <img
+                    src="/assets/aistudio/screenshot_2__5__57f3a964.png"
+                    alt="Backpack Mobile Android App Dashboard"
+                    className="w-full h-auto block select-none"
+                    loading="lazy"
+                  />
                 </div>
               </div>
             </div>
@@ -2902,86 +2723,208 @@ const Home: React.FC = () => {
       {/* ======================================================== */}
       {/* 8. TESTIMONIALS (Community Stories)                      */}
       {/* ======================================================== */}
-      <section id="testimonials" className="space-y-8 py-6 border-t border-slate-200 dark:border-slate-800">
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="text-center sm:text-left space-y-1">
+      <section id="testimonials" className="space-y-6 py-6 border-t border-slate-200 dark:border-slate-800">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div className="text-center sm:text-left space-y-1.5">
             <span className="text-xs font-bold text-[#0078d4] uppercase tracking-wider block font-heading">
               Community Voices
             </span>
             <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold font-heading text-slate-900 dark:text-white tracking-tight break-words">
-              Trusted by Educators & Students
+              Trusted by Educators &amp; Students
             </h2>
-            <p className="text-slate-600 dark:text-slate-400 text-xs sm:text-sm font-body">
-              See how educational communities across Africa are utilising Backpack.
-            </p>
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs sm:text-sm text-slate-600 dark:text-slate-400 font-body">
+              <span className="inline-flex items-center gap-1 font-semibold text-slate-900 dark:text-white tabular-nums">
+                <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
+                {testimonialSummary.averageRating.toFixed(1)} / 5
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">
+                {userTestimonials.length > 0
+                  ? `${userTestimonials.length} verified ${userTestimonials.length === 1 ? "review" : "reviews"}`
+                  : "Featured community stories"}
+              </span>
+            </div>
           </div>
 
-          {currentUser ? (
-            <button
-              onClick={() => setShowTestimonialModal(true)}
-              className="px-4 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs sm:text-sm font-bold font-heading transition shadow-xs flex items-center gap-2 shrink-0 cursor-pointer"
-            >
-              <MessageSquarePlus className="w-4 h-4" />
-              <span>Add Your Testimonial</span>
-            </button>
-          ) : (
-            <Link
-              to={buildLoginRedirectUrl("/#testimonials")}
-              className="px-4 py-2.5 bg-[#f0f7fd] dark:bg-[#132838] hover:bg-[#e2f0fb] dark:hover:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec] border border-[#d6e9f8] dark:border-[#1e3a52] rounded-xl text-xs sm:text-sm font-bold font-heading transition flex items-center gap-2 shrink-0 cursor-pointer"
-            >
-              <MessageSquarePlus className="w-4 h-4" />
-              <span>Sign in to Share Review</span>
-            </Link>
-          )}
+          <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2.5">
+            {displayedTestimonialsSource.length > 3 && (
+              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/90 rounded-xl">
+                {(
+                  [
+                    { key: "all", label: "All" },
+                    { key: "5", label: "5 Stars" },
+                    { key: "4plus", label: "4+ Stars" },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => {
+                      setTestimonialStarFilter(tab.key);
+                      setShowAllTestimonials(false);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      testimonialStarFilter === tab.key
+                        ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                        : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {currentUser ? (
+              <button
+                type="button"
+                onClick={() => openTestimonialComposer(currentUserTestimonial)}
+                className="px-4 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs sm:text-sm font-bold font-heading transition shadow-xs flex items-center gap-2 shrink-0 cursor-pointer whitespace-nowrap"
+              >
+                {currentUserTestimonial ? (
+                  <>
+                    <Pencil className="w-4 h-4" />
+                    <span>Edit Your Testimonial</span>
+                  </>
+                ) : (
+                  <>
+                    <MessageSquarePlus className="w-4 h-4" />
+                    <span>Add Your Testimonial</span>
+                  </>
+                )}
+              </button>
+            ) : (
+              <Link
+                to={buildLoginRedirectUrl("/#testimonials")}
+                className="px-4 py-2.5 bg-[#f0f7fd] dark:bg-[#132838] hover:bg-[#e2f0fb] dark:hover:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec] border border-[#d6e9f8] dark:border-[#1e3a52] rounded-xl text-xs sm:text-sm font-bold font-heading transition flex items-center gap-2 shrink-0 cursor-pointer whitespace-nowrap"
+              >
+                <MessageSquarePlus className="w-4 h-4" />
+                <span>Sign in to Share Review</span>
+              </Link>
+            )}
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {[...userTestimonials, ...DEFAULT_TESTIMONIALS].map((item) => (
-            <article
-              key={item.id}
-              className="bg-white dark:bg-slate-800/80 rounded-2xl p-5 sm:p-6 border border-slate-200 dark:border-slate-700 shadow-xs space-y-4 flex flex-col justify-between"
+        {visibleTestimonials.length === 0 ? (
+          <div className="bg-white dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-2xl p-8 text-center space-y-2">
+            <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+              No testimonials match this rating filter yet.
+            </p>
+            <button
+              type="button"
+              onClick={() => setTestimonialStarFilter("all")}
+              className="text-xs font-bold text-[#0078d4] hover:underline cursor-pointer"
             >
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1 text-amber-500">
-                    {[...Array(item.rating || 5)].map((_, i) => (
-                      <Star key={i} className="w-4 h-4 fill-current" />
-                    ))}
+              Show all testimonials
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            {visibleTestimonials.map((item) => {
+              const isRealEntry = !item.id.startsWith("starter_");
+              const isOwnEntry =
+                isRealEntry &&
+                Boolean(currentUser) &&
+                Boolean(item.userId) &&
+                (item.userId === currentUser?.id ||
+                  (Boolean(firebaseUser?.uid) && item.userId === firebaseUser?.uid));
+              const canDeleteEntry =
+                isRealEntry && (isOwnEntry || isSuperAdminUser(currentUser));
+
+              return (
+                <article
+                  key={item.id}
+                  className="bg-white dark:bg-slate-800/80 rounded-2xl p-5 sm:p-6 border border-slate-200 dark:border-slate-700 shadow-xs space-y-4 flex flex-col justify-between"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1 text-amber-500">
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <Star
+                            key={star}
+                            className={`w-4 h-4 ${
+                              star <= (item.rating || 5)
+                                ? "fill-amber-500 text-amber-500"
+                                : "text-slate-200 dark:text-slate-700"
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {item.createdAt && (
+                          <span className="text-[11px] text-slate-400 tabular-nums">
+                            {item.createdAt}
+                          </span>
+                        )}
+                        {isOwnEntry && (
+                          <button
+                            type="button"
+                            onClick={() => openTestimonialComposer(item)}
+                            title="Edit your testimonial"
+                            aria-label="Edit your testimonial"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-[#0078d4] hover:bg-slate-100 dark:hover:bg-slate-700/70 transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {canDeleteEntry && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTestimonial(item.id)}
+                            disabled={deletingTestimonialId === item.id}
+                            title="Delete testimonial"
+                            aria-label="Delete testimonial"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-body">
+                      &ldquo;{item.message}&rdquo;
+                    </p>
                   </div>
-                  {item.createdAt && (
-                    <span className="text-[10px] text-slate-400 font-mono">
-                      {item.createdAt}
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed italic font-body">
-                  "{item.message}"
-                </p>
-              </div>
-              <div className="pt-3 border-t border-slate-100 dark:border-slate-700 flex items-center gap-3">
-                <div className="w-9 h-9 rounded-full bg-[#0078d4]/10 text-[#0078d4] font-bold font-heading text-xs flex items-center justify-center shrink-0">
-                  {item.name
-                    .split(" ")
-                    .map((n) => n[0])
-                    .join("")
-                    .slice(0, 2)
-                    .toUpperCase()}
-                </div>
-                <div className="min-w-0">
-                  <h4 className="text-xs font-bold font-heading text-slate-900 dark:text-white truncate">
-                    {item.name}
-                  </h4>
-                  <p className="text-[11px] text-slate-500 font-body truncate">
-                    {item.role}
-                  </p>
-                </div>
-              </div>
-            </article>
-          ))}
-        </div>
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-700 flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-full bg-[#0078d4]/10 text-[#0078d4] font-bold font-heading text-xs flex items-center justify-center shrink-0">
+                      {item.name
+                        .split(" ")
+                        .map((n) => n[0])
+                        .join("")
+                        .slice(0, 2)
+                        .toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <h4 className="text-xs font-bold font-heading text-slate-900 dark:text-white truncate">
+                        {item.name}
+                      </h4>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-body truncate">
+                        {item.role}
+                      </p>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+
+        {filteredTestimonials.length > 6 && (
+          <div className="flex justify-center pt-1">
+            <button
+              type="button"
+              onClick={() => setShowAllTestimonials((prev) => !prev)}
+              className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+            >
+              {showAllTestimonials
+                ? "Show fewer testimonials"
+                : `Show all ${filteredTestimonials.length} testimonials`}
+            </button>
+          </div>
+        )}
       </section>
 
-      {/* Testimonial Submission Modal */}
+      {/* Testimonial Submission / Edit Modal */}
       {showTestimonialModal && currentUser && (
         <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white dark:bg-[#0f2231] rounded-3xl max-w-lg w-full border border-[#d6e9f8] dark:border-[#1e3a52] shadow-2xl p-6 sm:p-8 space-y-5 animate-in zoom-in-95">
@@ -2992,7 +2935,7 @@ const Home: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="text-lg font-bold text-slate-900 dark:text-white font-heading">
-                    Add Your Testimonial
+                    {editingTestimonialId ? "Edit Your Testimonial" : "Add Your Testimonial"}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 font-body">
                     Share your experience with the Backpack learning community
@@ -3002,7 +2945,7 @@ const Home: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowTestimonialModal(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -3012,7 +2955,7 @@ const Home: React.FC = () => {
               <div className="p-4 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 text-emerald-700 dark:text-emerald-400 rounded-2xl text-center space-y-2">
                 <CheckCircle2 className="w-8 h-8 mx-auto text-emerald-500" />
                 <h4 className="font-bold text-sm font-heading">
-                  Testimonial Submitted!
+                  {editingTestimonialId ? "Testimonial Updated!" : "Testimonial Submitted!"}
                 </h4>
                 <p className="text-xs font-body">
                   Thank you for contributing to the Backpack community.
@@ -3042,7 +2985,7 @@ const Home: React.FC = () => {
                         />
                       </button>
                     ))}
-                    <span className="text-xs font-bold text-slate-600 dark:text-slate-300 font-heading ml-2">
+                    <span className="text-xs font-bold text-slate-600 dark:text-slate-300 font-heading ml-2 tabular-nums">
                       {newRating} / 5 Stars
                     </span>
                   </div>
@@ -3104,7 +3047,13 @@ const Home: React.FC = () => {
                     className="flex-1 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1 font-heading shadow-xs cursor-pointer disabled:opacity-60"
                   >
                     <Send className="w-3.5 h-3.5 mr-1" />
-                    <span>{isSavingTestimonial ? "Publishing..." : "Submit Review"}</span>
+                    <span>
+                      {isSavingTestimonial
+                        ? "Saving..."
+                        : editingTestimonialId
+                          ? "Save Changes"
+                          : "Submit Review"}
+                    </span>
                   </button>
                 </div>
               </form>

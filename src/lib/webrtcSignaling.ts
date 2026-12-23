@@ -1,4 +1,5 @@
 import { normalizeLiveRoomName } from './liveClass';
+import { getFirebaseAuthHeaders } from './authFetch';
 import {
   clearCloudRoomTranscript,
   fetchCloudRoomChat,
@@ -95,9 +96,10 @@ export const WEBRTC_ICE_SERVERS: RTCIceServer[] = [
 
 const postJson = async (url: string, body: unknown): Promise<Response | null> => {
   try {
+    const authHeaders = await getFirebaseAuthHeaders(false);
     return await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify(body),
     });
   } catch {
@@ -933,9 +935,10 @@ export async function admitServerWaitingRoom(
 ): Promise<{ admittedUserIds?: string[]; waiting?: ServerWaitingRoomEntry[] } | null> {
   const cleanRoom = normalizeLiveRoomName(roomName);
   try {
+    const authHeaders = await getFirebaseAuthHeaders(false);
     const res = await fetch('/api/webrtc/waiting-room/admit', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify({
         room: cleanRoom,
         courseId: scope?.courseId,
@@ -960,9 +963,10 @@ export async function rejectServerWaitingRoom(
 ): Promise<{ waiting?: ServerWaitingRoomEntry[] } | null> {
   const cleanRoom = normalizeLiveRoomName(roomName);
   try {
+    const authHeaders = await getFirebaseAuthHeaders(false);
     const res = await fetch('/api/webrtc/waiting-room/reject', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify({
         room: cleanRoom,
         courseId: scope?.courseId,
@@ -1026,9 +1030,10 @@ export async function updateRoomModerator(
 ): Promise<{ success: boolean; moderators?: RoomModeratorEntry[]; error?: string }> {
   const cleanRoom = normalizeLiveRoomName(roomName);
   try {
+    const authHeaders = await getFirebaseAuthHeaders(false);
     const res = await fetch('/api/livekit/moderators', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify({
         roomName: cleanRoom,
         room: cleanRoom,

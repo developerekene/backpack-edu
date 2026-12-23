@@ -60,6 +60,7 @@ import {
   Video,
   VideoOff,
   PhoneOff,
+  PhoneOutgoing,
   Monitor,
   MessageSquare,
   Users,
@@ -140,6 +141,7 @@ import {
   getShortAttendeeJoinUrl,
   registerShortLiveLink,
 } from '../../lib/liveClass';
+import { dispatchFeedbackPrompt } from '../../lib/testimonials';
 import {
   joinWebRtcRoom,
   leaveWebRtcRoomAndCheckEmpty,
@@ -194,6 +196,7 @@ import { useAppContext } from '../../store/AppContext';
 import { useEventContext } from '../../store/EventContext';
 import { useAuth } from '../../store/AuthContext';
 import { getStoredGuestIdentity } from '../../lib/eventEligibility';
+import { LiveCallInModal } from './LiveCallInModal';
 import type { EventWaitingParticipant } from '../../types';
 
 interface LiveKitCallProps {
@@ -252,8 +255,9 @@ const RESPONSIVE_GRID_LAYOUTS: GridLayoutDefinition[] = [
 ];
 
 const MAX_CAROUSEL_TILES = 8;
-const MAX_SUBSCRIBED_AUDIO_TRACKS = 16;
+const MAX_SUBSCRIBED_AUDIO_TRACKS = 12;
 const ACTIVE_SPEAKER_GRACE_MS = 10_000;
+const AUDIO_UNSUB_GRACE_MS = 8_000;
 
 const HOST_PRIVILEGED_ROLES = new Set([
   'host',
@@ -574,6 +578,7 @@ const ResponsiveVideoConference: React.FC<{
     if (!room) return;
     let disposed = false;
     let timerId: number | null = null;
+    const mutedSince = new Map<string, number>();
 
     const reconcileSubscriptions = () => {
       if (disposed || room.state !== ConnectionState.Connected) return;
@@ -625,6 +630,7 @@ const ResponsiveVideoConference: React.FC<{
 
       // 1. Collect and prioritize remote microphone publications for active-speaker audio budget
       const audioCandidates: Array<{ pub: RemoteTrackPublication; priority: number }> = [];
+      const activeMicKeys = new Set<string>();
 
       for (const remote of room.remoteParticipants.values()) {
         const isHostOrSpeaker = isParticipantHostOrSpeaker(remote, syncedProfilesRef.current);
@@ -673,16 +679,26 @@ const ResponsiveVideoConference: React.FC<{
           }
 
           if (pub.source === Track.Source.Microphone) {
+            const micKey = `${remote.identity}::${pub.trackSid}`;
+            activeMicKeys.add(micKey);
             if (pub.isMuted) {
               if (pub.isSubscribed) {
-                try {
-                  pub.setSubscribed(false);
-                } catch {
-                  /* ignore */
+                const firstMutedAt = mutedSince.get(micKey) ?? now;
+                if (!mutedSince.has(micKey)) mutedSince.set(micKey, firstMutedAt);
+                // Keep recently muted mic tracks subscribed briefly to prevent SDP renegotiation churn
+                if (now - firstMutedAt < AUDIO_UNSUB_GRACE_MS) {
+                  audioCandidates.push({ pub, priority: isHostOrSpeaker ? 120 : 5 });
+                } else {
+                  try {
+                    pub.setSubscribed(false);
+                  } catch {
+                    /* ignore */
+                  }
                 }
               }
               continue;
             }
+            mutedSince.delete(micKey);
             let priority = 10;
             if (isSpeakingNow) priority += 1000;
             else if (recentlySpoke) priority += 600;
@@ -691,6 +707,10 @@ const ResponsiveVideoConference: React.FC<{
             audioCandidates.push({ pub, priority });
           }
         }
+      }
+
+      for (const key of mutedSince.keys()) {
+        if (!activeMicKeys.has(key)) mutedSince.delete(key);
       }
 
       if (audioCandidates.length > MAX_SUBSCRIBED_AUDIO_TRACKS) {
@@ -713,7 +733,7 @@ const ResponsiveVideoConference: React.FC<{
       timerId = window.setTimeout(() => {
         timerId = null;
         reconcileSubscriptions();
-      }, 90);
+      }, 450);
     };
 
     reconcileSubscriptions();
@@ -724,8 +744,6 @@ const ResponsiveVideoConference: React.FC<{
     room.on(RoomEvent.TrackUnpublished, scheduleReconcile);
     room.on(RoomEvent.TrackMuted, scheduleReconcile);
     room.on(RoomEvent.TrackUnmuted, scheduleReconcile);
-    room.on(RoomEvent.ParticipantAttributesChanged, scheduleReconcile);
-    room.on(RoomEvent.ParticipantMetadataChanged, scheduleReconcile);
 
     return () => {
       disposed = true;
@@ -740,8 +758,6 @@ const ResponsiveVideoConference: React.FC<{
       room.off(RoomEvent.TrackUnpublished, scheduleReconcile);
       room.off(RoomEvent.TrackMuted, scheduleReconcile);
       room.off(RoomEvent.TrackUnmuted, scheduleReconcile);
-      room.off(RoomEvent.ParticipantAttributesChanged, scheduleReconcile);
-      room.off(RoomEvent.ParticipantMetadataChanged, scheduleReconcile);
     };
   }, [
     room,
@@ -2133,10 +2149,23 @@ const LiveKitDomPortalController: React.FC<{
       syncTileOrientations();
     };
 
+    let rafId: number | null = null;
+    const scheduleSyncDom = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        syncDom();
+      });
+    };
+
     syncDom();
-    const observer = new MutationObserver(syncDom);
+    const observer = new MutationObserver(scheduleSyncDom);
     observer.observe(root, { childList: true, subtree: true });
     return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       observer.disconnect();
       syncTileOrientationsRef.current = () => {};
     };
@@ -2467,6 +2496,7 @@ const LiveKitParticipantsPanel: React.FC<{
   onLowerParticipantHand?: (identity: string) => void;
   onLowerAllHands?: () => void;
   onLowerLocalHand?: () => void;
+  onOpenCallIn?: () => void;
 }> = ({
   isOpen,
   onClose,
@@ -2503,6 +2533,7 @@ const LiveKitParticipantsPanel: React.FC<{
   onLowerParticipantHand,
   onLowerAllHands,
   onLowerLocalHand,
+  onOpenCallIn,
 }) => {
   const participants = useParticipants();
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -2566,14 +2597,27 @@ const LiveKitParticipantsPanel: React.FC<{
               : `In Classroom (${participants.length.toLocaleString()})`}
           </h4>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition cursor-pointer"
-          aria-label="Close participants"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          {canManageParticipants && onOpenCallIn && (
+            <button
+              type="button"
+              onClick={onOpenCallIn}
+              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+              title="Call in a user to this live call"
+            >
+              <PhoneOutgoing className="w-3 h-3" />
+              <span>Call In</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition cursor-pointer"
+            aria-label="Close participants"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* Dedicated Waiting List Section inside Live Call (shows EVERY waiting participant) */}
@@ -3079,36 +3123,31 @@ const LiveKitRaisedHandsOverlay: React.FC<{
   handRaisedMap: Record<string, boolean>;
   syncedProfiles: Record<string, LiveKitSyncedProfile>;
 }> = ({ localHandRaised, localDisplayName, handRaisedMap, syncedProfiles }) => {
-  const participants = useParticipants();
+  const room = useRoomContext();
   const names: string[] = [];
 
   if (localHandRaised) {
     names.push(`${localDisplayName} (You)`);
   }
 
-  for (const p of participants) {
-    if (p.isLocal) continue;
-    if (!handRaisedMap[p.identity]) continue;
+  for (const [identity, raised] of Object.entries(handRaisedMap)) {
+    if (!raised) continue;
+    const remote = room?.remoteParticipants.get(identity);
     let metadata: LiveKitSyncedProfile = {};
-    try {
-      if (p.metadata) metadata = JSON.parse(p.metadata);
-    } catch {
-      /* ignore */
+    if (remote?.metadata) {
+      try {
+        metadata = JSON.parse(remote.metadata);
+      } catch {
+        /* ignore */
+      }
     }
-    const synced = syncedProfiles[p.identity];
+    const synced = syncedProfiles[identity];
     names.push(
       synced?.displayName ||
         metadata.displayName ||
-        stripParticipantIdentitySuffix(p.name || p.identity || 'Participant') ||
+        stripParticipantIdentitySuffix(remote?.name || remote?.identity || identity || 'Participant') ||
         'Participant'
     );
-  }
-
-  for (const [identity, raised] of Object.entries(handRaisedMap)) {
-    if (!raised) continue;
-    if (participants.some((p) => p.identity === identity)) continue;
-    const synced = syncedProfiles[identity];
-    names.push(synced?.displayName || stripParticipantIdentitySuffix(identity) || 'Participant');
   }
 
   if (names.length === 0) return null;
@@ -3499,6 +3538,7 @@ const LARGE_CALL_RESERVE_THRESHOLD = 30;
 const LiveKitRoomController: React.FC<{
   initialAudioEnabled: boolean;
   initialVideoEnabled: boolean;
+  serverParticipantHintCount?: number;
   isMutedRef: React.MutableRefObject<boolean>;
   speakerOutputModeRef: React.MutableRefObject<SpeakerOutputMode>;
   preCapturedAudioTrackRef: React.MutableRefObject<LocalAudioTrack | null>;
@@ -3569,6 +3609,7 @@ const LiveKitRoomController: React.FC<{
 }> = ({
   initialAudioEnabled,
   initialVideoEnabled,
+  serverParticipantHintCount = 1,
   isMutedRef,
   speakerOutputModeRef,
   preCapturedAudioTrackRef,
@@ -3647,6 +3688,7 @@ const LiveKitRoomController: React.FC<{
   const canShareScreenRef = useRef(canShareScreen);
   const authorizedScreenSharersRef = useRef(authorizedScreenSharers);
   const recordingPermissionModeRef = useRef(recordingPermissionMode);
+  const serverParticipantHintCountRef = useRef(serverParticipantHintCount);
 
   useEffect(() => {
     onProfileReceivedRef.current = onProfileReceived;
@@ -3681,6 +3723,7 @@ const LiveKitRoomController: React.FC<{
     canShareScreenRef.current = canShareScreen;
     authorizedScreenSharersRef.current = authorizedScreenSharers;
     recordingPermissionModeRef.current = recordingPermissionMode;
+    serverParticipantHintCountRef.current = serverParticipantHintCount;
   }, [
     onProfileReceived,
     onProfilesBatchReceived,
@@ -3714,16 +3757,18 @@ const LiveKitRoomController: React.FC<{
     canShareScreen,
     authorizedScreenSharers,
     recordingPermissionMode,
+    serverParticipantHintCount,
   ]);
 
-  // O(1) native LiveKit SFU Participant Metadata & Attributes sync:
-  // Replaces all client-to-room bp-profile / bp-profile-request DataChannel broadcasts.
+  // O(1) native LiveKit SFU Participant Attributes sync:
+  // Avoids N×N join storms by skipping redundant updates when token-embedded attributes already match,
+  // and only transmitting changed attributes (never firing duplicate setAttributes + setMetadata together).
   const pushLocalMetadataToLiveKit = useCallback(
     (force = false) => {
       if (!room || room.state !== ConnectionState.Connected) return;
       const profile = localProfileRef.current;
       const raised = localHandRaisedRef.current;
-      const attributes: Record<string, string> = {
+      const desiredAttributes: Record<string, string> = {
         bp_name: String(profile.displayName || '').slice(0, 80),
         bp_role: String(profile.role || 'student').slice(0, 40),
         bp_speaker: profile.isGuestSpeaker ? '1' : '0',
@@ -3731,22 +3776,40 @@ const LiveKitRoomController: React.FC<{
         bp_orient: profile.cameraOrientation === 'portrait' ? 'portrait' : 'landscape',
         bp_hand: raised ? '1' : '0',
       };
+      const existingAttrs = room.localParticipant.attributes || {};
+      const changedAttributes: Record<string, string> = {};
+      let hasAttrDiff = false;
+      for (const [k, v] of Object.entries(desiredAttributes)) {
+        // Default hand-raised '0' when token omitted bp_hand does not need an initial broadcast
+        if (k === 'bp_hand' && v === '0' && existingAttrs[k] === undefined) continue;
+        if (existingAttrs[k] !== v) {
+          changedAttributes[k] = v;
+          hasAttrDiff = true;
+        }
+      }
       const metaJson = JSON.stringify({
-        displayName: attributes.bp_name,
-        role: attributes.bp_role,
+        displayName: desiredAttributes.bp_name,
+        role: desiredAttributes.bp_role,
         isGuestSpeaker: Boolean(profile.isGuestSpeaker),
         isGuest: Boolean(profile.isGuest),
-        cameraOrientation: attributes.bp_orient,
+        cameraOrientation: desiredAttributes.bp_orient,
         handRaised: raised,
       });
-      if (!force && lastSyncedMetaPayloadRef.current === metaJson) return;
+      if (!force && !hasAttrDiff && lastSyncedMetaPayloadRef.current === metaJson) return;
+      if (!hasAttrDiff && room.localParticipant.metadata) {
+        lastSyncedMetaPayloadRef.current = metaJson;
+        return;
+      }
       lastSyncedMetaPayloadRef.current = metaJson;
       try {
         if (typeof room.localParticipant.setAttributes === 'function') {
-          void room.localParticipant.setAttributes(attributes).catch(() => {});
-        }
-        if (typeof room.localParticipant.setMetadata === 'function') {
-          void room.localParticipant.setMetadata(metaJson).catch(() => {});
+          if (hasAttrDiff) {
+            void room.localParticipant.setAttributes(changedAttributes).catch(() => {});
+          }
+        } else if (typeof room.localParticipant.setMetadata === 'function') {
+          if (room.localParticipant.metadata !== metaJson) {
+            void room.localParticipant.setMetadata(metaJson).catch(() => {});
+          }
         }
       } catch {
         /* ignore if token lacks canUpdateOwnMetadata */
@@ -3814,11 +3877,44 @@ const LiveKitRoomController: React.FC<{
     };
 
     const scheduledTimers = new Set<number>();
+    let pendingProfileUpdates: Record<string, LiveKitSyncedProfile> = {};
+    let profileFlushTimer: number | null = null;
+    let hostPresenceTimer: number | null = null;
+    let lastReportedHostPresence: boolean | null = null;
+
+    const flushPendingProfiles = () => {
+      if (profileFlushTimer !== null) {
+        scheduledTimers.delete(profileFlushTimer);
+        window.clearTimeout(profileFlushTimer);
+        profileFlushTimer = null;
+      }
+      if (disposed) {
+        pendingProfileUpdates = {};
+        return;
+      }
+      const batch = pendingProfileUpdates;
+      pendingProfileUpdates = {};
+      if (Object.keys(batch).length === 0) return;
+      if (onProfilesBatchReceivedRef.current) {
+        onProfilesBatchReceivedRef.current(batch);
+      } else {
+        for (const [id, prof] of Object.entries(batch)) {
+          onProfileReceivedRef.current(id, prof);
+        }
+      }
+    };
 
     const hydrateParticipantFromLiveKit = (participant: Participant) => {
       if (!participant || participant.isLocal || !participant.identity) return;
       const profile = extractLiveKitParticipantProfile(participant);
-      onProfileReceivedRef.current(participant.identity, profile);
+      pendingProfileUpdates[participant.identity] = profile;
+      if (profileFlushTimer === null) {
+        const tid = window.setTimeout(() => {
+          flushPendingProfiles();
+        }, 350);
+        profileFlushTimer = tid;
+        scheduledTimers.add(tid);
+      }
       const handAttr = participant.attributes?.bp_hand;
       if (handAttr === '1' || handAttr === '0') {
         onHandStateReceivedRef.current?.(participant.identity, handAttr === '1');
@@ -3834,10 +3930,21 @@ const LiveKitRoomController: React.FC<{
       }
     };
 
-    const recomputeHostPresenceFromLiveKit = () => {
+    const emitHostPresence = (present: boolean) => {
+      if (lastReportedHostPresence === present) return;
+      lastReportedHostPresence = present;
+      onHostPresenceChangeRef.current?.(present);
+    };
+
+    const runHostPresenceScan = () => {
+      if (hostPresenceTimer !== null) {
+        scheduledTimers.delete(hostPresenceTimer);
+        window.clearTimeout(hostPresenceTimer);
+        hostPresenceTimer = null;
+      }
       if (disposed || room.state !== ConnectionState.Connected) return;
       if (canAssignModeratorsRef.current) {
-        onHostPresenceChangeRef.current?.(true);
+        emitHostPresence(true);
         return;
       }
       let hostFound = false;
@@ -3849,7 +3956,31 @@ const LiveKitRoomController: React.FC<{
           break;
         }
       }
-      onHostPresenceChangeRef.current?.(hostFound);
+      emitHostPresence(hostFound);
+    };
+
+    const recomputeHostPresenceFromLiveKit = (hintParticipant?: Participant, isDisconnect = false) => {
+      if (disposed || room.state !== ConnectionState.Connected) return;
+      if (canAssignModeratorsRef.current) {
+        emitHostPresence(true);
+        return;
+      }
+      if (hintParticipant && !hintParticipant.isLocal && !isDisconnect) {
+        const roleLower = String(extractLiveKitParticipantProfile(hintParticipant).role || '').toLowerCase();
+        if (HOST_PRIVILEGED_ROLES.has(roleLower)) {
+          emitHostPresence(true);
+          return;
+        }
+        // If we already know a host is present and a non-host joined/updated, skip O(N) scan
+        if (lastReportedHostPresence === true) return;
+      }
+      if (hostPresenceTimer === null) {
+        const tid = window.setTimeout(() => {
+          runHostPresenceScan();
+        }, 350);
+        hostPresenceTimer = tid;
+        scheduledTimers.add(tid);
+      }
     };
 
     const hydrateAllRemoteParticipantsBatch = () => {
@@ -3872,7 +4003,7 @@ const LiveKitRoomController: React.FC<{
           }
         }
       }
-      recomputeHostPresenceFromLiveKit();
+      runHostPresenceScan();
     };
 
     const handleRoomMetadataString = (rawMetadata?: string) => {
@@ -4063,7 +4194,10 @@ const LiveKitRoomController: React.FC<{
 
     const applyLargeCallReserveIfNeeded = () => {
       if (disposed || room.state !== ConnectionState.Connected) return;
-      const totalParticipants = room.remoteParticipants.size + 1;
+      const totalParticipants = Math.max(
+        room.remoteParticipants.size + 1,
+        serverParticipantHintCountRef.current || 1
+      );
       if (
         totalParticipants >= LARGE_CALL_RESERVE_THRESHOLD &&
         !canManageParticipantsRef.current &&
@@ -4072,11 +4206,18 @@ const LiveKitRoomController: React.FC<{
       ) {
         hasAppliedLargeCallReserveRef.current = true;
         isMutedRef.current = true;
-        void enforceLiveKitLocalMicMuted(room);
-        room.localParticipant.setCameraEnabled(false).catch(() => {});
-        onMediaWarningRef.current(
-          'Large call mode active: your microphone and camera are turned off by default. You can turn them back on anytime.'
-        );
+        // Stagger unpublish across clients by 150-1800ms to avoid simultaneous SDP renegotiation bursts
+        const jitterMs = 150 + Math.floor(Math.random() * 1650);
+        const tid = window.setTimeout(() => {
+          scheduledTimers.delete(tid);
+          if (disposed || room.state !== ConnectionState.Connected) return;
+          void enforceLiveKitLocalMicMuted(room);
+          room.localParticipant.setCameraEnabled(false).catch(() => {});
+          onMediaWarningRef.current(
+            'Large call mode active: your microphone and camera are turned off by default. You can turn them back on anytime.'
+          );
+        }, jitterMs);
+        scheduledTimers.add(tid);
       }
     };
 
@@ -4086,7 +4227,10 @@ const LiveKitRoomController: React.FC<{
       }
       isPublishingInitialRef.current = true;
       try {
-        const totalParticipants = room.remoteParticipants.size + 1;
+        const totalParticipants = Math.max(
+          room.remoteParticipants.size + 1,
+          serverParticipantHintCountRef.current || 1
+        );
         if (
           totalParticipants >= LARGE_CALL_RESERVE_THRESHOLD &&
           !canManageParticipantsRef.current &&
@@ -4095,6 +4239,7 @@ const LiveKitRoomController: React.FC<{
           hasAppliedLargeCallReserveRef.current = true;
           hasPublishedAudioRef.current = true;
           hasPublishedVideoRef.current = true;
+          isMutedRef.current = true;
           // Release any pre-warmed mic/cam hardware immediately when reserving off
           if (preCapturedAudioTrackRef.current) {
             preCapturedAudioTrackRef.current.stop();
@@ -4134,7 +4279,7 @@ const LiveKitRoomController: React.FC<{
         syncLocalMediaState();
       }
       unlockAudioElements();
-      pushLocalMetadataToLiveKit(true);
+      pushLocalMetadataToLiveKit(false);
       hydrateAllRemoteParticipantsBatch();
       handleRoomMetadataString(room.metadata);
     };
@@ -4146,7 +4291,7 @@ const LiveKitRoomController: React.FC<{
       if (newParticipant) {
         hydrateParticipantFromLiveKit(newParticipant);
       }
-      recomputeHostPresenceFromLiveKit();
+      recomputeHostPresenceFromLiveKit(newParticipant, false);
 
       if (
         newParticipant?.identity &&
@@ -4209,12 +4354,12 @@ const LiveKitRoomController: React.FC<{
       if (participant?.identity) {
         onParticipantLeftRef.current?.(participant.identity);
       }
-      recomputeHostPresenceFromLiveKit();
+      recomputeHostPresenceFromLiveKit(participant, true);
     };
 
     const handleParticipantMetadataChanged = (_metadata: string | undefined, participant: Participant) => {
       hydrateParticipantFromLiveKit(participant);
-      recomputeHostPresenceFromLiveKit();
+      recomputeHostPresenceFromLiveKit(participant, false);
     };
 
     const handleParticipantAttributesChanged = (
@@ -4222,7 +4367,7 @@ const LiveKitRoomController: React.FC<{
       participant: Participant
     ) => {
       hydrateParticipantFromLiveKit(participant);
-      recomputeHostPresenceFromLiveKit();
+      recomputeHostPresenceFromLiveKit(participant, false);
     };
 
     const handleRoomMetadataChanged = (metadata: string) => {
@@ -5116,6 +5261,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [liveKitProfiles, setLiveKitProfiles] = useState<Record<string, LiveKitSyncedProfile>>({});
   const [lkParticipantCount, setLkParticipantCount] = useState<number>(1);
+  const [serverParticipantHintCount, setServerParticipantHintCount] = useState<number>(1);
   const containerRef = useRef<HTMLDivElement>(null);
   const liveKitMoreMenuRef = useRef<HTMLDivElement>(null);
   const nativeMoreMenuRef = useRef<HTMLDivElement>(null);
@@ -5282,6 +5428,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const { polls: platformPolls } = usePollContext();
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
   const [isInviteModalOpen, setIsInviteModalOpen] = useState<boolean>(false);
+  const [isCallInModalOpen, setIsCallInModalOpen] = useState<boolean>(false);
   const [copiedAttendeeUrl, setCopiedAttendeeUrl] = useState<boolean>(false);
   const [copiedSpeakerUrl, setCopiedSpeakerUrl] = useState<boolean>(false);
 
@@ -6333,10 +6480,54 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     lkRoomRef.current = lkRoom;
   }, [lkRoom]);
 
+  const connectedCallInIdentifiers = useMemo(() => {
+    const ids = new Set<string>();
+    const addId = (val?: string | null) => {
+      const clean = String(val || '').trim();
+      if (!clean) return;
+      ids.add(clean);
+      const stripped = stripParticipantIdentitySuffix(clean);
+      if (stripped) ids.add(stripped);
+    };
+    addId(currentUser?.id);
+    addId(currentUser?.email);
+    addId(displayName);
+    addId(myUserId);
+    for (const [identity, profile] of Object.entries(liveKitProfiles)) {
+      addId(identity);
+      addId(profile?.displayName);
+      addId((profile as { userId?: string })?.userId);
+      addId((profile as { email?: string })?.email);
+    }
+    if (lkRoom?.remoteParticipants) {
+      for (const remote of lkRoom.remoteParticipants.values()) {
+        addId(remote.identity);
+        addId(remote.name);
+        if (remote.metadata) {
+          try {
+            const meta = JSON.parse(remote.metadata) as { userId?: string; email?: string; displayName?: string };
+            addId(meta.userId);
+            addId(meta.email);
+            addId(meta.displayName);
+          } catch {
+            /* ignore non-JSON metadata */
+          }
+        }
+      }
+    }
+    for (const p of remoteParticipants) {
+      addId(p.id);
+      addId(p.displayName);
+    }
+    return Array.from(ids);
+  }, [currentUser?.id, currentUser?.email, displayName, myUserId, liveKitProfiles, lkRoom, remoteParticipants, isCallInModalOpen]);
+
   useEffect(() => {
     if (isConnecting || Boolean(sessionAccessError)) return;
     if (useLiveKitRoom && !token) return;
     let disposed = false;
+
+    let probeCycle = 0;
 
     const runHealthProbe = async () => {
       if (disposed || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
@@ -6344,6 +6535,74 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         setIsBrowserOffline(true);
         return;
       }
+      probeCycle += 1;
+
+      // Refresh browser navigator.connection metrics if available
+      type BrowserNetworkConnection = { effectiveType?: string; downlink?: number };
+      const navConn = (navigator as Navigator & { connection?: BrowserNetworkConnection }).connection;
+      if (navConn) {
+        if (typeof navConn.effectiveType === 'string') setNetworkEffectiveType(navConn.effectiveType);
+        if (typeof navConn.downlink === 'number') setNetworkDownlinkMbps(navConn.downlink);
+      }
+
+      let rtcRttMs: number | null = null;
+      let hasWebRtcPacketLoss = false;
+      const activeRoom = lkRoomRef.current;
+      if (useLiveKitRoom && activeRoom && activeRoom.state === ConnectionState.Connected) {
+        try {
+          const candidateTracks: Array<{ getRTCStatsReport?: () => Promise<RTCStatsReport | undefined> }> = [];
+          for (const pub of activeRoom.localParticipant.trackPublications.values()) {
+            if (pub.track) candidateTracks.push(pub.track);
+          }
+          if (candidateTracks.length === 0) {
+            for (const remote of activeRoom.remoteParticipants.values()) {
+              for (const pub of remote.trackPublications.values()) {
+                if (pub.track) {
+                  candidateTracks.push(pub.track);
+                  break;
+                }
+              }
+              if (candidateTracks.length > 0) break;
+            }
+          }
+          for (const track of candidateTracks.slice(0, 2)) {
+            const report = await track.getRTCStatsReport?.();
+            if (!report) continue;
+            report.forEach((stat: Record<string, unknown>) => {
+              if (stat.type === 'remote-inbound-rtp' || stat.type === 'candidate-pair') {
+                const rttSec =
+                  typeof stat.roundTripTime === 'number'
+                    ? stat.roundTripTime
+                    : typeof stat.currentRoundTripTime === 'number'
+                    ? stat.currentRoundTripTime
+                    : null;
+                if (rttSec !== null && rttSec > 0) {
+                  const measured = Math.round(rttSec * 1000);
+                  if (rtcRttMs === null || measured > rtcRttMs) rtcRttMs = measured;
+                }
+                if (typeof stat.fractionLost === 'number' && stat.fractionLost >= 0.06) {
+                  hasWebRtcPacketLoss = true;
+                }
+              }
+            });
+          }
+        } catch {
+          /* ignore optional WebRTC stats errors */
+        }
+      }
+
+      if (disposed) return;
+
+      // When LiveKit WebRTC stats already provide live RTT, skip hitting /api/health except every 3rd cycle
+      if (rtcRttMs !== null && probeCycle % 3 !== 1) {
+        setIsBrowserOffline(false);
+        setNetworkRttMs(rtcRttMs);
+        setConsecutiveSlowPings((prev) =>
+          rtcRttMs! >= 450 || hasWebRtcPacketLoss ? Math.min(prev + 1, 6) : 0
+        );
+        return;
+      }
+
       const controller = new AbortController();
       const timeoutId = window.setTimeout(() => controller.abort(), 3200);
       const started = performance.now();
@@ -6356,63 +6615,8 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         window.clearTimeout(timeoutId);
         if (disposed) return;
         const httpRtt = Math.max(1, Math.round(performance.now() - started));
-        let effectiveRtt = httpRtt;
-        let hasWebRtcPacketLoss = false;
+        const effectiveRtt = rtcRttMs !== null ? Math.max(httpRtt, rtcRttMs) : httpRtt;
 
-        // Refresh browser navigator.connection metrics if available
-        type BrowserNetworkConnection = { effectiveType?: string; downlink?: number };
-        const navConn = (navigator as Navigator & { connection?: BrowserNetworkConnection }).connection;
-        if (navConn) {
-          if (typeof navConn.effectiveType === 'string') setNetworkEffectiveType(navConn.effectiveType);
-          if (typeof navConn.downlink === 'number') setNetworkDownlinkMbps(navConn.downlink);
-        }
-
-        // Also inspect live WebRTC media stats so UDP/ICE packet loss or jitter warns before media drops
-        const activeRoom = lkRoomRef.current;
-        if (useLiveKitRoom && activeRoom && activeRoom.state === ConnectionState.Connected) {
-          try {
-            const candidateTracks: Array<{ getRTCStatsReport?: () => Promise<RTCStatsReport | undefined> }> = [];
-            for (const pub of activeRoom.localParticipant.trackPublications.values()) {
-              if (pub.track) candidateTracks.push(pub.track);
-            }
-            if (candidateTracks.length === 0) {
-              for (const remote of activeRoom.remoteParticipants.values()) {
-                for (const pub of remote.trackPublications.values()) {
-                  if (pub.track) {
-                    candidateTracks.push(pub.track);
-                    break;
-                  }
-                }
-                if (candidateTracks.length > 0) break;
-              }
-            }
-            for (const track of candidateTracks.slice(0, 2)) {
-              const report = await track.getRTCStatsReport?.();
-              if (!report) continue;
-              report.forEach((stat: Record<string, unknown>) => {
-                if (stat.type === 'remote-inbound-rtp' || stat.type === 'candidate-pair') {
-                  const rttSec =
-                    typeof stat.roundTripTime === 'number'
-                      ? stat.roundTripTime
-                      : typeof stat.currentRoundTripTime === 'number'
-                      ? stat.currentRoundTripTime
-                      : null;
-                  if (rttSec !== null && rttSec > 0) {
-                    const rtcRttMs = Math.round(rttSec * 1000);
-                    if (rtcRttMs > effectiveRtt) effectiveRtt = rtcRttMs;
-                  }
-                  if (typeof stat.fractionLost === 'number' && stat.fractionLost >= 0.06) {
-                    hasWebRtcPacketLoss = true;
-                  }
-                }
-              });
-            }
-          } catch {
-            /* ignore optional WebRTC stats errors */
-          }
-        }
-
-        if (disposed) return;
         if (res.ok) {
           setIsBrowserOffline(false);
           setNetworkRttMs(effectiveRtt);
@@ -6430,12 +6634,13 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       }
     };
 
+    const initialJitterMs = 3000 + Math.floor(Math.random() * 10000);
     const initialTimer = window.setTimeout(() => {
       void runHealthProbe();
-    }, 1200);
+    }, initialJitterMs);
     const intervalId = window.setInterval(() => {
       void runHealthProbe();
-    }, 8000);
+    }, 25000);
 
     return () => {
       disposed = true;
@@ -6445,19 +6650,29 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   }, [useLiveKitRoom, token, isConnecting, sessionAccessError]);
 
   useEffect(() => {
-    const syncCount = () => {
-      setLkParticipantCount(lkRoom.remoteParticipants.size + 1);
+    let countTimer: number | null = null;
+    const flushCount = () => {
+      countTimer = null;
+      const nextCount = lkRoom.remoteParticipants.size + 1;
+      setLkParticipantCount((prev) => (prev === nextCount ? prev : nextCount));
     };
-    syncCount();
-    lkRoom.on(RoomEvent.Connected, syncCount);
-    lkRoom.on(RoomEvent.ParticipantConnected, syncCount);
-    lkRoom.on(RoomEvent.ParticipantDisconnected, syncCount);
-    lkRoom.on(RoomEvent.Disconnected, syncCount);
+    const scheduleCount = () => {
+      if (countTimer !== null) return;
+      countTimer = window.setTimeout(flushCount, 350);
+    };
+    flushCount();
+    lkRoom.on(RoomEvent.Connected, flushCount);
+    lkRoom.on(RoomEvent.ParticipantConnected, scheduleCount);
+    lkRoom.on(RoomEvent.ParticipantDisconnected, scheduleCount);
+    lkRoom.on(RoomEvent.Disconnected, flushCount);
     return () => {
-      lkRoom.off(RoomEvent.Connected, syncCount);
-      lkRoom.off(RoomEvent.ParticipantConnected, syncCount);
-      lkRoom.off(RoomEvent.ParticipantDisconnected, syncCount);
-      lkRoom.off(RoomEvent.Disconnected, syncCount);
+      if (countTimer !== null) {
+        window.clearTimeout(countTimer);
+      }
+      lkRoom.off(RoomEvent.Connected, flushCount);
+      lkRoom.off(RoomEvent.ParticipantConnected, scheduleCount);
+      lkRoom.off(RoomEvent.ParticipantDisconnected, scheduleCount);
+      lkRoom.off(RoomEvent.Disconnected, flushCount);
     };
   }, [lkRoom]);
 
@@ -6516,6 +6731,8 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
   const scheduleSilentReconnectLiveKit = useCallback((delayMs: number) => {
     clearScheduledLiveKitReconnect();
+    const baseDelay = Math.max(0, delayMs);
+    const jitteredDelay = Math.round(baseDelay * (0.75 + Math.random() * 0.6) + Math.random() * 600);
     lkReconnectTimerRef.current = window.setTimeout(() => {
       lkReconnectTimerRef.current = null;
       if (
@@ -6526,7 +6743,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       ) {
         void silentReconnectLiveKitRef.current();
       }
-    }, Math.max(0, delayMs));
+    }, jitteredDelay);
   }, [clearScheduledLiveKitReconnect]);
 
   useEffect(() => {
@@ -6825,6 +7042,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         if (data?.roomName) {
           setServerCanonicalRoomName(String(data.roomName));
         }
+        if (typeof data?.participantHintCount === 'number' && Number.isFinite(data.participantHintCount)) {
+          setServerParticipantHintCount(Math.max(1, Math.round(data.participantHintCount)));
+        }
 
         if (!res.ok || !data.token) {
           if (data.status === 'DUPLICATE_EMAIL_IN_CALL' || res.status === 409) {
@@ -6955,6 +7175,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       const data = await res.json();
       if (data?.roomName) {
         setServerCanonicalRoomName(String(data.roomName));
+      }
+      if (typeof data?.participantHintCount === 'number' && Number.isFinite(data.participantHintCount)) {
+        setServerParticipantHintCount(Math.max(1, Math.round(data.participantHintCount)));
       }
       if (!res.ok || !data.token) {
         if (data.status === 'DUPLICATE_EMAIL_IN_CALL' || res.status === 409) {
@@ -7147,6 +7370,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         return;
       }
       const targetWs = data?.livekitUrl || data?.wsUrl || resolvedWsUrl;
+      if (typeof data?.participantHintCount === 'number' && Number.isFinite(data.participantHintCount)) {
+        setServerParticipantHintCount(Math.max(1, Math.round(data.participantHintCount)));
+      }
       if (res.ok && data?.token && targetWs) {
         const previousToken = tokenRef.current;
         const previousWs = resolvedWsUrl;
@@ -10741,6 +10967,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     await endLiveClassSessionApi(effectiveRoomName, eventId ? undefined : courseId).catch(console.error);
     if (eventId) {
       await endEventLiveSession(eventId).catch(console.error);
+      dispatchFeedbackPrompt({
+        kind: 'platform_testimonial',
+        context: 'event_ended',
+        sessionTitle: eventTitle,
+      });
     }
     if (courseId && !eventId) {
       const now = Date.now();
@@ -10772,6 +11003,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           }).catch(console.error);
         }
       }
+      dispatchFeedbackPrompt({
+        kind: 'platform_testimonial',
+        context: 'class_ended',
+        sessionTitle: courseTitle,
+      });
     }
   };
 
@@ -14304,6 +14540,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             <LiveKitRoomController
               initialAudioEnabled={initialAudioEnabled !== false}
               initialVideoEnabled={initialVideoEnabled !== false}
+              serverParticipantHintCount={serverParticipantHintCount}
               isMutedRef={isMutedRef}
               speakerOutputModeRef={speakerOutputModeRef}
               preCapturedAudioTrackRef={preCapturedAudioTrackRef}
@@ -14701,59 +14938,62 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               onToggleRaiseHand={toggleRaiseHand}
               onSendReaction={handleSendReaction}
             />
-            <LiveKitParticipantsPanel
-              isOpen={isParticipantsDrawerOpen}
-              onClose={handleCloseParticipantsDrawer}
-              effectiveRole={effectiveRole}
-              syncedProfiles={liveKitProfiles}
-              localDisplayName={displayName}
-              localHandRaised={handRaised}
-              localHandRaisedAt={localHandRaisedAt}
-              handRaisedMap={lkHandRaisedMap}
-              handRaisedOrderMap={lkHandRaisedOrderMap}
-              isEventCall={isEventCall}
-              canManageParticipants={canModerateCall}
-              canAssignModerators={canEndCallForEveryone}
-              canManageScreenShare={canEndCallForEveryone}
-              canManageRecording={canEndCallForEveryone}
-              recordingPermissionMode={recordingPermissionMode}
-              pendingRecordingRequests={pendingRecordingRequests}
-              isLocalModerator={isLocalModerator}
-              moderators={roomModerators}
-              maxModerators={MAX_LIVE_MODERATORS}
-              authorizedScreenSharers={authorizedScreenSharers}
-              waitingParticipants={mergedWaitingParticipants}
-              onAcceptWaitingUser={effectiveAcceptWaitingUser}
-              onRejectWaitingUser={effectiveRejectWaitingUser}
-              onAcceptAllWaiting={effectiveAcceptAllWaiting}
-              onToggleScreenShareAuth={(identity, allow) =>
-                void handleHostToggleScreenShareAuth(identity, allow)
-              }
-              onChangeRecordingPermissionMode={(mode) =>
-                void handleHostChangeRecordingPermissionMode(mode)
-              }
-              onDeclineRecordingRequest={(identity) =>
-                void handleHostDeclineRecordingRequest(identity)
-              }
-              onToggleModerator={(identity, pName, grant) =>
-                void handleToggleParticipantModerator(identity, pName, grant)
-              }
-              onMuteParticipant={(identity) =>
-                void handleHostControlParticipantMedia(identity, { muteAudio: true })
-              }
-              onVideoOffParticipant={(identity) =>
-                void handleHostControlParticipantMedia(identity, { turnOffVideo: true })
-              }
-              onMuteAllParticipants={() =>
-                void handleHostControlParticipantMedia(null, { muteAudio: true, applyToAll: true })
-              }
-              onVideoOffAllParticipants={() =>
-                void handleHostControlParticipantMedia(null, { turnOffVideo: true, applyToAll: true })
-              }
-              onLowerParticipantHand={(identity) => handleModerateLowerHand(identity, false)}
-              onLowerAllHands={() => handleModerateLowerHand(null, true)}
-              onLowerLocalHand={() => setLocalHandRaisedState(false)}
-            />
+            {isParticipantsDrawerOpen && (
+              <LiveKitParticipantsPanel
+                isOpen={isParticipantsDrawerOpen}
+                onClose={handleCloseParticipantsDrawer}
+                effectiveRole={effectiveRole}
+                syncedProfiles={liveKitProfiles}
+                localDisplayName={displayName}
+                localHandRaised={handRaised}
+                localHandRaisedAt={localHandRaisedAt}
+                handRaisedMap={lkHandRaisedMap}
+                handRaisedOrderMap={lkHandRaisedOrderMap}
+                isEventCall={isEventCall}
+                canManageParticipants={canModerateCall}
+                canAssignModerators={canEndCallForEveryone}
+                canManageScreenShare={canEndCallForEveryone}
+                canManageRecording={canEndCallForEveryone}
+                recordingPermissionMode={recordingPermissionMode}
+                pendingRecordingRequests={pendingRecordingRequests}
+                isLocalModerator={isLocalModerator}
+                moderators={roomModerators}
+                maxModerators={MAX_LIVE_MODERATORS}
+                authorizedScreenSharers={authorizedScreenSharers}
+                waitingParticipants={mergedWaitingParticipants}
+                onAcceptWaitingUser={effectiveAcceptWaitingUser}
+                onRejectWaitingUser={effectiveRejectWaitingUser}
+                onAcceptAllWaiting={effectiveAcceptAllWaiting}
+                onToggleScreenShareAuth={(identity, allow) =>
+                  void handleHostToggleScreenShareAuth(identity, allow)
+                }
+                onChangeRecordingPermissionMode={(mode) =>
+                  void handleHostChangeRecordingPermissionMode(mode)
+                }
+                onDeclineRecordingRequest={(identity) =>
+                  void handleHostDeclineRecordingRequest(identity)
+                }
+                onToggleModerator={(identity, pName, grant) =>
+                  void handleToggleParticipantModerator(identity, pName, grant)
+                }
+                onMuteParticipant={(identity) =>
+                  void handleHostControlParticipantMedia(identity, { muteAudio: true })
+                }
+                onVideoOffParticipant={(identity) =>
+                  void handleHostControlParticipantMedia(identity, { turnOffVideo: true })
+                }
+                onMuteAllParticipants={() =>
+                  void handleHostControlParticipantMedia(null, { muteAudio: true, applyToAll: true })
+                }
+                onVideoOffAllParticipants={() =>
+                  void handleHostControlParticipantMedia(null, { turnOffVideo: true, applyToAll: true })
+                }
+                onLowerParticipantHand={(identity) => handleModerateLowerHand(identity, false)}
+                onLowerAllHands={() => handleModerateLowerHand(null, true)}
+                onLowerLocalHand={() => setLocalHandRaisedState(false)}
+                onOpenCallIn={canModerateCall ? () => setIsCallInModalOpen(true) : undefined}
+              />
+            )}
 
             {/* Slide-Over Live Polls Drawer */}
             {isLiveKitPollsOpen && (
@@ -15049,6 +15289,26 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             sessionTitle={sessionDisplayTitle}
             isEventCall={isEventCall}
             canInviteSpeakers={canEndCallForEveryone}
+          />
+        )}
+
+        {/* Host & Moderator Call-In Users Modal */}
+        {canModerateCall && (
+          <LiveCallInModal
+            isOpen={isCallInModalOpen}
+            onClose={() => setIsCallInModalOpen(false)}
+            roomName={effectiveRoomName}
+            sessionTitle={sessionDisplayTitle}
+            courseId={courseId}
+            eventId={eventId}
+            isEventCall={isEventCall}
+            callerName={displayName}
+            callerRole={effectiveRole}
+            isHost={canEndCallForEveryone}
+            isModerator={isLocalModerator}
+            senderId={myUserId}
+            connectedIdentifiers={connectedCallInIdentifiers}
+            onPreAdmitUser={effectiveAcceptWaitingUser}
           />
         )}
 
@@ -16099,12 +16359,22 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
               {activeSidebarTab === 'participants' && (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
                     <span>
                       {isEventCall
                         ? `In Event (${totalNativeParticipants.toLocaleString()})`
                         : `In Classroom (${totalNativeParticipants.toLocaleString()})`}
                     </span>
+                    {canModerateCall && (
+                      <button
+                        type="button"
+                        onClick={() => setIsCallInModalOpen(true)}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold normal-case tracking-normal flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+                      >
+                        <PhoneOutgoing className="w-3 h-3" />
+                        <span>Call In</span>
+                      </button>
+                    )}
                   </div>
 
                   {canModerateCall && mergedWaitingParticipants.length > 0 && (
@@ -16956,6 +17226,26 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           sessionTitle={sessionDisplayTitle}
           isEventCall={isEventCall}
           canInviteSpeakers={canEndCallForEveryone}
+        />
+      )}
+
+      {/* Host & Moderator Call-In Users Modal (WebRTC fallback) */}
+      {canModerateCall && (
+        <LiveCallInModal
+          isOpen={isCallInModalOpen}
+          onClose={() => setIsCallInModalOpen(false)}
+          roomName={effectiveRoomName}
+          sessionTitle={sessionDisplayTitle}
+          courseId={courseId}
+          eventId={eventId}
+          isEventCall={isEventCall}
+          callerName={displayName}
+          callerRole={effectiveRole}
+          isHost={canEndCallForEveryone}
+          isModerator={isLocalModerator}
+          senderId={myUserId}
+          connectedIdentifiers={connectedCallInIdentifiers}
+          onPreAdmitUser={effectiveAcceptWaitingUser}
         />
       )}
 

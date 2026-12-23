@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { useAppContext } from "../../store/AppContext";
 import { useAuth } from "../../store/AuthContext";
 import { UserPlus, UserCheck, GraduationCap, Briefcase, Trash2, Search, Mail, ShieldCheck, CheckCircle2, Upload, Award, X, ArrowRight, XCircle, Loader2 } from "lucide-react";
@@ -23,14 +23,14 @@ interface OrgUserOnboardingProps {
 
 export const OrgUserOnboarding: React.FC<OrgUserOnboardingProps> = ({ courseId }) => {
   const { currentUser } = useAuth();
-  const { orgMembers, addOrgMember, deleteOrgMember, updateOrgMember, courses, organizations, updateCourse, updateOrganization } = useAppContext();
+  const { orgMembers, addOrgMember, deleteOrgMember, updateOrgMember, courses, organizations, updateCourse, updateOrganization, allUsers } = useAppContext();
 
   const [activeTab, setActiveTab] = useState<'instructors' | 'students'>('instructors');
   const [searchTerm, setSearchTerm] = useState("");
 
   // Registered App Users state (email-based privacy-preserving search)
-  const [registeredUsers, setRegisteredUsers] = useState<AppUser[]>([]);
-  const [loadingRegisteredUsers, setLoadingRegisteredUsers] = useState(false);
+  const [fallbackUsers, setFallbackUsers] = useState<AppUser[]>([]);
+  const [loadingFallbackUsers, setLoadingFallbackUsers] = useState(false);
   const [emailSearchQuery, setEmailSearchQuery] = useState("");
   const [selectedAppUserId, setSelectedAppUserId] = useState("");
   const [isSearching, setIsSearching] = useState(false);
@@ -90,10 +90,25 @@ export const OrgUserOnboarding: React.FC<OrgUserOnboardingProps> = ({ courseId }
     }
   }, [name, email, department, inviteNote]);
 
-  // Fetch registered users on Backpack from Firestore (excluding Super Admin & Organizations)
+  // Reuse AppContext directory cache first to avoid duplicate full-collection Firestore scans
+  const cachedEligibleUsers = useMemo<AppUser[]>(() => {
+    if (allUsers.length === 0) return [];
+    return allUsers.filter((u) => {
+      const uEmail = String(u.email || '').trim().toLowerCase();
+      const rawRole = String(u.role || 'student').toLowerCase();
+      const isSuperAdminAccount =
+        rawRole === 'super_admin' || uEmail === 'ekenehq@gmail.com';
+      const isOrgAccount = rawRole === 'organization' || rawRole === 'org_admin';
+      return u.id !== currentUser?.id && !isSuperAdminAccount && !isOrgAccount;
+    });
+  }, [allUsers, currentUser?.id]);
+
   useEffect(() => {
+    if (allUsers.length > 0) return;
+
+    let active = true;
     const fetchRegisteredUsers = async () => {
-      setLoadingRegisteredUsers(true);
+      setLoadingFallbackUsers(true);
       try {
         const snap = await getDocs(collection(db, 'backpack'));
         const usersList: AppUser[] = [];
@@ -117,16 +132,22 @@ export const OrgUserOnboarding: React.FC<OrgUserOnboardingProps> = ({ courseId }
             });
           }
         });
-        setRegisteredUsers(usersList);
+        if (active) setFallbackUsers(usersList);
       } catch (err) {
         console.error("Error fetching registered users:", err);
       } finally {
-        setLoadingRegisteredUsers(false);
+        if (active) setLoadingFallbackUsers(false);
       }
     };
 
-    fetchRegisteredUsers();
-  }, [currentUser?.id]);
+    void fetchRegisteredUsers();
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.id, allUsers.length]);
+
+  const registeredUsers = allUsers.length > 0 ? cachedEligibleUsers : fallbackUsers;
+  const loadingRegisteredUsers = allUsers.length > 0 ? false : loadingFallbackUsers;
 
   if (!currentUser) return null;
 

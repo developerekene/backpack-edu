@@ -42,6 +42,7 @@ import {
   rejectServerWaitingRoom,
 } from "../lib/webrtcSignaling";
 import { normalizeLiveRoomName } from "../lib/liveClass";
+import { markEntityReviewed } from "../lib/testimonials";
 
 export type {
   AppEvent,
@@ -1184,6 +1185,7 @@ export const EventProvider = ({ children }: { children: React.ReactNode }) => {
           updatedAt: nowIso,
         };
       });
+      markEntityReviewed(currentUser.id, "event", eventId);
     },
     [currentUser, mutateEventInBackend],
   );

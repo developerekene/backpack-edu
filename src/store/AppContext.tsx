@@ -83,6 +83,7 @@ import { useAuth } from "./AuthContext";
 import { sendPushNotification } from "../lib/pushNotifications";
 import { generateId } from "../lib/id";
 import { getLiveClassRoomName, getJitsiMeetingUrl, endLiveClassSessionApi, isEventLiveActive } from "../lib/liveClass";
+import { markEntityReviewed } from "../lib/testimonials";
 
 export interface AdmissionGateStatus {
   isVocational: boolean;
@@ -2526,6 +2527,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       reviewCount: nextReviews.length,
       rating: Number(avg.toFixed(1)),
     });
+    markEntityReviewed(currentUser.id, "course", courseId);
   };
 
   const submitAbuseReport = async (

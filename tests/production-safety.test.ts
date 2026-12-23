@@ -1,0 +1,401 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import type express from "express";
+import {
+  createRateLimiter,
+  isAllowedCorsOrigin,
+  verifyPaystackWebhookSignature,
+} from "../server/security";
+import {
+  isSafeBlogUrl,
+  plainTextFromHtml,
+  sanitizeBlogHtml,
+} from "../src/lib/blogStore";
+import {
+  EARLY_INTERVENTION_THRESHOLD,
+  buildCourseStudentTelemetry,
+  generateTelemetryVerificationCode,
+  resolveSubjectMatter,
+} from "../src/lib/performanceTelemetry";
+import {
+  buildCallInJoinUrl,
+  filterAndRankCallInCandidates,
+  isCallInStillRinging,
+} from "../src/lib/liveCallIn";
+import {
+  computeTestimonialSummary,
+  shouldShowEntityReviewPrompt,
+  shouldShowPlatformTestimonialPrompt,
+} from "../src/lib/testimonials";
+import type { Assessment, Course, Submission } from "../src/types";
+
+test("Paystack HMAC-SHA512 webhook signature verification accepts valid HMAC and rejects tampered payloads", () => {
+  const originalLive = process.env.PAYSTACK_LIVE_SECRET_KEY;
+  const originalTest = process.env.PAYSTACK_TEST_SECRET_KEY;
+
+  try {
+    delete process.env.PAYSTACK_LIVE_SECRET_KEY;
+    delete process.env.PAYSTACK_TEST_SECRET_KEY;
+    const rawBody = Buffer.from(JSON.stringify({ event: "charge.success", data: { reference: "ref_123" } }));
+
+    const unconfigured = verifyPaystackWebhookSignature(rawBody, "deadbeef");
+    assert.equal(unconfigured.verified, false);
+    assert.equal(unconfigured.reason, "secret_unconfigured");
+
+    const secret = "sk_test_backpack_unit_secret_987654321";
+    process.env.PAYSTACK_TEST_SECRET_KEY = secret;
+    const validSig = crypto.createHmac("sha512", secret).update(rawBody).digest("hex");
+
+    const valid = verifyPaystackWebhookSignature(rawBody, validSig);
+    assert.equal(valid.verified, true);
+    assert.equal(valid.reason, "hmac_valid");
+
+    const tamperedBody = Buffer.from(JSON.stringify({ event: "charge.success", data: { reference: "ref_999" } }));
+    const invalid = verifyPaystackWebhookSignature(tamperedBody, validSig);
+    assert.equal(invalid.verified, false);
+    assert.equal(invalid.reason, "hmac_invalid");
+
+    const badFormat = verifyPaystackWebhookSignature(rawBody, "not-a-hex-signature");
+    assert.equal(badFormat.verified, false);
+    assert.equal(badFormat.reason, "hmac_invalid");
+  } finally {
+    if (originalLive === undefined) delete process.env.PAYSTACK_LIVE_SECRET_KEY;
+    else process.env.PAYSTACK_LIVE_SECRET_KEY = originalLive;
+    if (originalTest === undefined) delete process.env.PAYSTACK_TEST_SECRET_KEY;
+    else process.env.PAYSTACK_TEST_SECRET_KEY = originalTest;
+  }
+});
+
+test("CORS origin allowlist permits trusted Backpack & preview domains and rejects untrusted origins", () => {
+  assert.equal(isAllowedCorsOrigin(undefined), true);
+  assert.equal(isAllowedCorsOrigin("https://backpack-edu.com"), true);
+  assert.equal(isAllowedCorsOrigin("https://www.backpack-edu.com"), true);
+  assert.equal(isAllowedCorsOrigin("https://backpack-9e1e0.web.app"), true);
+  assert.equal(isAllowedCorsOrigin("http://localhost:3000"), true);
+  assert.equal(isAllowedCorsOrigin("https://ais-dev-preview.run.app"), true);
+
+  assert.equal(isAllowedCorsOrigin("https://evil.example.com"), false);
+  assert.equal(isAllowedCorsOrigin("https://backpack-edu.com.attacker.net"), false);
+  assert.equal(isAllowedCorsOrigin("http://ais-dev-preview.run.app"), false);
+});
+
+test("Rate limiter enforces request caps and returns 429 with Retry-After header", () => {
+  const limiter = createRateLimiter({
+    name: `unit-test-${Date.now()}`,
+    limit: 2,
+    windowSec: 60,
+  });
+
+  const makeMockRes = () => {
+    const headers: Record<string, string> = {};
+    let statusCode = 200;
+    let body: unknown = null;
+    return {
+      headers,
+      get statusCode() {
+        return statusCode;
+      },
+      get body() {
+        return body;
+      },
+      setHeader(k: string, v: string) {
+        headers[k] = v;
+      },
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(payload: unknown) {
+        body = payload;
+        return this;
+      },
+    };
+  };
+
+  const mockReq = {
+    headers: { "x-forwarded-for": "203.0.113.42" },
+    ip: "203.0.113.42",
+  } as unknown as express.Request;
+
+  let nextCalls = 0;
+  const next = () => {
+    nextCalls += 1;
+  };
+
+  const res1 = makeMockRes();
+  limiter(mockReq, res1 as unknown as express.Response, next);
+  const res2 = makeMockRes();
+  limiter(mockReq, res2 as unknown as express.Response, next);
+  const res3 = makeMockRes();
+  limiter(mockReq, res3 as unknown as express.Response, next);
+
+  assert.equal(nextCalls, 2);
+  assert.equal(res3.statusCode, 429);
+  assert.ok(Number(res3.headers["Retry-After"]) >= 1);
+});
+
+test("Blog HTML sanitizer strips scripts, event handlers, dangerous tags, and javascript URLs while keeping safe formatting", () => {
+  const malicious =
+    `<p>Hello <strong>World</strong></p>` +
+    `<script>alert('xss')</script>` +
+    `<img src="x" onerror="alert(1)" />` +
+    `<svg onload="alert(2)"><script>evil()</script></svg>` +
+    `<iframe src="https://evil.example"></iframe>` +
+    `<a href="javascript:alert(3)" onclick="steal()">Bad Link</a>` +
+    `<a href="https://backpack-edu.com/courses">Good Link</a>`;
+
+  const sanitized = sanitizeBlogHtml(malicious);
+
+  assert.ok(sanitized.includes("<p>Hello <strong>World</strong></p>"));
+  assert.ok(sanitized.includes('href="https://backpack-edu.com/courses"'));
+  assert.ok(sanitized.includes('rel="noopener noreferrer"'));
+  assert.ok(!sanitized.toLowerCase().includes("<script"));
+  assert.ok(!sanitized.toLowerCase().includes("<iframe"));
+  assert.ok(!sanitized.toLowerCase().includes("<svg"));
+  assert.ok(!sanitized.toLowerCase().includes("onerror"));
+  assert.ok(!sanitized.toLowerCase().includes("onclick"));
+  assert.ok(!sanitized.toLowerCase().includes("javascript:"));
+
+  assert.equal(isSafeBlogUrl("https://backpack-edu.com"), true);
+  assert.equal(isSafeBlogUrl("/journal/123"), true);
+  assert.equal(isSafeBlogUrl("javascript:alert(1)"), false);
+  assert.equal(isSafeBlogUrl("data:text/html,<script>alert(1)</script>"), false);
+
+  assert.equal(plainTextFromHtml("<p>One</p><script>bad()</script><p>Two</p>"), "One Two");
+});
+
+test("Performance telemetry groups by subject matter, computes growth curves, flags < 60% early intervention, and creates deterministic verification codes", () => {
+  assert.equal(
+    resolveSubjectMatter({
+      courseTitle: "Organic Chemistry",
+      assessmentTitle: "Alkanes & Alkynes Quiz",
+    }),
+    "Organic Chemistry",
+  );
+
+  assert.equal(
+    resolveSubjectMatter({
+      courseTitle: "Organic Chemistry",
+      moduleTitles: ["Reaction Kinetics", "Aromatic Hydrocarbons"],
+      assessmentTitle: "Week 4 Quiz: Aromatic Hydrocarbons",
+      singleCourseMode: true,
+    }),
+    "Aromatic Hydrocarbons",
+  );
+
+  const course = {
+    id: "course_1",
+    title: "Financial Accounting",
+    category: "Business",
+    modules: [
+      { id: "m1", title: "Double-Entry Bookkeeping", lessons: [] },
+      { id: "m2", title: "Balance Sheet Analysis", lessons: [] },
+    ],
+  } as unknown as Course;
+
+  const assessments = [
+    {
+      id: "a1",
+      courseId: "course_1",
+      title: "Quiz 1: Double-Entry Bookkeeping",
+      subject: "Double-Entry Bookkeeping",
+      dueDate: "2026-01-15T10:00:00.000Z",
+      maxScore: 100,
+    },
+    {
+      id: "a2",
+      courseId: "course_1",
+      title: "Quiz 2: Balance Sheet Analysis",
+      subject: "Balance Sheet Analysis",
+      dueDate: "2026-02-20T10:00:00.000Z",
+      maxScore: 100,
+    },
+  ] as unknown as Assessment[];
+
+  const submissions = [
+    {
+      id: "s1",
+      courseId: "course_1",
+      assessmentId: "a1",
+      studentId: "stu_1",
+      status: "graded",
+      score: 48,
+      maxScore: 100,
+      submittedAt: "2026-01-15T09:00:00.000Z",
+    },
+    {
+      id: "s2",
+      courseId: "course_1",
+      assessmentId: "a2",
+      studentId: "stu_1",
+      status: "graded",
+      score: 82,
+      maxScore: 100,
+      submittedAt: "2026-02-20T09:00:00.000Z",
+    },
+  ] as unknown as Submission[];
+
+  const report = buildCourseStudentTelemetry({
+    studentId: "stu_1",
+    studentName: "Ada Student",
+    courses: [course],
+    assessments,
+    submissions,
+  });
+
+  assert.equal(report.totalGradedCount, 2);
+  assert.equal(report.overallAverage, 65);
+  assert.equal(report.growthDelta, 34);
+  assert.equal(report.earlyWarnings.length, 1);
+  assert.ok(report.earlyWarnings[0].percent < EARLY_INTERVENTION_THRESHOLD);
+  assert.equal(report.earlyWarnings[0].subjectMatter, "Double-Entry Bookkeeping");
+
+  const codeA = generateTelemetryVerificationCode("org_1", "stu_1", 65, 2);
+  const codeB = generateTelemetryVerificationCode("org_1", "stu_1", 65, 2);
+  const codeDifferent = generateTelemetryVerificationCode("org_1", "stu_1", 66, 2);
+  assert.equal(codeA, codeB);
+  assert.notEqual(codeA, codeDifferent);
+  assert.ok(codeA.startsWith("BP-TR-"));
+});
+
+test("Live call-in helpers build direct join URLs, evaluate ringing windows, and rank/filter candidates accurately", () => {
+  const eventUrl = buildCallInJoinUrl({
+    roomName: "evt-summit-2026",
+    callInId: "callin_evt_1",
+    eventId: "evt_123",
+    isEventCall: true,
+  });
+  assert.equal(eventUrl, "/live/evt-summit-2026?eventId=evt_123&callInId=callin_evt_1");
+
+  const courseUrl = buildCallInJoinUrl({
+    roomName: "backpack-course_99",
+    callInId: "callin_cls_2",
+    courseId: "course_99",
+  });
+  assert.equal(
+    courseUrl,
+    "/live/backpack-course-99?courseId=course_99&callInId=callin_cls_2",
+  );
+
+  const standaloneUrl = buildCallInJoinUrl({
+    roomName: "custom-office-hours",
+    callInId: "callin_open_3",
+  });
+  assert.equal(standaloneUrl, "/live/custom-office-hours?callInId=callin_open_3");
+
+  const now = 1_700_000_000_000;
+  assert.equal(isCallInStillRinging({ status: "ringing", expiresAt: now + 5000 }, now), true);
+  assert.equal(isCallInStillRinging({ status: "ringing", expiresAt: now - 1 }, now), false);
+  assert.equal(isCallInStillRinging({ status: "accepted", expiresAt: now + 5000 }, now), false);
+  assert.equal(isCallInStillRinging(null, now), false);
+
+  const ranked = filterAndRankCallInCandidates({
+    excludeUserId: "host_1",
+    scope: "all",
+    query: "",
+    connectedIdentifiers: new Set(["stu_connected", "inroom@example.com"]),
+    candidates: [
+      { id: "host_1", name: "Host Self", email: "host@example.com", role: "instructor", inPrimaryGroup: true },
+      { id: "admin_1", name: "Platform Admin", email: "admin@example.com", role: "super_admin", inPrimaryGroup: true },
+      { id: "stu_connected", name: "Already Joined", email: "joined@example.com", role: "student", inPrimaryGroup: true },
+      { id: "stu_other", name: "Zara Outside", email: "zara@example.com", role: "student", inPrimaryGroup: false },
+      { id: "stu_primary", name: "Chidi Roster", email: "chidi@example.com", role: "student", inPrimaryGroup: true },
+      { id: "stu_email_in", name: "Email Match", email: "inroom@example.com", role: "student", inPrimaryGroup: true },
+    ],
+  });
+
+  // Excludes self and super_admin
+  assert.equal(ranked.some((c) => c.id === "host_1"), false);
+  assert.equal(ranked.some((c) => c.id === "admin_1"), false);
+  assert.equal(ranked.length, 4);
+
+  // Ranks available primary roster first, then available outside users, then already-in-call users
+  assert.equal(ranked[0].id, "stu_primary");
+  assert.equal(ranked[0].isAlreadyInCall, false);
+  assert.equal(ranked[1].id, "stu_other");
+  assert.equal(ranked[1].isAlreadyInCall, false);
+  assert.equal(ranked[2].isAlreadyInCall, true);
+  assert.equal(ranked[3].isAlreadyInCall, true);
+
+  // Scope + search filter
+  const primarySearch = filterAndRankCallInCandidates({
+    excludeUserId: "host_1",
+    scope: "primary",
+    query: "chidi",
+    connectedIdentifiers: new Set(),
+    candidates: [
+      { id: "stu_primary", name: "Chidi Roster", email: "chidi@example.com", role: "student", inPrimaryGroup: true },
+      { id: "stu_other", name: "Chidi Outside", email: "other@example.com", role: "student", inPrimaryGroup: false },
+    ],
+  });
+  assert.equal(primarySearch.length, 1);
+  assert.equal(primarySearch[0].id, "stu_primary");
+});
+
+test("Testimonials summary computes averages accurately and prompt eligibility respects existing ratings and reviews", () => {
+  const summary = computeTestimonialSummary([
+    { rating: 5 },
+    { rating: 5 },
+    { rating: 4 },
+    { rating: 2 },
+  ]);
+  assert.equal(summary.totalCount, 4);
+  assert.equal(summary.averageRating, 4);
+  assert.equal(summary.distribution[5], 2);
+  assert.equal(summary.distribution[4], 1);
+  assert.equal(summary.distribution[2], 1);
+
+  assert.equal(
+    shouldShowPlatformTestimonialPrompt({
+      userId: "host_99",
+      testimonials: [{ userId: "someone_else" }],
+    }),
+    true,
+  );
+  assert.equal(
+    shouldShowPlatformTestimonialPrompt({
+      userId: "host_99",
+      testimonials: [{ userId: "host_99" }],
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowPlatformTestimonialPrompt({
+      userId: "host_99",
+      authUid: "firebase_uid_99",
+      testimonials: [{ userId: "firebase_uid_99" }],
+    }),
+    false,
+  );
+
+  assert.equal(
+    shouldShowEntityReviewPrompt({
+      userId: "stu_10",
+      targetType: "course",
+      targetId: "course_abc",
+      existingReviews: [{ userId: "stu_other" }],
+    }),
+    true,
+  );
+  assert.equal(
+    shouldShowEntityReviewPrompt({
+      userId: "stu_10",
+      targetType: "course",
+      targetId: "course_abc",
+      existingReviews: [{ userId: "stu_10" }],
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowEntityReviewPrompt({
+      userId: "stu_10",
+      targetType: "event",
+      targetId: "evt_xyz",
+      existingReviews: [],
+    }),
+    true,
+  );
+});
+
+

@@ -224,6 +224,22 @@ export const sendCallNotification = (
   });
 };
 
+// Validate that a toast navigation target is a safe relative path or http(s) URL
+const resolveSafeToastDestination = (linkUrl?: string): string => {
+  const raw = (linkUrl || "").trim();
+  if (!raw) return "/notifications";
+  if (raw.startsWith("/") && !raw.startsWith("//")) return raw;
+  try {
+    const parsed = new URL(raw, window.location.origin);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+  } catch {
+    // Fall back to safe internal route
+  }
+  return "/notifications";
+};
+
 // Helper for rendered push toast in iframe
 const createInAppPushToast = (
   title: string,
@@ -246,40 +262,69 @@ const createInAppPushToast = (
   toast.className =
     "pointer-events-auto bg-slate-900/95 dark:bg-[#0a1824]/95 backdrop-blur-md border border-[#0078d4]/40 text-white p-3.5 rounded-2xl shadow-2xl animate-in slide-in-from-top-4 transition-all duration-300 flex flex-col space-y-1.5 cursor-pointer hover:border-[#0078d4] group";
 
-  toast.innerHTML = `
-    <div class="flex items-center justify-between">
-      <div class="flex items-center space-x-2 min-w-0">
-        <img src="/backpack-logo.png" alt="Backpack" class="w-5 h-5 rounded-md object-contain shrink-0" onerror="this.style.display='none'" />
-        <span class="w-2 h-2 rounded-full bg-[#0078d4] animate-ping shrink-0"></span>
-        <strong class="text-xs font-bold text-white truncate font-heading">${title}</strong>
-      </div>
-      <button class="text-slate-400 hover:text-white text-base font-bold px-1.5 leading-none transition shrink-0 cursor-pointer" title="Dismiss">&times;</button>
-    </div>
-    ${body ? `<p class="text-[11px] text-slate-300 font-normal pl-7 leading-relaxed line-clamp-3">${body}</p>` : ""}
-    <div class="flex items-center justify-between pl-7 pt-1">
-      <span class="text-[10px] text-blue-400 font-semibold group-hover:underline flex items-center">
-        ${linkUrl ? "Open Details &rarr;" : "View in Backpack &rarr;"}
-      </span>
-      <span class="text-[9px] uppercase tracking-wider text-slate-400 font-mono">Reminder</span>
-    </div>
-  `;
+  const headerRow = document.createElement("div");
+  headerRow.className = "flex items-center justify-between";
 
-  const closeBtn = toast.querySelector("button");
-  if (closeBtn) {
-    closeBtn.onclick = (e) => {
-      e.stopPropagation();
-      toast.remove();
-    };
+  const titleGroup = document.createElement("div");
+  titleGroup.className = "flex items-center space-x-2 min-w-0";
+
+  const logoImg = document.createElement("img");
+  logoImg.src = "/backpack-logo.png";
+  logoImg.alt = "Backpack";
+  logoImg.className = "w-5 h-5 rounded-md object-contain shrink-0";
+  logoImg.addEventListener("error", () => {
+    logoImg.style.display = "none";
+  });
+
+  const pulseDot = document.createElement("span");
+  pulseDot.className = "w-2 h-2 rounded-full bg-[#0078d4] animate-ping shrink-0";
+
+  const titleEl = document.createElement("strong");
+  titleEl.className = "text-xs font-bold text-white truncate font-heading";
+  titleEl.textContent = title;
+
+  titleGroup.append(logoImg, pulseDot, titleEl);
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className =
+    "text-slate-400 hover:text-white text-base font-bold px-1.5 leading-none transition shrink-0 cursor-pointer";
+  closeBtn.title = "Dismiss";
+  closeBtn.textContent = "×";
+  closeBtn.onclick = (e) => {
+    e.stopPropagation();
+    toast.remove();
+  };
+
+  headerRow.append(titleGroup, closeBtn);
+  toast.appendChild(headerRow);
+
+  if (body) {
+    const bodyEl = document.createElement("p");
+    bodyEl.className =
+      "text-[11px] text-slate-300 font-normal pl-7 leading-relaxed line-clamp-3";
+    bodyEl.textContent = body;
+    toast.appendChild(bodyEl);
   }
+
+  const footerRow = document.createElement("div");
+  footerRow.className = "flex items-center justify-between pl-7 pt-1";
+
+  const actionSpan = document.createElement("span");
+  actionSpan.className =
+    "text-[10px] text-blue-400 font-semibold group-hover:underline flex items-center";
+  actionSpan.textContent = linkUrl ? "Open Details →" : "View in Backpack →";
+
+  const badgeSpan = document.createElement("span");
+  badgeSpan.className = "text-[9px] uppercase tracking-wider text-slate-400 font-mono";
+  badgeSpan.textContent = "Reminder";
+
+  footerRow.append(actionSpan, badgeSpan);
+  toast.appendChild(footerRow);
 
   toast.onclick = () => {
     toast.remove();
-    const destination = linkUrl || "/notifications";
-    if (destination.startsWith("http")) {
-      window.location.href = destination;
-    } else {
-      window.location.href = destination;
-    }
+    window.location.href = resolveSafeToastDestination(linkUrl);
   };
 
   container.appendChild(toast);
