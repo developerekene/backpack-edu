@@ -7,7 +7,7 @@ const pkg = JSON.parse(
   readFileSync(new URL('./package.json', import.meta.url), 'utf-8'),
 ) as { version?: string };
 
-const APP_VERSION = pkg.version || '0.3.0';
+const APP_VERSION = pkg.version || '0.3.1';
 
 const APP_BUILD_ID =
   process.env.BUILD_ID ||

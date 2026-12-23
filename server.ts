@@ -134,8 +134,13 @@ app.use(["/api/webrtc/transcribe", "/api/tts", "/api/tts/clone", "/api/translate
 app.use(["/api/paystack/subaccount", "/api/subaccount", "/api/paystack/payroll", "/api/paystack/create-split-group"], apiFinancialLimiter);
 app.use(["/api/contact", "/api/reports", "/api/guardian/send-update"], apiPublicWriteLimiter);
 
-// Google AdSense verification ads.txt endpoint
+// Google AdSense & AdMob verification ads.txt / app-ads.txt endpoints
 app.get("/ads.txt", (_req, res) => {
+  res.type("text/plain");
+  res.send("google.com, pub-5528750606185925, DIRECT, f08c47fec0942fa0\n");
+});
+
+app.get("/app-ads.txt", (_req, res) => {
   res.type("text/plain");
   res.send("google.com, pub-5528750606185925, DIRECT, f08c47fec0942fa0\n");
 });
