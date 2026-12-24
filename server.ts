@@ -3831,6 +3831,18 @@ app.post("/api/webrtc/waiting-room/admit", requireAuth, (req, res) => {
     updatedAt: now,
   });
 
+  // Push immediate cross-screen admission alert to every admitted user's SSE stream
+  for (const admittedUid of admittedUserIds) {
+    if (!admittedUid) continue;
+    pushCallInSseToUser(admittedUid, {
+      type: "waiting-room-admitted",
+      room,
+      courseId: courseId || roomMetaMap.get(room)?.courseId,
+      eventId: eventId || roomMetaMap.get(room)?.eventId,
+      admittedAt: now,
+    });
+  }
+
   return res.json({
     success: true,
     room,

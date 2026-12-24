@@ -103,6 +103,7 @@ import {
   Keyboard,
   Lock,
   BarChart3,
+  PictureInPicture2,
 } from 'lucide-react';
 import { LiveClassRecorder, type LiveClassRecorderHandle } from './LiveClassRecorder';
 import { LiveClassTranscript, type TranscriptEntry } from './LiveClassTranscript';
@@ -222,6 +223,9 @@ interface LiveKitCallProps {
   externalHostEndedCall?: boolean;
   onHostEndedCall?: () => void;
   scheduledEndAtMs?: number;
+  isInAppPiP?: boolean;
+  onMinimizeToPiP?: () => void;
+  onExpandFromPiP?: () => void;
 }
 
 const stripParticipantIdentitySuffix = (raw: string): string =>
@@ -5164,6 +5168,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   externalHostEndedCall = false,
   onHostEndedCall,
   scheduledEndAtMs,
+  isInAppPiP = false,
+  onMinimizeToPiP,
+  onExpandFromPiP: _onExpandFromPiP,
 }) => {
   const [token, setToken] = useState<string | null>(null);
   const [isConnecting, setIsConnecting] = useState<boolean>(true);
@@ -6451,8 +6458,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       disconnectOnPageLeave: false,
       reconnectPolicy: {
         nextRetryDelayInMs: (context) => {
-          if (context.retryCount >= retryDelaysMs.length) return null;
-          return retryDelaysMs[context.retryCount];
+          // Keep retrying smoothly up to 60 attempts (~5 minutes) so screen-off or cellular switches never permanently drop the user
+          if (context.retryCount >= 60) return null;
+          return retryDelaysMs[Math.min(context.retryCount, retryDelaysMs.length - 1)];
         },
       },
       audioCaptureDefaults: {
@@ -6746,15 +6754,108 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     }, jitteredDelay);
   }, [clearScheduledLiveKitReconnect]);
 
+  // Dedicated canvas-backed PiP bridge video & screen-off media resilience refs
+  const pipBridgeVideoRef = useRef<HTMLVideoElement | null>(null);
+  const desiredLkMicEnabledRef = useRef<boolean>(initialAudioEnabled);
+  const desiredLkCamEnabledRef = useRef<boolean>(initialVideoEnabled);
+  const enterSystemPiPRef = useRef<() => Promise<boolean>>(async () => false);
+
+  // Track user's intended mic & camera state ONLY while page is visible so OS screen-lock
+  // track terminations never erase the user's intent to keep mic/camera active.
+  useEffect(() => {
+    const syncDesiredFromLocal = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      const lp = lkRoom.localParticipant;
+      if (!lp) return;
+      desiredLkMicEnabledRef.current = lp.isMicrophoneEnabled;
+      desiredLkCamEnabledRef.current = lp.isCameraEnabled;
+    };
+    lkRoom.on(RoomEvent.LocalTrackPublished, syncDesiredFromLocal);
+    lkRoom.on(RoomEvent.LocalTrackUnpublished, syncDesiredFromLocal);
+    lkRoom.on(RoomEvent.TrackMuted, syncDesiredFromLocal);
+    lkRoom.on(RoomEvent.TrackUnmuted, syncDesiredFromLocal);
+    return () => {
+      lkRoom.off(RoomEvent.LocalTrackPublished, syncDesiredFromLocal);
+      lkRoom.off(RoomEvent.LocalTrackUnpublished, syncDesiredFromLocal);
+      lkRoom.off(RoomEvent.TrackMuted, syncDesiredFromLocal);
+      lkRoom.off(RoomEvent.TrackUnmuted, syncDesiredFromLocal);
+    };
+  }, [lkRoom]);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const win = window as unknown as { __BP_ACTIVE_LIVE_CALL__?: boolean };
     win.__BP_ACTIVE_LIVE_CALL__ = true;
 
+    // 1. Silent Background Audio Keepalive (prevents Android/iOS OS from suspending WebRTC audio/mic when screen turns off)
+    let keepaliveAudioCtx: AudioContext | null = null;
+    let keepaliveAudioEl: HTMLAudioElement | null = null;
+    const startSilentBackgroundKeepalive = () => {
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        if (!keepaliveAudioCtx || keepaliveAudioCtx.state === 'closed') {
+          keepaliveAudioCtx = new AudioCtx();
+          const osc = keepaliveAudioCtx.createOscillator();
+          const gain = keepaliveAudioCtx.createGain();
+          osc.frequency.value = 180;
+          gain.gain.value = 0.00001; // Inaudible keepalive pulse for mobile OS audio session
+          osc.connect(gain);
+          if (typeof keepaliveAudioCtx.createMediaStreamDestination === 'function') {
+            const dest = keepaliveAudioCtx.createMediaStreamDestination();
+            gain.connect(dest);
+            keepaliveAudioEl = document.createElement('audio');
+            keepaliveAudioEl.setAttribute('playsinline', 'true');
+            keepaliveAudioEl.autoplay = true;
+            keepaliveAudioEl.muted = false;
+            keepaliveAudioEl.volume = 0.01;
+            keepaliveAudioEl.srcObject = dest.stream;
+            void keepaliveAudioEl.play().catch(() => {});
+          } else {
+            gain.connect(keepaliveAudioCtx.destination);
+          }
+          osc.start();
+        }
+        if (keepaliveAudioCtx.state === 'suspended') {
+          void keepaliveAudioCtx.resume().catch(() => {});
+        }
+        if (keepaliveAudioEl && keepaliveAudioEl.paused) {
+          void keepaliveAudioEl.play().catch(() => {});
+        }
+      } catch {
+        /* ignore browser autoplay policies until gesture */
+      }
+    };
+
+    // 2. Screen Wake Lock (prevents accidental screen sleep while actively watching; gracefully re-acquired on wake)
+    let wakeLockSentinel: { release: () => Promise<void> } | null = null;
+    const requestWakeLock = async () => {
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        };
+        if (nav.wakeLock && document.visibilityState === 'visible' && !wakeLockSentinel) {
+          wakeLockSentinel = await nav.wakeLock.request('screen');
+        }
+      } catch {
+        /* ignore unsupported or permission-denied wake lock */
+      }
+    };
+    void requestWakeLock();
+
+    // 3. Canvas-Backed PiP Bridge Stream (guarantees system PiP works even in audio-only calls or across speaker switches)
+    let pipCanvas: HTMLCanvasElement | null = null;
+    let pipDrawTimer: number | null = null;
+    let pipBridgeStream: MediaStream | null = null;
+
     const findBestCallVideoForPiP = (): HTMLVideoElement | null => {
       const root = containerRef.current;
       if (!root) return null;
-      const videos = Array.from(root.querySelectorAll<HTMLVideoElement>('video'));
+      const videos = Array.from(root.querySelectorAll<HTMLVideoElement>('video')).filter(
+        (v) => v !== pipBridgeVideoRef.current,
+      );
       const activeVideos = videos.filter(
         (v) =>
           v.readyState >= 2 &&
@@ -6770,6 +6871,71 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       return nonLocal || activeVideos[0];
     };
 
+    const ensurePiPBridgeVideoReady = () => {
+      const bridgeEl = pipBridgeVideoRef.current;
+      if (!bridgeEl) return;
+      try {
+        if (!pipCanvas) {
+          pipCanvas = document.createElement('canvas');
+          pipCanvas.width = 320;
+          pipCanvas.height = 180;
+        }
+        const ctx = pipCanvas.getContext('2d');
+        const renderBridgeFrame = () => {
+          if (!ctx || !pipCanvas) return;
+          const liveVideo = findBestCallVideoForPiP();
+          if (liveVideo && liveVideo.readyState >= 2 && liveVideo.videoWidth > 0) {
+            ctx.fillStyle = '#020617';
+            ctx.fillRect(0, 0, pipCanvas.width, pipCanvas.height);
+            const scale = Math.min(
+              pipCanvas.width / liveVideo.videoWidth,
+              pipCanvas.height / liveVideo.videoHeight,
+            );
+            const dw = liveVideo.videoWidth * scale;
+            const dh = liveVideo.videoHeight * scale;
+            const dx = (pipCanvas.width - dw) / 2;
+            const dy = (pipCanvas.height - dh) / 2;
+            try {
+              ctx.drawImage(liveVideo, dx, dy, dw, dh);
+            } catch {
+              /* ignore transient frame draw error */
+            }
+          } else {
+            ctx.fillStyle = '#0f172a';
+            ctx.fillRect(0, 0, pipCanvas.width, pipCanvas.height);
+            ctx.fillStyle = '#10b981';
+            ctx.beginPath();
+            ctx.arc(24, 28, 5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#94a3b8';
+            ctx.font = 'bold 12px sans-serif';
+            ctx.fillText('BACKPACK LIVE CALL', 38, 32);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 16px sans-serif';
+            const titleText = (sessionDisplayTitle || 'Live Call').slice(0, 26);
+            ctx.fillText(titleText, 24, 96);
+            ctx.fillStyle = '#cbd5e1';
+            ctx.font = '12px sans-serif';
+            ctx.fillText('Audio & call active in background', 24, 124);
+          }
+        };
+
+        renderBridgeFrame();
+        if (!pipBridgeStream && typeof pipCanvas.captureStream === 'function') {
+          pipBridgeStream = pipCanvas.captureStream(8);
+          bridgeEl.srcObject = pipBridgeStream;
+          bridgeEl.disablePictureInPicture = false;
+          (bridgeEl as HTMLVideoElement & { autoPictureInPicture?: boolean }).autoPictureInPicture = true;
+          void bridgeEl.play().catch(() => {});
+        }
+        if (pipDrawTimer === null) {
+          pipDrawTimer = window.setInterval(renderBridgeFrame, 500);
+        }
+      } catch {
+        /* ignore canvas capture errors on unsupported engines */
+      }
+    };
+
     const markVideosAutoPiP = () => {
       const root = containerRef.current;
       if (!root) return;
@@ -6781,32 +6947,171 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           /* ignore unsupported browser properties */
         }
       });
+      ensurePiPBridgeVideoReady();
+    };
+
+    const enterSystemPiP = async (): Promise<boolean> => {
+      try {
+        if (!document.pictureInPictureEnabled || document.pictureInPictureElement) {
+          return Boolean(document.pictureInPictureElement);
+        }
+        markVideosAutoPiP();
+        const candidate = findBestCallVideoForPiP() || pipBridgeVideoRef.current;
+        if (!candidate || typeof candidate.requestPictureInPicture !== 'function') {
+          return false;
+        }
+        if (candidate.paused) {
+          await candidate.play().catch(() => {});
+        }
+        await candidate.requestPictureInPicture();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    enterSystemPiPRef.current = enterSystemPiP;
+
+    const recoverLocalMediaTracksOnWake = async () => {
+      if (isEndingSessionRef.current) return;
+      // Resume audio playback immediately so remote voices are heard right away after screen unlock
+      if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+        void audioCtxRef.current.resume().catch(() => {});
+      }
+      if (keepaliveAudioCtx && keepaliveAudioCtx.state === 'suspended') {
+        void keepaliveAudioCtx.resume().catch(() => {});
+      }
+      if (useLiveKitRoomRef.current && lkRoomRef.current) {
+        const room = lkRoomRef.current;
+        void room.startAudio().catch(() => {});
+        if (
+          !callEndedByHostNotice &&
+          room.state === ConnectionState.Disconnected &&
+          tokenRef.current
+        ) {
+          void silentReconnectLiveKitRef.current();
+          return;
+        }
+        if (room.state === ConnectionState.Connected) {
+          const lp = room.localParticipant;
+          // If OS hardware killed mic track while screen was off, re-publish cleanly
+          const micPub = lp.getTrackPublication(Track.Source.Microphone);
+          const micEnded = micPub?.track?.mediaStreamTrack?.readyState === 'ended';
+          if (desiredLkMicEnabledRef.current && (!lp.isMicrophoneEnabled || micEnded)) {
+            void lp.setMicrophoneEnabled(true).catch(() => {});
+          }
+          // If OS hardware killed camera track while screen was off, re-publish cleanly
+          const camPub = lp.getTrackPublication(Track.Source.Camera);
+          const camEnded = camPub?.track?.mediaStreamTrack?.readyState === 'ended';
+          if (desiredLkCamEnabledRef.current && (!lp.isCameraEnabled || camEnded)) {
+            void lp.setCameraEnabled(true).catch(() => {});
+          }
+        }
+      } else if (localStreamRef.current) {
+        // WebRTC fallback mode: recover any OS-ended audio/video tracks after screen wake
+        const stream = localStreamRef.current;
+        const audioTrack = stream.getAudioTracks()[0];
+        const videoTrack = stream.getVideoTracks()[0];
+        const needAudio = !isMuted && (!audioTrack || audioTrack.readyState === 'ended');
+        const needVideo = !isVideoOff && (!videoTrack || videoTrack.readyState === 'ended');
+        if ((needAudio || needVideo) && navigator.mediaDevices?.getUserMedia) {
+          try {
+            const fresh = await navigator.mediaDevices.getUserMedia({
+              audio: needAudio,
+              video: needVideo,
+            });
+            for (const track of fresh.getTracks()) {
+              stream.getTracks().forEach((old) => {
+                if (old.kind === track.kind && old.readyState === 'ended') {
+                  stream.removeTrack(old);
+                }
+              });
+              stream.addTrack(track);
+              for (const pc of peerConnectionsRef.current.values()) {
+                const sender = pc.getSenders().find((s) => s.track?.kind === track.kind);
+                if (sender) {
+                  void sender.replaceTrack(track).catch(() => {});
+                }
+              }
+            }
+          } catch {
+            /* ignore hardware busy error */
+          }
+        }
+      }
+
+      // Ensure all live media elements resume playing after screen unlock
+      containerRef.current?.querySelectorAll<HTMLMediaElement>('audio, video').forEach((el) => {
+        if (el.paused && el.srcObject) {
+          void el.play().catch(() => {});
+        }
+      });
     };
 
     markVideosAutoPiP();
+    startSilentBackgroundKeepalive();
     const pipSyncTimer = window.setInterval(markVideosAutoPiP, 3000);
 
+    // Unlock keepalive audio & PiP bridge on first pointer/key gesture inside call
+    const unlockMediaOnGesture = () => {
+      startSilentBackgroundKeepalive();
+      ensurePiPBridgeVideoReady();
+      void requestWakeLock();
+    };
+    window.addEventListener('pointerdown', unlockMediaOnGesture, { passive: true });
+    window.addEventListener('keydown', unlockMediaOnGesture, { passive: true });
+
+    // 4. Register MediaSession metadata & native OS action handlers (Android/iOS background audio + auto-PiP)
     try {
       const navMediaSession = (navigator as Navigator & {
         mediaSession?: {
+          metadata?: unknown;
+          playbackState?: 'none' | 'paused' | 'playing';
           setActionHandler?: (action: string, handler: (() => void) | null) => void;
         };
       }).mediaSession;
-      if (navMediaSession?.setActionHandler) {
+      if (navMediaSession) {
         try {
-          navMediaSession.setActionHandler('enterpictureinpicture', () => {
-            const vid = findBestCallVideoForPiP();
-            if (
-              vid &&
-              typeof vid.requestPictureInPicture === 'function' &&
-              document.pictureInPictureEnabled &&
-              !document.pictureInPictureElement
-            ) {
-              void vid.requestPictureInPicture().catch(() => {});
-            }
-          });
+          if (typeof MediaMetadata !== 'undefined') {
+            navMediaSession.metadata = new MediaMetadata({
+              title: sessionDisplayTitle || 'Backpack Live Call',
+              artist: 'Backpack Live Session',
+              album: isEventCall ? 'Live Event' : 'Live Class',
+            });
+          }
+          navMediaSession.playbackState = 'playing';
         } catch {
-          /* browser may not support enterpictureinpicture action */
+          /* ignore metadata error */
+        }
+        if (navMediaSession.setActionHandler) {
+          try {
+            navMediaSession.setActionHandler('enterpictureinpicture', () => {
+              void enterSystemPiP();
+            });
+          } catch {
+            /* browser may not support enterpictureinpicture action */
+          }
+          try {
+            navMediaSession.setActionHandler('togglemicrophone', () => {
+              if (useLiveKitRoomRef.current && lkRoomRef.current.state === ConnectionState.Connected) {
+                const next = !lkRoomRef.current.localParticipant.isMicrophoneEnabled;
+                desiredLkMicEnabledRef.current = next;
+                void lkRoomRef.current.localParticipant.setMicrophoneEnabled(next).catch(() => {});
+              }
+            });
+          } catch {
+            /* ignore unsupported action */
+          }
+          try {
+            navMediaSession.setActionHandler('togglecamera', () => {
+              if (useLiveKitRoomRef.current && lkRoomRef.current.state === ConnectionState.Connected) {
+                const next = !lkRoomRef.current.localParticipant.isCameraEnabled;
+                desiredLkCamEnabledRef.current = next;
+                void lkRoomRef.current.localParticipant.setCameraEnabled(next).catch(() => {});
+              }
+            });
+          } catch {
+            /* ignore unsupported action */
+          }
         }
       }
     } catch {
@@ -6815,31 +7120,20 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        // Never disconnect on tab/app switch — keep call running in background and allow PiP
-        markVideosAutoPiP();
-        const vid = findBestCallVideoForPiP();
-        if (
-          vid &&
-          typeof vid.requestPictureInPicture === 'function' &&
-          document.pictureInPictureEnabled &&
-          !document.pictureInPictureElement
-        ) {
-          void vid.requestPictureInPicture().catch(() => {});
-        }
+        // Screen turned off OR user switched to another app on phone:
+        // NEVER disconnect; keep audio session alive & auto-enter system PiP
+        startSilentBackgroundKeepalive();
+        void enterSystemPiP();
       } else if (document.visibilityState === 'visible') {
-        // Gently resume audio context & check connection if browser paused sockets while backgrounded
-        if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
-          void audioCtxRef.current.resume().catch(() => {});
-        }
-        if (
-          useLiveKitRoomRef.current &&
-          !isEndingSessionRef.current &&
-          !callEndedByHostNotice &&
-          lkRoomRef.current.state === ConnectionState.Disconnected &&
-          tokenRef.current
-        ) {
-          void silentReconnectLiveKitRef.current();
-        }
+        void requestWakeLock();
+        void recoverLocalMediaTracksOnWake();
+      }
+    };
+
+    const handleWindowBlur = () => {
+      // On mobile browsers switching outside the app often triggers blur just before hidden
+      if (document.visibilityState === 'hidden') {
+        void enterSystemPiP();
       }
     };
 
@@ -6867,16 +7161,42 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('blur', handleWindowBlur);
     window.addEventListener('offline', handleOffline);
     window.addEventListener('online', handleOnline);
     return () => {
       win.__BP_ACTIVE_LIVE_CALL__ = false;
       window.clearInterval(pipSyncTimer);
+      if (pipDrawTimer !== null) window.clearInterval(pipDrawTimer);
+      if (pipBridgeStream) {
+        pipBridgeStream.getTracks().forEach((t) => t.stop());
+      }
+      if (wakeLockSentinel) {
+        void wakeLockSentinel.release().catch(() => {});
+        wakeLockSentinel = null;
+      }
+      if (keepaliveAudioEl) {
+        keepaliveAudioEl.pause();
+        keepaliveAudioEl.srcObject = null;
+      }
+      if (keepaliveAudioCtx && keepaliveAudioCtx.state !== 'closed') {
+        void keepaliveAudioCtx.close().catch(() => {});
+      }
+      try {
+        if (document.pictureInPictureElement) {
+          void document.exitPictureInPicture().catch(() => {});
+        }
+      } catch {
+        /* ignore */
+      }
+      window.removeEventListener('pointerdown', unlockMediaOnGesture);
+      window.removeEventListener('keydown', unlockMediaOnGesture);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('online', handleOnline);
     };
-  }, [callEndedByHostNotice, sessionAccessError]);
+  }, [callEndedByHostNotice, sessionAccessError, sessionDisplayTitle, isEventCall, isMuted, isVideoOff]);
 
   // Resilient connection watchdog: never kick users out while backgrounded or actively reconnecting;
   // clear in-call issues automatically as soon as LiveKit connects or reconnects.
@@ -14149,11 +14469,16 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       <div
         ref={containerRef}
         className={`bg-slate-950 overflow-hidden shadow-2xl border border-slate-800 relative w-full flex flex-col ${
-          isFullscreen ? 'fixed inset-0 z-[9999] w-screen h-[100dvh] rounded-none border-none' : 'rounded-2xl min-h-[460px]'
+          isInAppPiP
+            ? 'rounded-none border-none shadow-none min-h-0'
+            : isFullscreen
+              ? 'fixed inset-0 z-[9999] w-screen h-[100dvh] rounded-none border-none'
+              : 'rounded-2xl min-h-[460px]'
         }`}
-        style={{ height: isFullscreen ? '100dvh' : '78dvh' }}
+        style={{ height: isInAppPiP ? '190px' : isFullscreen ? '100dvh' : '78dvh' }}
       >
         {/* Top Bar kept intact so user stays on the call interface */}
+        {!isInAppPiP && (
         <div className="bg-slate-900/95 border-b border-slate-800 px-3 h-11 flex items-center justify-between shrink-0 gap-2">
           <div className="flex items-center space-x-2 min-w-0">
             <span
@@ -14175,9 +14500,10 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             <span>{isConnecting ? 'Connecting...' : 'Rejoin Call'}</span>
           </button>
         </div>
+        )}
 
         {/* Center Call Stage */}
-        <div className="flex-1 min-h-0 flex flex-col items-center justify-center p-6 text-center">
+        <div className={`flex-1 min-h-0 flex flex-col items-center justify-center text-center ${isInAppPiP ? 'p-3' : 'p-6'}`}>
           {activeCallIssue && !isConnecting ? (
             <div className="max-w-md w-full bg-slate-900/95 border border-amber-500/40 rounded-2xl p-6 shadow-2xl space-y-4">
               <div className="w-12 h-12 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center mx-auto">
@@ -14204,18 +14530,21 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             </div>
           ) : (
             <>
-              <div className="w-12 h-12 rounded-full border-4 border-indigo-500/20 border-t-indigo-500 animate-spin mb-4" />
-              <h3 className="text-white font-bold text-sm sm:text-base">
+              <div className={`${isInAppPiP ? 'w-8 h-8 border-2 mb-2' : 'w-12 h-12 border-4 mb-4'} rounded-full border-indigo-500/20 border-t-indigo-500 animate-spin`} />
+              <h3 className="text-white font-bold text-xs sm:text-sm truncate max-w-full">
                 Connecting to {sessionDisplayTitle}...
               </h3>
-              <p className="text-slate-400 text-xs mt-1">
-                Preparing instant audio &amp; video stream
-              </p>
+              {!isInAppPiP && (
+                <p className="text-slate-400 text-xs mt-1">
+                  Preparing instant audio &amp; video stream
+                </p>
+              )}
             </>
           )}
         </div>
 
         {/* Bottom Call Control Bar with Amber Leave Room Button & Red Icon */}
+        {!isInAppPiP && (
         <div className="bg-slate-900/95 border-t border-slate-800 px-3 h-14 flex items-center justify-center gap-2.5 shrink-0">
           <button
             type="button"
@@ -14239,6 +14568,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             </button>
           )}
         </div>
+        )}
       </div>
     );
   }
@@ -14250,11 +14580,26 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         ref={containerRef}
         data-bp-camera-view={cameraOrientation}
         className={`bg-slate-950 overflow-hidden shadow-2xl border border-slate-800 relative w-full flex flex-col transition-all duration-300 ${
-          isFullscreen ? 'fixed inset-0 z-[9999] w-screen h-[100dvh] rounded-none border-none' : 'rounded-2xl min-h-[460px]'
+          isInAppPiP
+            ? 'rounded-none border-none shadow-none min-h-0'
+            : isFullscreen
+              ? 'fixed inset-0 z-[9999] w-screen h-[100dvh] rounded-none border-none'
+              : 'rounded-2xl min-h-[460px]'
         }`}
-        style={{ height: isFullscreen ? '100dvh' : '78dvh' }}
+        style={{ height: isInAppPiP ? '210px' : isFullscreen ? '100dvh' : '78dvh' }}
       >
-        {/* Clean Single-Row Top Bar */}
+        {/* Offscreen canvas-backed PiP bridge video (keeps system PiP armed even in audio-only calls) */}
+        <video
+          ref={pipBridgeVideoRef}
+          autoPlay
+          playsInline
+          muted
+          aria-hidden="true"
+          className="fixed bottom-0 right-0 w-px h-px opacity-0 pointer-events-none"
+        />
+
+        {/* Clean Single-Row Top Bar (hidden when minimized into floating in-app PiP) */}
+        {!isInAppPiP && (
         <div className="bg-slate-900/95 border-b border-slate-800 px-2 sm:px-3.5 h-[42px] sm:h-11 flex items-center justify-between relative z-50 shrink-0 gap-1.5 sm:gap-2">
           <div className="flex items-center space-x-1.5 sm:space-x-2 min-w-0">
             <button
@@ -14267,6 +14612,23 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen View'}
             >
               {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (onMinimizeToPiP) {
+                  onMinimizeToPiP();
+                } else {
+                  void enterSystemPiPRef.current();
+                }
+              }}
+              className="p-1 text-slate-400 hover:text-white transition shrink-0 cursor-pointer"
+              data-bp-tip="Picture-in-Picture"
+              data-bp-tip-pos="bottom"
+              data-bp-tip-align="left"
+              aria-label="Minimize call to Picture-in-Picture"
+            >
+              <PictureInPicture2 className="w-3.5 h-3.5" />
             </button>
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
             <h3 className="font-bold text-white text-xs sm:text-sm truncate max-w-[105px] sm:max-w-xs" title={sessionDisplayTitle}>
@@ -14520,6 +14882,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             </div>
           </div>
         </div>
+        )}
 
         {/* LiveKit Official Room and Video Conference */}
         <div className="flex-1 min-h-0 relative overflow-hidden bg-slate-950">
@@ -15448,13 +15811,28 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       ref={containerRef}
       data-bp-camera-view={cameraOrientation}
       className={`bg-slate-950 overflow-hidden shadow-2xl border border-slate-800 relative w-full flex flex-col transition-all duration-300 ${
-        isFullscreen ? 'fixed inset-0 z-[9999] w-screen h-[100dvh] rounded-none border-none' : 'rounded-2xl min-h-[460px]'
+        isInAppPiP
+          ? 'rounded-none border-none shadow-none min-h-0'
+          : isFullscreen
+            ? 'fixed inset-0 z-[9999] w-screen h-[100dvh] rounded-none border-none'
+            : 'rounded-2xl min-h-[460px]'
       }`}
-      style={{ height: isFullscreen ? '100dvh' : '74dvh' }}
+      style={{ height: isInAppPiP ? '210px' : isFullscreen ? '100dvh' : '74dvh' }}
     >
-      {/* Streamlined Responsive Top Bar */}
+      {/* Offscreen canvas-backed PiP bridge video (keeps system PiP armed even in audio-only calls) */}
+      <video
+        ref={pipBridgeVideoRef}
+        autoPlay
+        playsInline
+        muted
+        aria-hidden="true"
+        className="fixed bottom-0 right-0 w-px h-px opacity-0 pointer-events-none"
+      />
+
+      {/* Streamlined Responsive Top Bar (hidden when minimized into floating in-app PiP) */}
+      {!isInAppPiP && (
       <div className="bg-slate-900/95 border-b border-slate-800 px-2 sm:px-3.5 h-[42px] sm:h-11 flex items-center justify-between z-50 shrink-0 gap-1.5 sm:gap-2 relative">
-        {/* Left: Fullscreen toggle + Live indicator + truncated title + tabular timer */}
+        {/* Left: Fullscreen toggle + PiP toggle + Live indicator + truncated title + tabular timer */}
         <div className="flex items-center space-x-1.5 sm:space-x-2 min-w-0">
           <button
             type="button"
@@ -15466,6 +15844,23 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
           >
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (onMinimizeToPiP) {
+                onMinimizeToPiP();
+              } else {
+                void enterSystemPiPRef.current();
+              }
+            }}
+            className="p-1 text-slate-400 hover:text-white transition shrink-0 cursor-pointer"
+            data-bp-tip="Picture-in-Picture"
+            data-bp-tip-pos="bottom"
+            data-bp-tip-align="left"
+            aria-label="Minimize call to Picture-in-Picture"
+          >
+            <PictureInPicture2 className="w-3.5 h-3.5" />
           </button>
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
           <h3 className="font-bold text-white text-xs sm:text-sm truncate max-w-[105px] sm:max-w-xs" title={sessionDisplayTitle}>
@@ -15705,6 +16100,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           </div>
         </div>
       </div>
+      )}
 
       {/* Center Stage & Sidebar Layout */}
       <div className="flex-1 min-h-0 flex overflow-hidden relative">

@@ -2,6 +2,7 @@ import { doc, getDoc, setDoc } from "firebase/firestore";
 import { db, isFirestoreQuotaCooldownActive } from "./firebase";
 import { getFirebaseAuthHeaders } from "./authFetch";
 import { normalizeLiveRoomName } from "./liveClass";
+import { emitServerWaitingRoomAdmitted } from "./waitingRoomWatcher";
 
 export type LiveCallInStatus =
   | "ringing"
@@ -418,6 +419,10 @@ export function subscribeIncomingCallIns(
             type?: string;
             callIn?: LiveCallInRecord;
             callIns?: LiveCallInRecord[];
+            room?: string;
+            courseId?: string;
+            eventId?: string;
+            admittedAt?: number;
           };
           if (parsed.type === "call-in-init" && Array.isArray(parsed.callIns)) {
             activeMap.clear();
@@ -429,6 +434,13 @@ export function subscribeIncomingCallIns(
             emitActive();
           } else if (parsed.type === "incoming-call-in" || parsed.type === "call-in-status") {
             applyRecord(parsed.callIn);
+          } else if (parsed.type === "waiting-room-admitted" && parsed.room) {
+            emitServerWaitingRoomAdmitted({
+              room: parsed.room,
+              courseId: parsed.courseId,
+              eventId: parsed.eventId,
+              admittedAt: parsed.admittedAt,
+            });
           }
         } catch {
           /* ignore malformed SSE payload */

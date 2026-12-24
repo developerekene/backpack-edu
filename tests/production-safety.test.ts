@@ -28,6 +28,10 @@ import {
   shouldShowEntityReviewPrompt,
   shouldShowPlatformTestimonialPrompt,
 } from "../src/lib/testimonials";
+import {
+  buildWaitingRoomJoinUrl,
+  shouldDisplayAcceptedWaitingRoomAlert,
+} from "../src/lib/waitingRoomWatcher";
 import type { Assessment, Course, Submission } from "../src/types";
 
 test("Paystack HMAC-SHA512 webhook signature verification accepts valid HMAC and rejects tampered payloads", () => {
@@ -398,4 +402,89 @@ test("Testimonials summary computes averages accurately and prompt eligibility r
   );
 });
 
+test("Waiting-room admission watcher builds direct join URLs and suppresses prompts only when user is already inside that call", () => {
+  assert.equal(
+    buildWaitingRoomJoinUrl({
+      roomName: "evt-career-fair",
+      eventId: "evt_55",
+    }),
+    "/live/evt-career-fair?eventId=evt_55&admitted=1",
+  );
+  assert.equal(
+    buildWaitingRoomJoinUrl({
+      roomName: "backpack-course_77",
+      courseId: "course_77",
+    }),
+    "/live/backpack-course-77?courseId=course_77&admitted=1",
+  );
 
+  // Shows floating prompt on any other screen (Dashboard, Courses, Events, Profile)
+  assert.equal(
+    shouldDisplayAcceptedWaitingRoomAlert({
+      alertRoomName: "evt-career-fair",
+      alertEventId: "evt_55",
+      alertKey: "evt-career-fair:1",
+      dismissedKeys: new Set(),
+      currentPathname: "/dashboard",
+      currentSearch: "",
+      activeCallRoomName: null,
+    }),
+    true,
+  );
+
+  // Shows floating prompt even if user is currently on /notifications
+  assert.equal(
+    shouldDisplayAcceptedWaitingRoomAlert({
+      alertRoomName: "evt-career-fair",
+      alertEventId: "evt_55",
+      alertKey: "evt-career-fair:1",
+      dismissedKeys: new Set(),
+      currentPathname: "/notifications",
+      currentSearch: "",
+      activeCallRoomName: null,
+    }),
+    true,
+  );
+
+  // Suppressed if user is already on that live room page
+  assert.equal(
+    shouldDisplayAcceptedWaitingRoomAlert({
+      alertRoomName: "evt-career-fair",
+      alertEventId: "evt_55",
+      alertKey: "evt-career-fair:1",
+      dismissedKeys: new Set(),
+      currentPathname: "/live/evt-career-fair",
+      currentSearch: "?eventId=evt_55",
+      activeCallRoomName: null,
+    }),
+    false,
+  );
+
+  // Suppressed if user is already connected to that room (even minimized in floating PiP on /dashboard)
+  assert.equal(
+    shouldDisplayAcceptedWaitingRoomAlert({
+      alertRoomName: "evt-career-fair",
+      alertEventId: "evt_55",
+      alertKey: "evt-career-fair:1",
+      dismissedKeys: new Set(),
+      currentPathname: "/dashboard",
+      currentSearch: "",
+      activeCallRoomName: "evt-career-fair",
+    }),
+    false,
+  );
+
+  // Suppressed if user explicitly dismissed it
+  assert.equal(
+    shouldDisplayAcceptedWaitingRoomAlert({
+      alertRoomName: "evt-career-fair",
+      alertEventId: "evt_55",
+      alertKey: "evt-career-fair:1",
+      dismissedKeys: new Set(["evt-career-fair:1"]),
+      currentPathname: "/dashboard",
+      currentSearch: "",
+      activeCallRoomName: null,
+    }),
+    false,
+  );
+});

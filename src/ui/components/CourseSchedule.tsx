@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useAppContext } from '../../store/AppContext';
 import { useAuth } from '../../store/AuthContext';
 import { ScheduleEvent } from '../../types';
 import { Calendar, Video, Plus, Trash2, PhoneOff, Clock } from 'lucide-react';
 import { ProctoringSession } from './ProctoringSession';
-import { LiveKitCall } from './LiveKitCall';
+import { useActiveLiveCall } from '../../store/ActiveLiveCallContext';
 import { CustomAlert } from './CustomAlert';
 import {
     getLiveClassRoomName,
@@ -15,6 +16,7 @@ import {
     evaluateScheduleSlotWindow,
     parseScheduleSlotStartMs,
     getScheduleSlotEndMs,
+    normalizeLiveRoomName,
 } from '../../lib/liveClass';
 import {
     parseLocalDateYmd,
@@ -40,6 +42,8 @@ export const CourseSchedule = ({
 }) => {
     const { scheduleEvents, courses, addScheduleEvent, updateScheduleEvent, deleteScheduleEvent, endLiveClassSession, organizations } = useAppContext();
     const { currentUser } = useAuth();
+    const location = useLocation();
+    const { startOrSyncCall, endActiveCall, setManualPiP } = useActiveLiveCall();
     const currentCourse = courses.find(c => c.id === courseId);
     const courseEvents = scheduleEvents
         .filter(e => e.courseId === courseId && !e.id.startsWith('live_'))
@@ -118,6 +122,54 @@ export const CourseSchedule = ({
 
     // Track active embedded video call room
     const [activeLiveKitRoom, setActiveLiveKitRoom] = useState<string | null>(null);
+
+    useEffect(() => {
+        if (onStartLiveCall || onJoinLiveCall || !activeLiveKitRoom) return;
+        const matchedEvt = courseEvents.find((e) => getLiveClassRoomName(e, courseId) === activeLiveKitRoom);
+        const canonicalRoom = normalizeLiveRoomName(activeLiveKitRoom, courseId);
+        startOrSyncCall(
+            {
+                canonicalRoomName: canonicalRoom,
+                roomName: activeLiveKitRoom,
+                originPath: location.pathname,
+                returnUrl: `${location.pathname}${location.search || ''}`,
+                participantName: participantDisplayName,
+                participantEmail: currentUser?.email,
+                participantUserId: currentUser?.id,
+                userRole: currentUser?.role,
+                isHost: !isStudent,
+                courseId,
+                courseTitle: currentCourse?.title || matchedEvt?.title,
+                scheduledEndAtMs: matchedEvt ? (getScheduleSlotEndMs(matchedEvt) ?? undefined) : undefined,
+            },
+            {
+                onLeaveOnly: () => {
+                    setActiveLiveKitRoom(null);
+                    endActiveCall();
+                },
+                onClose: () => {
+                    setActiveLiveKitRoom(null);
+                    endActiveCall();
+                },
+            },
+        );
+    }, [
+        onStartLiveCall,
+        onJoinLiveCall,
+        activeLiveKitRoom,
+        courseEvents,
+        courseId,
+        location.pathname,
+        location.search,
+        participantDisplayName,
+        currentUser?.email,
+        currentUser?.id,
+        currentUser?.role,
+        isStudent,
+        currentCourse?.title,
+        startOrSyncCall,
+        endActiveCall,
+    ]);
 
     const handleCreateEvent = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -402,18 +454,20 @@ export const CourseSchedule = ({
                                                 </div>
                                                 
                                                 {!onStartLiveCall && !onJoinLiveCall && activeLiveKitRoom === getEventRoomName(evt) && (
-                                                    <div className="mt-4">
-                                                        <LiveKitCall 
-                                                            roomName={getEventRoomName(evt)}
-                                                            participantName={participantDisplayName}
-                                                            userRole={currentUser?.role}
-                                                            isHost={!isStudent}
-                                                            courseId={courseId}
-                                                            courseTitle={currentCourse?.title || evt.title}
-                                                            scheduledEndAtMs={getScheduleSlotEndMs(evt) ?? undefined}
-                                                            onLeaveOnly={() => setActiveLiveKitRoom(null)}
-                                                            onClose={() => setActiveLiveKitRoom(null)}
-                                                        />
+                                                    <div className="mt-4 rounded-xl border border-emerald-500/30 bg-slate-900 text-white p-3.5 flex items-center justify-between gap-3">
+                                                        <div className="flex items-center gap-2 min-w-0">
+                                                            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                                                            <span className="text-xs font-bold truncate">
+                                                                Live class connected in Picture-in-Picture
+                                                            </span>
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setManualPiP(false)}
+                                                            className="px-3 py-1.5 rounded-lg bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold shrink-0 cursor-pointer"
+                                                        >
+                                                            Expand Call
+                                                        </button>
                                                     </div>
                                                 )}
                                                 {activeProctoringId === evt.id && (
@@ -451,6 +505,7 @@ export const CourseSchedule = ({
                         await updateScheduleEvent(evtToEnd.id, { isActive: false, endedAt: now, updatedAt: now }).catch(() => {});
                     }
                     setActiveLiveKitRoom(null);
+                    endActiveCall();
                     dispatchFeedbackPrompt({
                         kind: 'platform_testimonial',
                         context: 'class_ended',

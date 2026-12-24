@@ -1,4 +1,5 @@
 import { normalizeLiveRoomName } from './liveClass';
+import { recordPendingWaitingRoom } from './waitingRoomWatcher';
 import { getFirebaseAuthHeaders } from './authFetch';
 import {
   clearCloudRoomTranscript,
@@ -919,7 +920,19 @@ export async function requestServerWaitingRoom(
       }),
     });
     if (res.ok || res.status === 409) {
-      return await res.json();
+      const json = (await res.json()) as {
+        status?: string;
+        error?: string;
+        waiting?: ServerWaitingRoomEntry[];
+      };
+      if (json.status === 'waiting') {
+        recordPendingWaitingRoom({
+          roomName: cleanRoom,
+          courseId: scope?.courseId,
+          eventId: scope?.eventId,
+        });
+      }
+      return json;
     }
   } catch {
     /* ignore */

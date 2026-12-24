@@ -15,6 +15,7 @@ import {
   type LiveCallInRecord,
 } from "../../lib/liveCallIn";
 import { dispatchFeedbackPrompt } from "../../lib/testimonials";
+import { useActiveLiveCall } from "../../store/ActiveLiveCallContext";
 import { CustomAlert } from "./CustomAlert";
 
 /**
@@ -35,6 +36,7 @@ export const IncomingLiveClassCallModal: React.FC = () => {
   } = useAppContext();
   const navigate = useNavigate();
   const location = useLocation();
+  const { activeCall: persistentActiveCall } = useActiveLiveCall();
 
   const [dismissedEventKeys, setDismissedEventKeys] = useState<Set<string>>(() => {
     if (typeof window !== "undefined") {
@@ -184,8 +186,9 @@ export const IncomingLiveClassCallModal: React.FC = () => {
     return ids;
   }, [currentUser, enrollmentRequests, orgMembers, courses, organizations]);
 
-  // Check if the user is already inside a live call viewport
+  // Check if the user is already inside a live call viewport (expanded or floating PiP)
   const isAlreadyInLiveViewport = useMemo(() => {
+    if (persistentActiveCall) return true;
     if (location.pathname.startsWith("/live")) return true;
     const params = new URLSearchParams(location.search);
     if (
@@ -195,7 +198,7 @@ export const IncomingLiveClassCallModal: React.FC = () => {
       return true;
     }
     return false;
-  }, [location.pathname, location.search]);
+  }, [persistentActiveCall, location.pathname, location.search]);
 
   // Check if the user is an instructor/organization with an ongoing live class they left running
   const instructorOngoingCall = useMemo(() => {
@@ -292,11 +295,12 @@ export const IncomingLiveClassCallModal: React.FC = () => {
       if (dismissedCallInIds.has(record.id)) continue;
       if (record.callerId === currentUser.id) continue;
 
-      // Skip if the user is already inside this exact live room
+      // Skip if the user is already inside this exact live room (expanded or floating PiP)
       if (isAlreadyInLiveViewport) {
         const normalizedPath = decodeURIComponent(location.pathname).toLowerCase();
         const normalizedTargetRoom = normalizeLiveRoomName(record.room, record.courseId || record.eventId).toLowerCase();
         if (
+          persistentActiveCall?.canonicalRoomName.toLowerCase() === normalizedTargetRoom ||
           normalizedPath.includes(normalizedTargetRoom) ||
           (record.courseId && normalizedPath === `/course/${record.courseId.toLowerCase()}`)
         ) {
@@ -313,6 +317,7 @@ export const IncomingLiveClassCallModal: React.FC = () => {
     directNowMs,
     dismissedCallInIds,
     isAlreadyInLiveViewport,
+    persistentActiveCall,
     location.pathname,
   ]);
 

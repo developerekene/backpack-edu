@@ -1,7 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import { useParams, useSearchParams, useNavigate, useLocation, Link } from "react-router-dom";
 import { buildLoginRedirectUrl } from "../../lib/authRedirect";
-import { LiveKitCall } from "../components/LiveKitCall";
 import {
   ArrowLeft,
   Globe,
@@ -22,6 +21,7 @@ import {
   UserCheck,
   AlertCircle,
   Loader2,
+  Maximize2,
 } from "lucide-react";
 import { useAuth, EMAIL_REGEX } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
@@ -60,6 +60,8 @@ import {
 } from "../../lib/eventEligibility";
 import { verifyLiveCallInAdmission } from "../../lib/liveCallIn";
 import { dispatchFeedbackPrompt } from "../../lib/testimonials";
+import { clearPendingWaitingRoom } from "../../lib/waitingRoomWatcher";
+import { useActiveLiveCall } from "../../store/ActiveLiveCallContext";
 import type { EventWaitingParticipant } from "../../types";
 
 export const LiveRoomPage: React.FC = () => {
@@ -88,6 +90,13 @@ export const LiveRoomPage: React.FC = () => {
     getWaitingParticipants,
     isAttending,
   } = useEventContext();
+
+  const {
+    startOrSyncCall,
+    isRoomActive,
+    setManualPiP,
+    endActiveCall,
+  } = useActiveLiveCall();
 
   const queryName = searchParams.get("name") || "";
   const queryCourseId = searchParams.get("courseId") || undefined;
@@ -1319,9 +1328,12 @@ export const LiveRoomPage: React.FC = () => {
     !isWaitingForEventHydration &&
     (!isEventSession || isHostUser || isEventLive);
 
+  const isPersistentCallForThisRoom = isRoomActive(canonicalRoomName);
+
   // Latch the user inside the live call stage once admitted/entered and NEVER kick them out
   // automatically for any reason (only manual Leave Room / End for All clears the latch).
-  const isLatchedInCall = latchedInCallKey === currentSessionLatchKey;
+  const isLatchedInCall =
+    latchedInCallKey === currentSessionLatchKey || isPersistentCallForThisRoom;
   useEffect(() => {
     if (baseInsideCallStage) {
       const timer = window.setTimeout(() => {
@@ -1431,6 +1443,135 @@ export const LiveRoomPage: React.FC = () => {
     baseInsideCallStage ||
     isLatchedInCall ||
     isShowingHostEndedCallNotice;
+
+  const liveUserRole = isGuestSpeaker
+    ? "guest_speaker"
+    : isHostUser
+    ? "instructor"
+    : currentUser?.role || "guest";
+  const resolvedCourseId = matchedEvent?.courseId || matchedCourse?.id || queryCourseId;
+  const resolvedEventId = isEventSession ? matchedEvent?.id || queryEventId || undefined : undefined;
+  const liveReturnUrl = `${location.pathname}${location.search || ""}`;
+
+  // Mount & continuously sync this live call into the root PersistentLiveCallHost so moving
+  // anywhere in the app transitions the call to floating PiP without ever disconnecting.
+  useEffect(() => {
+    if (!isInsideCallStage || !canonicalRoomName) return;
+    clearPendingWaitingRoom(canonicalRoomName);
+    startOrSyncCall(
+      {
+        canonicalRoomName,
+        roomName: canonicalRoomName,
+        originPath: location.pathname,
+        returnUrl: liveReturnUrl,
+        participantName,
+        participantEmail,
+        participantUserId: activeParticipantId,
+        userRole: liveUserRole,
+        isHost: isHostUser,
+        courseId: resolvedCourseId,
+        courseTitle: isEventSession ? undefined : matchedCourse?.title,
+        eventId: resolvedEventId,
+        eventTitle: isEventSession ? matchedEvent?.title : undefined,
+        initialVideoEnabled: false,
+        initialAudioEnabled: false,
+        isGuestSpeaker,
+        waitingParticipants: allWaitingParticipants,
+        externalHostEndedCall: isShowingHostEndedCallNotice,
+        scheduledEndAtMs: activeScheduledEndAtMs,
+      },
+      {
+        onAcceptWaitingUser: handleAcceptWaitingUser,
+        onRejectWaitingUser: handleRejectWaitingUser,
+        onAcceptAllWaiting: handleAcceptAllWaiting,
+        onHostEndedCall: () => {
+          setHostEndedCallNoticeKey(currentSessionLatchKey);
+        },
+        onLeaveOnly: () => {
+          setLatchedInCallKey(null);
+          setHostEndedCallNoticeKey(null);
+          endActiveCall();
+          if (!isHostUser && currentUser) {
+            if (isEventSession && matchedEvent) {
+              dispatchFeedbackPrompt({
+                kind: "event_review",
+                eventId: matchedEvent.id,
+                eventTitle: matchedEvent.title,
+              });
+            } else if (matchedCourse) {
+              dispatchFeedbackPrompt({
+                kind: "course_review",
+                courseId: matchedCourse.id,
+                courseTitle: matchedCourse.title,
+              });
+            }
+          }
+          navigate(
+            isEventSession
+              ? resolvedEventDetailsPath
+              : matchedCourse
+              ? `/course/${matchedCourse.id}`
+              : "/",
+          );
+        },
+        onClose: () => {
+          setLatchedInCallKey(null);
+          setHostEndedCallNoticeKey(null);
+          endActiveCall();
+          if (!isHostUser && currentUser) {
+            if (isEventSession && matchedEvent) {
+              dispatchFeedbackPrompt({
+                kind: "event_review",
+                eventId: matchedEvent.id,
+                eventTitle: matchedEvent.title,
+              });
+            } else if (matchedCourse) {
+              dispatchFeedbackPrompt({
+                kind: "course_review",
+                courseId: matchedCourse.id,
+                courseTitle: matchedCourse.title,
+              });
+            }
+          }
+          navigate(
+            isEventSession
+              ? resolvedEventDetailsPath
+              : matchedCourse
+              ? `/course/${matchedCourse.id}`
+              : "/",
+          );
+        },
+      },
+    );
+  }, [
+    isInsideCallStage,
+    canonicalRoomName,
+    location.pathname,
+    liveReturnUrl,
+    participantName,
+    participantEmail,
+    activeParticipantId,
+    liveUserRole,
+    isHostUser,
+    resolvedCourseId,
+    isEventSession,
+    matchedCourse,
+    resolvedEventId,
+    matchedEvent,
+    isGuestSpeaker,
+    allWaitingParticipants,
+    isShowingHostEndedCallNotice,
+    activeScheduledEndAtMs,
+    handleAcceptWaitingUser,
+    handleRejectWaitingUser,
+    handleAcceptAllWaiting,
+    currentSessionLatchKey,
+    currentUser,
+    resolvedEventDetailsPath,
+    navigate,
+    startOrSyncCall,
+    endActiveCall,
+  ]);
 
   return (
     <div className="space-y-3 sm:space-y-5 animate-in fade-in duration-300">
@@ -2298,89 +2439,26 @@ export const LiveRoomPage: React.FC = () => {
           )}
         </div>
       ) : (
-        <div className="w-full">
-          <LiveKitCall
-            roomName={canonicalRoomName}
-            participantName={participantName}
-            participantEmail={participantEmail}
-            participantUserId={activeParticipantId}
-            userRole={
-              isGuestSpeaker
-                ? "guest_speaker"
-                : isHostUser
-                ? "instructor"
-                : currentUser?.role || "guest"
-            }
-            isHost={isHostUser}
-            courseId={matchedEvent?.courseId || matchedCourse?.id || queryCourseId}
-            courseTitle={isEventSession ? undefined : matchedCourse?.title}
-            eventId={isEventSession ? (matchedEvent?.id || queryEventId || undefined) : undefined}
-            eventTitle={isEventSession ? matchedEvent?.title : undefined}
-            initialVideoEnabled={false}
-            initialAudioEnabled={false}
-            isGuestSpeaker={isGuestSpeaker}
-            waitingParticipants={allWaitingParticipants}
-            onAcceptWaitingUser={handleAcceptWaitingUser}
-            onRejectWaitingUser={handleRejectWaitingUser}
-            onAcceptAllWaiting={handleAcceptAllWaiting}
-            externalHostEndedCall={isShowingHostEndedCallNotice}
-            scheduledEndAtMs={activeScheduledEndAtMs}
-            onHostEndedCall={() => {
-              setHostEndedCallNoticeKey(currentSessionLatchKey);
-            }}
-            onLeaveOnly={() => {
-              setLatchedInCallKey(null);
-              setHostEndedCallNoticeKey(null);
-              if (!isHostUser && currentUser) {
-                if (isEventSession && matchedEvent) {
-                  dispatchFeedbackPrompt({
-                    kind: "event_review",
-                    eventId: matchedEvent.id,
-                    eventTitle: matchedEvent.title,
-                  });
-                } else if (matchedCourse) {
-                  dispatchFeedbackPrompt({
-                    kind: "course_review",
-                    courseId: matchedCourse.id,
-                    courseTitle: matchedCourse.title,
-                  });
-                }
-              }
-              navigate(
-                isEventSession
-                  ? resolvedEventDetailsPath
-                  : matchedCourse
-                  ? `/course/${matchedCourse.id}`
-                  : "/",
-              );
-            }}
-            onClose={() => {
-              setLatchedInCallKey(null);
-              setHostEndedCallNoticeKey(null);
-              if (!isHostUser && currentUser) {
-                if (isEventSession && matchedEvent) {
-                  dispatchFeedbackPrompt({
-                    kind: "event_review",
-                    eventId: matchedEvent.id,
-                    eventTitle: matchedEvent.title,
-                  });
-                } else if (matchedCourse) {
-                  dispatchFeedbackPrompt({
-                    kind: "course_review",
-                    courseId: matchedCourse.id,
-                    courseTitle: matchedCourse.title,
-                  });
-                }
-              }
-              navigate(
-                isEventSession
-                  ? resolvedEventDetailsPath
-                  : matchedCourse
-                  ? `/course/${matchedCourse.id}`
-                  : "/",
-              );
-            }}
-          />
+        <div className="w-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/90 p-5 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                Connected to {matchedEvent?.title || matchedCourse?.title || "Live Session"}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Your call stays connected in Picture-in-Picture while you browse Backpack or switch apps.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setManualPiP(false)}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold shadow-sm transition cursor-pointer shrink-0"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+            <span>Expand Full Call</span>
+          </button>
         </div>
       )}
     </div>

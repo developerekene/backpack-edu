@@ -62,7 +62,7 @@ import {
 } from "../../lib/performanceTelemetry";
 import { PublicCourseDetails } from "../components/PublicCourseDetails";
 import { EditCourseDetailsModal } from "../components/EditCourseDetailsModal";
-import { LiveKitCall } from "../components/LiveKitCall";
+import { useActiveLiveCall } from "../../store/ActiveLiveCallContext";
 import { CourseAttendance } from "../components/CourseAttendance";
 import { LunchGames } from "../components/LunchGames";
 import { CourseAssessments } from "../components/courseAssesment/CourseAssessments";
@@ -113,6 +113,12 @@ const CourseDetails = () => {
   const { courseId } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
+  const {
+    startOrSyncCall,
+    isRoomActive,
+    setManualPiP,
+    endActiveCall,
+  } = useActiveLiveCall();
   const {
     courses,
     userProgress,
@@ -678,8 +684,9 @@ const CourseDetails = () => {
       }
       setExternalCallEndedNotice(false);
       setIsCallActiveInApp(true);
+      setManualPiP(false);
     },
-    [activeCallRoomName, getEffectiveRoomName, liveCallActiveEvent, activeCall],
+    [activeCallRoomName, getEffectiveRoomName, liveCallActiveEvent, activeCall, setManualPiP],
   );
 
   useEffect(() => {
@@ -823,10 +830,11 @@ const CourseDetails = () => {
   };
 
   // Allows instructor or student to leave the video viewport while keeping the live class running for remaining participants
-  const handleLeaveCallOnly = () => {
+  const handleLeaveCallOnly = useCallback(() => {
     setIsCallActiveInApp(false);
     setExternalCallEndedNotice(false);
     setActiveCallRoomName(null);
+    endActiveCall();
     if (typeof window !== "undefined") {
       try {
         navigate(location.pathname, { replace: true });
@@ -849,11 +857,12 @@ const CourseDetails = () => {
         courseTitle: course.title,
       });
     }
-  };
+  }, [endActiveCall, navigate, location.pathname, canStartVideoCall, course, currentUser]);
 
   const handleEndCall = useCallback(async () => {
     // 1. Immediately dismiss live call UI so the view closes in <10ms
     setIsCallActiveInApp(false);
+    endActiveCall();
     const roomToEnd = activeCallRoomName || (liveCallActiveEvent || activeCall ? getLiveClassRoomName(liveCallActiveEvent || activeCall, courseId) : "");
     setActiveCallRoomName(null);
 
@@ -945,8 +954,65 @@ const CourseDetails = () => {
     navigate,
     location.pathname,
     endLiveClassSession,
+    endActiveCall,
     scheduleEvents,
     updateScheduleEvent,
+  ]);
+
+  const resolvedCourseLiveRoomName = useMemo(
+    () =>
+      activeCallRoomName || getEffectiveRoomName(liveCallActiveEvent || activeCall),
+    [activeCallRoomName, getEffectiveRoomName, liveCallActiveEvent, activeCall],
+  );
+  const resolvedCourseScheduledEndMs = useMemo(
+    () => getScheduleSlotEndMs(liveCallActiveEvent || activeCall) ?? undefined,
+    [liveCallActiveEvent, activeCall],
+  );
+
+  // Sync the active live class into PersistentLiveCallHost so moving around Backpack
+  // puts the call into floating Picture-in-Picture without disconnecting.
+  useEffect(() => {
+    if (!isCallActiveInApp || !course || !resolvedCourseLiveRoomName) return;
+    const canonicalRoom = normalizeLiveRoomName(resolvedCourseLiveRoomName, course.id);
+    startOrSyncCall(
+      {
+        canonicalRoomName: canonicalRoom,
+        roomName: resolvedCourseLiveRoomName,
+        originPath: location.pathname,
+        returnUrl: `${location.pathname}?live=true`,
+        participantName: participantDisplayName,
+        participantEmail: currentUser?.email,
+        participantUserId: currentUser?.id,
+        userRole: currentUser?.role,
+        isHost: canStartVideoCall,
+        courseId: course.id,
+        courseTitle: course.title,
+        externalHostEndedCall: externalCallEndedNotice,
+        scheduledEndAtMs: resolvedCourseScheduledEndMs,
+      },
+      {
+        onHostEndedCall: () => setExternalCallEndedNotice(true),
+        onLeaveOnly: handleLeaveCallOnly,
+        onClose: () => {
+          handleEndCall().catch(console.error);
+        },
+      },
+    );
+  }, [
+    isCallActiveInApp,
+    course,
+    resolvedCourseLiveRoomName,
+    location.pathname,
+    participantDisplayName,
+    currentUser?.email,
+    currentUser?.id,
+    currentUser?.role,
+    canStartVideoCall,
+    externalCallEndedNotice,
+    resolvedCourseScheduledEndMs,
+    handleLeaveCallOnly,
+    handleEndCall,
+    startOrSyncCall,
   ]);
 
   const handleEnrollSubmit = async (
@@ -1968,23 +2034,38 @@ const CourseDetails = () => {
         </div>
       )}
 
-      {isCallActiveInApp && (
-        <div className="mb-6" id="live-class-viewport">
-          <LiveKitCall
-            roomName={activeCallRoomName || getEffectiveRoomName(liveCallActiveEvent || activeCall)}
-            participantName={participantDisplayName}
-            userRole={currentUser?.role}
-            isHost={canStartVideoCall}
-            courseId={course.id}
-            courseTitle={course.title}
-            externalHostEndedCall={externalCallEndedNotice}
-            onHostEndedCall={() => setExternalCallEndedNotice(true)}
-            scheduledEndAtMs={getScheduleSlotEndMs(liveCallActiveEvent || activeCall) ?? undefined}
-            onLeaveOnly={handleLeaveCallOnly}
-            onClose={() => {
-              handleEndCall().catch(console.error);
-            }}
-          />
+      {(isCallActiveInApp || isRoomActive(resolvedCourseLiveRoomName)) && (
+        <div
+          className="mb-6 rounded-2xl border border-emerald-500/30 bg-slate-900 text-white p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md"
+          id="live-class-viewport"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-white truncate">
+                Live Class Connected — {course.title}
+              </p>
+              <p className="text-xs text-slate-300">
+                Your live session stays active in Picture-in-Picture as you move around Backpack or other apps.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setManualPiP(false)}
+              className="px-4 py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold transition cursor-pointer"
+            >
+              Expand Full Call
+            </button>
+            <button
+              type="button"
+              onClick={handleLeaveCallOnly}
+              className="px-3.5 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-bold transition cursor-pointer"
+            >
+              Leave Call
+            </button>
+          </div>
         </div>
       )}
 

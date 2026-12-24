@@ -10,12 +10,15 @@ import { ThemeProvider } from "../../store/ThemeContext";
 import { EventProvider } from "../../store/EventContext";
 import { BlogProvider } from "../../store/BlogContext";
 import { PollProvider } from "../../store/PollContext";
+import { ActiveLiveCallProvider } from "../../store/ActiveLiveCallContext";
 import { AccessibilityProvider } from "../../store/AccessibilityContext";
 import { ColorFilterOverlay } from "./accessibility/ColorFilterOverlay";
 import { ReadingFocusRuler } from "./accessibility/ReadingFocusRuler";
 import { TTSFloatingController } from "./accessibility/TTSFloatingController";
 import { UniversalAccessibilityModal } from "./accessibility/UniversalAccessibilityModal";
 import { IncomingLiveClassCallModal } from "./IncomingLiveClassCallModal";
+import { WaitingRoomAcceptedPrompt } from "./WaitingRoomAcceptedPrompt";
+import { PersistentLiveCallHost } from "./PersistentLiveCallHost";
 import { FeedbackPromptModal } from "./FeedbackPromptModal";
 import { EventReminderWatcher } from "./EventReminderWatcher";
 import { GlobalLoader } from "./GlobalLoader";
@@ -188,6 +191,8 @@ const AppShell: React.FC = () => {
       <PublicSeoAndAdSenseManager />
       <Navbar />
       <IncomingLiveClassCallModal />
+      <WaitingRoomAcceptedPrompt />
+      <PersistentLiveCallHost />
       <FeedbackPromptModal />
       <EventReminderWatcher />
       <UniversalAccessibilityModal />
@@ -427,14 +432,16 @@ const Index: React.FC = () => {
               <BlogProvider>
                 <PollProvider>
                   <AccessibilityProvider>
-                    <BrowserRouter>
-                      <ScrollToTop />
-                      <GlobalLoader />
-                      <ColorFilterOverlay />
-                      <ReadingFocusRuler />
-                      <TTSFloatingController />
-                      <AppShell />
-                    </BrowserRouter>
+                    <ActiveLiveCallProvider>
+                      <BrowserRouter>
+                        <ScrollToTop />
+                        <GlobalLoader />
+                        <ColorFilterOverlay />
+                        <ReadingFocusRuler />
+                        <TTSFloatingController />
+                        <AppShell />
+                      </BrowserRouter>
+                    </ActiveLiveCallProvider>
                   </AccessibilityProvider>
                 </PollProvider>
               </BlogProvider>
