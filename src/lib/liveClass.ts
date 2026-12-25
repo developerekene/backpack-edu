@@ -325,7 +325,12 @@ export const findStartableTimetableSlot = (
 /**
  * Destroys a LiveKit room permanently on the server and kicks out lingering connections.
  */
-export const endLiveClassSessionApi = async (roomName: string, courseId?: string): Promise<{ success: boolean; message?: string; error?: string }> => {
+export const endLiveClassSessionApi = async (
+  roomName: string,
+  courseId?: string,
+  eventId?: string,
+  senderId?: string,
+): Promise<{ success: boolean; message?: string; error?: string }> => {
   try {
     const res = await centralApiClient('/api/livekit/end-room', {
       method: 'POST',
@@ -333,6 +338,8 @@ export const endLiveClassSessionApi = async (roomName: string, courseId?: string
       body: JSON.stringify({
         roomName,
         courseId,
+        eventId,
+        senderId,
       }),
     });
     if (res.ok) {

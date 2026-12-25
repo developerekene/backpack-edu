@@ -1485,7 +1485,8 @@ export const LiveRoomPage: React.FC = () => {
         onRejectWaitingUser: handleRejectWaitingUser,
         onAcceptAllWaiting: handleAcceptAllWaiting,
         onHostEndedCall: () => {
-          setHostEndedCallNoticeKey(currentSessionLatchKey);
+          setLatchedInCallKey(null);
+          setHostEndedCallNoticeKey(null);
         },
         onLeaveOnly: () => {
           setLatchedInCallKey(null);
@@ -1506,13 +1507,20 @@ export const LiveRoomPage: React.FC = () => {
               });
             }
           }
-          navigate(
-            isEventSession
-              ? resolvedEventDetailsPath
-              : matchedCourse
-              ? `/course/${matchedCourse.id}`
-              : "/",
-          );
+          const currentPath =
+            typeof window !== "undefined"
+              ? decodeURIComponent(window.location.pathname).replace(/\/+$/, "") || "/"
+              : "";
+          const originPath = decodeURIComponent(location.pathname).replace(/\/+$/, "") || "/";
+          if (!currentPath || currentPath === originPath || currentPath.startsWith("/live")) {
+            navigate(
+              isEventSession
+                ? resolvedEventDetailsPath
+                : matchedCourse
+                ? `/course/${matchedCourse.id}`
+                : "/",
+            );
+          }
         },
         onClose: () => {
           setLatchedInCallKey(null);

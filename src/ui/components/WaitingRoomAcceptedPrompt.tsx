@@ -6,13 +6,15 @@ import { useAppContext } from "../../store/AppContext";
 import { useEventContext } from "../../store/EventContext";
 import { useActiveLiveCall } from "../../store/ActiveLiveCallContext";
 import { fetchServerWaitingRoom } from "../../lib/webrtcSignaling";
-import { normalizeLiveRoomName } from "../../lib/liveClass";
+import { subscribeCloudRoomStatus } from "../../lib/liveSessionCloudSync";
+import { isEventLiveActive, normalizeLiveRoomName } from "../../lib/liveClass";
 import {
   buildWaitingRoomJoinUrl,
   clearPendingWaitingRoom,
   readPendingWaitingRooms,
   shouldDisplayAcceptedWaitingRoomAlert,
   subscribeServerWaitingRoomAdmitted,
+  subscribeServerWaitingRoomEnded,
   type WaitingRoomAdmittedAlert,
 } from "../../lib/waitingRoomWatcher";
 
@@ -21,11 +23,11 @@ const DISMISSED_ADMISSIONS_KEY = "bp_dismissed_waiting_admissions_v1";
 /**
  * Global floating popup mounted in AppShell that notifies a user on ANY screen
  * when a host accepts them from an event or class waiting room while they are
- * not currently inside that live call.
+ * not currently inside that live call — strictly ONLY while the call is in session.
  */
 export const WaitingRoomAcceptedPrompt: React.FC = () => {
   const { currentUser } = useAuth();
-  const { courses } = useAppContext();
+  const { courses, scheduleEvents } = useAppContext();
   const { events } = useEventContext();
   const { activeCall } = useActiveLiveCall();
   const location = useLocation();
@@ -42,12 +44,15 @@ export const WaitingRoomAcceptedPrompt: React.FC = () => {
   });
 
   const [serverAlerts, setServerAlerts] = useState<WaitingRoomAdmittedAlert[]>([]);
+  const [roomStatusMap, setRoomStatusMap] = useState<
+    Record<string, "active" | "ended" | "waiting">
+  >({});
   const lastChimedAlertIdRef = useRef<string | null>(null);
 
-  // 1. Real-time server SSE notifications when host clicks Admit while user is on another screen
+  // 1. Real-time server SSE notifications when host clicks Admit (or ends the call)
   useEffect(() => {
     if (!currentUser?.id) return;
-    return subscribeServerWaitingRoomAdmitted((payload) => {
+    const unsubAdmitted = subscribeServerWaitingRoomAdmitted((payload) => {
       const cleanRoom = normalizeLiveRoomName(
         payload.room,
         payload.courseId || payload.eventId,
@@ -66,6 +71,11 @@ export const WaitingRoomAcceptedPrompt: React.FC = () => {
               normalizeLiveRoomName(`course-${c.id}`, c.id) === cleanRoom,
           );
 
+      // Ignore if the matched event is clearly ended or inactive
+      if (matchedEvt && (!matchedEvt.liveSessionActive || Boolean(matchedEvt.liveEndedAt))) {
+        return;
+      }
+
       const isEvent = Boolean(matchedEvt || payload.eventId || cleanRoom.startsWith("evt-"));
       const resolvedEventId = matchedEvt?.id || payload.eventId;
       const resolvedCourseId = matchedCourse?.id || payload.courseId;
@@ -76,6 +86,7 @@ export const WaitingRoomAcceptedPrompt: React.FC = () => {
       const admittedAt = payload.admittedAt || Date.now();
       const alertId = `srv_${cleanRoom}_${admittedAt}`;
 
+      setRoomStatusMap((prev) => ({ ...prev, [cleanRoom]: "active" }));
       setServerAlerts((prev) => {
         const filtered = prev.filter((a) => a.roomName !== cleanRoom);
         return [
@@ -97,23 +108,90 @@ export const WaitingRoomAcceptedPrompt: React.FC = () => {
         ];
       });
     });
+
+    const unsubEnded = subscribeServerWaitingRoomEnded((payload) => {
+      const cleanRoom = normalizeLiveRoomName(
+        payload.room,
+        payload.courseId || payload.eventId,
+      );
+      clearPendingWaitingRoom(cleanRoom);
+      setRoomStatusMap((prev) => ({ ...prev, [cleanRoom]: "ended" }));
+      setServerAlerts((prev) => prev.filter((a) => a.roomName !== cleanRoom));
+    });
+
+    return () => {
+      unsubAdmitted();
+      unsubEnded();
+    };
   }, [currentUser?.id, events, courses]);
 
-  // 2. Poll any locally tracked pending waiting rooms (covers page reloads & class waiting rooms)
+  // 2. Poll pending waiting rooms AND any active server alerts to verify the call is STILL in session
+  const serverAlertRoomsKey = useMemo(
+    () =>
+      serverAlerts
+        .map((a) => `${a.roomName}|${a.eventId || ""}|${a.courseId || ""}`)
+        .sort()
+        .join(","),
+    [serverAlerts],
+  );
+
   useEffect(() => {
     if (!currentUser?.id) return;
     let cancelled = false;
 
-    const checkPending = async () => {
+    const checkPendingAndActiveRooms = async () => {
       const pending = readPendingWaitingRooms();
-      if (pending.length === 0) return;
-
+      const targets = new Map<
+        string,
+        {
+          roomName: string;
+          eventId?: string;
+          courseId?: string;
+          title?: string;
+          joinUrl: string;
+        }
+      >();
       for (const entry of pending) {
+        targets.set(entry.roomName, entry);
+      }
+      for (const alert of serverAlerts) {
+        if (!targets.has(alert.roomName)) {
+          targets.set(alert.roomName, {
+            roomName: alert.roomName,
+            eventId: alert.eventId,
+            courseId: alert.courseId,
+            title: alert.title,
+            joinUrl: alert.joinUrl,
+          });
+        }
+      }
+      if (targets.size === 0) return;
+
+      for (const entry of targets.values()) {
         if (cancelled) return;
         const result = await fetchServerWaitingRoom(entry.roomName, {
           courseId: entry.courseId,
           eventId: entry.eventId,
         });
+        if (cancelled) return;
+
+        if (result.roomStatus) {
+          setRoomStatusMap((prev) =>
+            prev[entry.roomName] === result.roomStatus
+              ? prev
+              : { ...prev, [entry.roomName]: result.roomStatus! },
+          );
+        }
+
+        // If the call has ended or is not in session, immediately remove any floating popup
+        if (result.roomStatus === "ended" || !result.callInSession) {
+          if (result.roomStatus === "ended") {
+            clearPendingWaitingRoom(entry.roomName);
+          }
+          setServerAlerts((prev) => prev.filter((a) => a.roomName !== entry.roomName));
+          continue;
+        }
+
         const myEntry = result.all.find(
           (w) =>
             w.userId === currentUser.id ||
@@ -154,21 +232,22 @@ export const WaitingRoomAcceptedPrompt: React.FC = () => {
           });
         } else if (myEntry?.status === "rejected") {
           clearPendingWaitingRoom(entry.roomName);
+          setServerAlerts((prev) => prev.filter((a) => a.roomName !== entry.roomName));
         }
       }
     };
 
-    void checkPending();
+    void checkPendingAndActiveRooms();
     const timer = window.setInterval(() => {
-      void checkPending();
-    }, 6000);
+      void checkPendingAndActiveRooms();
+    }, 5000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [currentUser?.id, currentUser?.email, events, courses]);
+  }, [currentUser?.id, currentUser?.email, events, courses, serverAlertRoomsKey, serverAlerts]);
 
-  // 3. Combine live Firestore EventContext waiting-room admissions with server alerts
+  // 3. Combine live Firestore EventContext waiting-room admissions with verified in-session alerts
   const activeAlert = useMemo<WaitingRoomAdmittedAlert | null>(() => {
     if (!currentUser?.id) return null;
     const myEmail = (currentUser.email || "").trim().toLowerCase();
@@ -176,7 +255,7 @@ export const WaitingRoomAcceptedPrompt: React.FC = () => {
     const candidates: WaitingRoomAdmittedAlert[] = [...serverAlerts];
 
     for (const evt of events) {
-      if (!evt.liveSessionActive) continue;
+      if (!evt.liveSessionActive || evt.liveEndedAt) continue;
       const waitingList = evt.waitingRoom || [];
       const myWaiting = waitingList.find(
         (w) =>
@@ -213,11 +292,42 @@ export const WaitingRoomAcceptedPrompt: React.FC = () => {
     }
 
     for (const candidate of candidates) {
+      const serverState = roomStatusMap[candidate.roomName];
+      const matchedEvt = candidate.eventId
+        ? events.find((e) => e.id === candidate.eventId)
+        : events.find(
+            (e) =>
+              normalizeLiveRoomName(e.roomName || `evt-${e.id}`) === candidate.roomName,
+          );
+      const matchedCourse = candidate.courseId
+        ? courses.find((c) => c.id === candidate.courseId)
+        : courses.find(
+            (c) =>
+              normalizeLiveRoomName(`backpack-${c.id}`, c.id) === candidate.roomName ||
+              normalizeLiveRoomName(`course-${c.id}`, c.id) === candidate.roomName,
+          );
+
+      // Strictly confirm the call is actively in session right now
+      let isCallInSession: boolean;
+      if (serverState === "ended") {
+        isCallInSession = false;
+      } else if (matchedEvt) {
+        isCallInSession = Boolean(matchedEvt.liveSessionActive) && !matchedEvt.liveEndedAt;
+      } else if (matchedCourse) {
+        const hasLiveCourseSlot = scheduleEvents.some(
+          (se) => se.courseId === matchedCourse.id && isEventLiveActive(se),
+        );
+        isCallInSession = hasLiveCourseSlot || serverState === "active";
+      } else {
+        isCallInSession = serverState === "active";
+      }
+
       const visible = shouldDisplayAcceptedWaitingRoomAlert({
         alertRoomName: candidate.roomName,
         alertEventId: candidate.eventId,
         alertCourseId: candidate.courseId,
         alertKey: candidate.id,
+        isCallInSession,
         dismissedKeys,
         currentPathname: location.pathname,
         currentSearch: location.search,
@@ -232,12 +342,29 @@ export const WaitingRoomAcceptedPrompt: React.FC = () => {
     currentUser?.email,
     serverAlerts,
     events,
+    courses,
+    scheduleEvents,
+    roomStatusMap,
     dismissedKeys,
     location.pathname,
     location.search,
     activeCall?.canonicalRoomName,
     activeCall?.roomName,
   ]);
+
+  // 4. Subscribe to real-time Firestore cloud room status for the currently displayed alert
+  // so the floating popup vanishes immediately the moment the host ends the call.
+  const activeAlertRoom = activeAlert?.roomName || "";
+  useEffect(() => {
+    if (!activeAlertRoom) return;
+    return subscribeCloudRoomStatus(activeAlertRoom, (cloudState) => {
+      if (cloudState.status === "ended") {
+        clearPendingWaitingRoom(activeAlertRoom);
+        setRoomStatusMap((prev) => ({ ...prev, [activeAlertRoom]: "ended" }));
+        setServerAlerts((prev) => prev.filter((a) => a.roomName !== activeAlertRoom));
+      }
+    });
+  }, [activeAlertRoom]);
 
   // Play a gentle pleasant confirmation chime once per newly displayed admission alert
   useEffect(() => {
@@ -324,7 +451,7 @@ export const WaitingRoomAcceptedPrompt: React.FC = () => {
                 {activeAlert.title}
               </h4>
               <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-                The host admitted you into this {activeAlert.isEvent ? "live event" : "live class"}. Join now so you don&apos;t miss anything.
+                The host admitted you into this {activeAlert.isEvent ? "live event" : "live class"}. Join now while it&apos;s live.
               </p>
             </div>
           </div>

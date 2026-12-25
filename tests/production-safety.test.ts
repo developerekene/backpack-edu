@@ -32,6 +32,10 @@ import {
   buildWaitingRoomJoinUrl,
   shouldDisplayAcceptedWaitingRoomAlert,
 } from "../src/lib/waitingRoomWatcher";
+import {
+  isLocalUserActingHost,
+  selectActingHostModerator,
+} from "../src/lib/actingHostElection";
 import type { Assessment, Course, Submission } from "../src/types";
 
 test("Paystack HMAC-SHA512 webhook signature verification accepts valid HMAC and rejects tampered payloads", () => {
@@ -418,12 +422,13 @@ test("Waiting-room admission watcher builds direct join URLs and suppresses prom
     "/live/backpack-course-77?courseId=course_77&admitted=1",
   );
 
-  // Shows floating prompt on any other screen (Dashboard, Courses, Events, Profile)
+  // Shows floating prompt on any other screen ONLY while the call is actively in session
   assert.equal(
     shouldDisplayAcceptedWaitingRoomAlert({
       alertRoomName: "evt-career-fair",
       alertEventId: "evt_55",
       alertKey: "evt-career-fair:1",
+      isCallInSession: true,
       dismissedKeys: new Set(),
       currentPathname: "/dashboard",
       currentSearch: "",
@@ -432,12 +437,28 @@ test("Waiting-room admission watcher builds direct join URLs and suppresses prom
     true,
   );
 
-  // Shows floating prompt even if user is currently on /notifications
+  // Never shows floating prompt when the call is NOT in session (ended or not started yet)
   assert.equal(
     shouldDisplayAcceptedWaitingRoomAlert({
       alertRoomName: "evt-career-fair",
       alertEventId: "evt_55",
       alertKey: "evt-career-fair:1",
+      isCallInSession: false,
+      dismissedKeys: new Set(),
+      currentPathname: "/dashboard",
+      currentSearch: "",
+      activeCallRoomName: null,
+    }),
+    false,
+  );
+
+  // Shows floating prompt even if user is currently on /notifications while live
+  assert.equal(
+    shouldDisplayAcceptedWaitingRoomAlert({
+      alertRoomName: "evt-career-fair",
+      alertEventId: "evt_55",
+      alertKey: "evt-career-fair:1",
+      isCallInSession: true,
       dismissedKeys: new Set(),
       currentPathname: "/notifications",
       currentSearch: "",
@@ -452,6 +473,7 @@ test("Waiting-room admission watcher builds direct join URLs and suppresses prom
       alertRoomName: "evt-career-fair",
       alertEventId: "evt_55",
       alertKey: "evt-career-fair:1",
+      isCallInSession: true,
       dismissedKeys: new Set(),
       currentPathname: "/live/evt-career-fair",
       currentSearch: "?eventId=evt_55",
@@ -466,6 +488,7 @@ test("Waiting-room admission watcher builds direct join URLs and suppresses prom
       alertRoomName: "evt-career-fair",
       alertEventId: "evt_55",
       alertKey: "evt-career-fair:1",
+      isCallInSession: true,
       dismissedKeys: new Set(),
       currentPathname: "/dashboard",
       currentSearch: "",
@@ -480,6 +503,7 @@ test("Waiting-room admission watcher builds direct join URLs and suppresses prom
       alertRoomName: "evt-career-fair",
       alertEventId: "evt_55",
       alertKey: "evt-career-fair:1",
+      isCallInSession: true,
       dismissedKeys: new Set(["evt-career-fair:1"]),
       currentPathname: "/dashboard",
       currentSearch: "",
@@ -488,3 +512,74 @@ test("Waiting-room admission watcher builds direct join URLs and suppresses prom
     false,
   );
 });
+
+test("Acting host election promotes the earliest active moderator when host leaves/disconnects and hands back when host returns", () => {
+  const moderators = [
+    { id: "Chidi Mod - abc123", userId: "uid_mod_2", displayName: "Chidi Mod", grantedAt: 2000 },
+    { id: "Ada Mod - xyz789", userId: "uid_mod_1", displayName: "Ada Mod", grantedAt: 1000 },
+  ];
+
+  // No acting host when original host is present
+  assert.equal(
+    selectActingHostModerator({
+      hostPresent: true,
+      moderators,
+      presentParticipants: [
+        { identity: "Ada Mod - xyz789", userId: "uid_mod_1", displayName: "Ada Mod" },
+        { identity: "Chidi Mod - abc123", userId: "uid_mod_2", displayName: "Chidi Mod" },
+      ],
+    }),
+    null,
+  );
+
+  // When host leaves/disconnects, earliest-appointed present moderator gets Acting Host rights
+  const promotedFirst = selectActingHostModerator({
+    hostPresent: false,
+    moderators,
+    presentParticipants: [
+      { identity: "Ada Mod - xyz789", userId: "uid_mod_1", displayName: "Ada Mod" },
+      { identity: "Chidi Mod - abc123", userId: "uid_mod_2", displayName: "Chidi Mod" },
+    ],
+  });
+  assert.equal(promotedFirst?.userId, "uid_mod_1");
+  assert.equal(
+    isLocalUserActingHost(promotedFirst, {
+      identity: "Ada Mod - xyz789",
+      userId: "uid_mod_1",
+      displayName: "Ada Mod",
+    }),
+    true,
+  );
+  assert.equal(
+    isLocalUserActingHost(promotedFirst, {
+      identity: "Chidi Mod - abc123",
+      userId: "uid_mod_2",
+      displayName: "Chidi Mod",
+    }),
+    false,
+  );
+
+  // If the first moderator also disconnects, the next present moderator seamlessly receives Acting Host rights
+  const promotedFallback = selectActingHostModerator({
+    hostPresent: false,
+    moderators,
+    presentParticipants: [
+      { identity: "Chidi Mod - abc123", userId: "uid_mod_2", displayName: "Chidi Mod" },
+      { identity: "Regular Learner - 999aaa", userId: "uid_learner", displayName: "Regular Learner" },
+    ],
+  });
+  assert.equal(promotedFallback?.userId, "uid_mod_2");
+
+  // If no appointed moderator is currently connected, nobody is falsely promoted
+  assert.equal(
+    selectActingHostModerator({
+      hostPresent: false,
+      moderators,
+      presentParticipants: [
+        { identity: "Regular Learner - 999aaa", userId: "uid_learner", displayName: "Regular Learner" },
+      ],
+    }),
+    null,
+  );
+});
+

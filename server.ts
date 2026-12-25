@@ -145,6 +145,33 @@ app.get("/app-ads.txt", (_req, res) => {
   res.send("google.com, pub-5528750606185925, DIRECT, f08c47fec0942fa0\n");
 });
 
+// Android App Links (Digital Asset Links) verification for com.devekene.backpack
+const ANDROID_DIGITAL_ASSET_LINKS = [
+  {
+    relation: ["delegate_permission/common.handle_all_urls"],
+    target: {
+      namespace: "android_app",
+      package_name: "com.devekene.backpack",
+      sha256_cert_fingerprints: [
+        "7D:3B:F3:4E:8E:E6:BB:1D:E8:10:44:AD:F0:4D:36:D1:A8:D8:79:59:2C:5F:11:FE:E4:FE:A6:15:84:D1:99:51",
+        "1C:86:D1:24:64:1E:B9:F7:42:AC:EF:44:94:92:B3:87:34:76:60:95:03:DD:51:95:0C:EE:E9:C4:35:B3:AF:82",
+        "84:F7:4B:CB:67:46:25:A1:EE:80:1A:FB:8E:02:15:76:B4:53:C4:AC:29:D4:62:52:CF:0B:39:D9:06:BE:EE:1C",
+      ],
+    },
+  },
+];
+
+app.get("/.well-known/assetlinks.json", (_req, res) => {
+  res
+    .status(200)
+    .set({
+      "Content-Type": "application/json",
+      "Cache-Control": "public, max-age=300",
+      "Access-Control-Allow-Origin": "*",
+    })
+    .send(JSON.stringify(ANDROID_DIGITAL_ASSET_LINKS, null, 2) + "\n");
+});
+
 function resolveSiteOrigin(req: express.Request): string {
   const configured = (process.env.APP_URL || "").trim().replace(/\/$/, "");
   if (configured) return configured;
@@ -3120,6 +3147,53 @@ const isRoomModerator = (room: string, ...candidateIds: Array<string | undefined
   return false;
 };
 
+const hasOriginalHostPresentInRoom = (room: string, isEventRoom?: boolean): boolean => {
+  const roomMap = webrtcRooms.get(room);
+  if (roomMap) {
+    for (const client of roomMap.values()) {
+      if (client.isHost) return true;
+      const r = (client.role || "").toLowerCase();
+      if (isEventRoom) {
+        if (
+          r === "host" ||
+          r === "organizer" ||
+          r === "super_admin" ||
+          r === "org_admin" ||
+          r === "admin"
+        ) {
+          return true;
+        }
+      } else if (
+        r === "instructor" ||
+        r === "teacher" ||
+        r === "organization" ||
+        r === "org_admin" ||
+        r === "admin" ||
+        r === "host" ||
+        r === "organizer" ||
+        r === "super_admin"
+      ) {
+        return true;
+      }
+    }
+  }
+  const meta = roomMetaMap.get(room);
+  if (meta?.status === "ended") return false;
+  if (meta?.lastHostSeenAt && Date.now() - meta.lastHostSeenAt < 45_000) {
+    return true;
+  }
+  return false;
+};
+
+const isActingHostModerator = (
+  room: string,
+  isEventRoom: boolean | undefined,
+  ...candidateIds: Array<string | undefined>
+): boolean => {
+  if (hasOriginalHostPresentInRoom(room, isEventRoom)) return false;
+  return isRoomModerator(room, ...candidateIds);
+};
+
 const isParticipantAdmittedOnServer = (room: string, userId?: string): boolean => {
   if (!userId) return false;
   const waiting = roomWaitingMap.get(room);
@@ -3640,12 +3714,20 @@ app.post("/api/webrtc/heartbeat", requireAuth, (req, res) => {
   const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
   const role = String(req.body?.role || "host").trim();
   const isGuestSpeaker = Boolean(req.body?.isGuestSpeaker || role === "guest_speaker" || role === "speaker");
-  const explicitHost = req.body?.isHost !== false;
+  const isActingHostFlag = req.body?.actingHost === true;
+  const explicitHost = req.body?.isHost !== false && !isActingHostFlag;
   const existingMeta = roomMetaMap.get(room);
   const isEventRoom = Boolean(eventId || room.startsWith("evt-") || existingMeta?.isEventRoom);
-  const isHostCaller = isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost, isEventRoom);
+  const isOriginalHostCaller = isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost, isEventRoom);
+  const senderId = req.body?.senderId ? String(req.body.senderId).trim() : undefined;
+  const senderIdentity = req.body?.identity ? String(req.body.identity).trim() : undefined;
+  const authUid = (req as Request & { user?: { uid?: string; id?: string } }).user?.uid ||
+    (req as Request & { user?: { uid?: string; id?: string } }).user?.id;
+  const isActingHostCaller =
+    isActingHostFlag &&
+    isActingHostModerator(room, isEventRoom, senderId, senderIdentity, authUid);
 
-  if (!isHostCaller) {
+  if (!isOriginalHostCaller && !isActingHostCaller) {
     return res.status(403).json({ success: false, error: "Host role required for heartbeat" });
   }
 
@@ -3655,15 +3737,26 @@ app.post("/api/webrtc/heartbeat", requireAuth, (req, res) => {
     status: "active",
     startedAt: wasActive ? existingMeta.startedAt : now,
     updatedAt: now,
-    lastHostSeenAt: now,
+    lastHostSeenAt: isOriginalHostCaller ? now : existingMeta?.lastHostSeenAt,
     isEventRoom,
   });
   liveKitActiveRooms.add(room);
 
   if (!wasActive) {
-    broadcastRoomEvent(room, { type: "room-status", status: "active", startedAt: now, hostPresent: true });
+    broadcastRoomEvent(room, {
+      type: "room-status",
+      status: "active",
+      startedAt: now,
+      hostPresent: isOriginalHostCaller,
+    });
   }
-  return res.json({ success: true, room, hostPresent: true, updatedAt: now });
+  return res.json({
+    success: true,
+    room,
+    hostPresent: isOriginalHostCaller,
+    actingHost: isActingHostCaller,
+    updatedAt: now,
+  });
 });
 
 app.get("/api/webrtc/waiting-room", (req, res) => {
@@ -3674,9 +3767,18 @@ app.get("/api/webrtc/waiting-room", (req, res) => {
   const courseId = req.query.courseId ? String(req.query.courseId).trim() : undefined;
   const eventId = req.query.eventId ? String(req.query.eventId).trim() : undefined;
   const room = resolveCanonicalEntityRoom(rawRoom, { courseId, eventId });
+  const meta = roomMetaMap.get(room);
+  const roomStatus: "active" | "ended" | "waiting" =
+    meta?.status === "ended"
+      ? "ended"
+      : meta?.status === "active" || liveKitActiveRooms.has(room)
+        ? "active"
+        : "waiting";
   return res.json({
     success: true,
     room,
+    roomStatus,
+    callInSession: roomStatus === "active",
     waiting: getRoomWaitingList(room),
     all: getAllRoomWaitingEntries(room),
   });
@@ -3831,16 +3933,20 @@ app.post("/api/webrtc/waiting-room/admit", requireAuth, (req, res) => {
     updatedAt: now,
   });
 
-  // Push immediate cross-screen admission alert to every admitted user's SSE stream
-  for (const admittedUid of admittedUserIds) {
-    if (!admittedUid) continue;
-    pushCallInSseToUser(admittedUid, {
-      type: "waiting-room-admitted",
-      room,
-      courseId: courseId || roomMetaMap.get(room)?.courseId,
-      eventId: eventId || roomMetaMap.get(room)?.eventId,
-      admittedAt: now,
-    });
+  // Push immediate cross-screen admission alert ONLY while the live call is actively in session
+  const isRoomInSession =
+    roomMetaMap.get(room)?.status === "active" || liveKitActiveRooms.has(room);
+  if (isRoomInSession) {
+    for (const admittedUid of admittedUserIds) {
+      if (!admittedUid) continue;
+      pushCallInSseToUser(admittedUid, {
+        type: "waiting-room-admitted",
+        room,
+        courseId: courseId || roomMetaMap.get(room)?.courseId,
+        eventId: eventId || roomMetaMap.get(room)?.eventId,
+        admittedAt: now,
+      });
+    }
   }
 
   return res.json({
@@ -3955,15 +4061,24 @@ app.post("/api/livekit/moderators", requireAuth, (req, res) => {
   const existingMeta = roomMetaMap.get(room);
   const isEventRoom = Boolean(eventId || room.startsWith("evt-") || existingMeta?.isEventRoom);
 
-  if (!isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost, isEventRoom)) {
-    return res.status(403).json({ success: false, error: "Only the host can assign or remove moderators." });
+  const grantedBy = req.body?.senderId ? String(req.body.senderId).trim().slice(0, 160) : undefined;
+  const senderUserId = req.body?.senderUserId ? String(req.body.senderUserId).trim().slice(0, 160) : undefined;
+  const senderIdentity = req.body?.senderIdentity ? String(req.body.senderIdentity).trim().slice(0, 160) : undefined;
+  const authUid = (req as Request & { user?: { uid?: string; id?: string } }).user?.uid ||
+    (req as Request & { user?: { uid?: string; id?: string } }).user?.id;
+
+  const canManageMods =
+    isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost, isEventRoom) ||
+    isActingHostModerator(room, isEventRoom, grantedBy, senderUserId, senderIdentity, authUid);
+
+  if (!canManageMods) {
+    return res.status(403).json({ success: false, error: "Only the host or acting host can assign or remove moderators." });
   }
 
   const targetId = String(req.body?.targetId || req.body?.participantIdentity || "").trim().slice(0, 160);
   const targetUserId = req.body?.targetUserId ? String(req.body.targetUserId).trim().slice(0, 160) : undefined;
   const displayName = String(req.body?.displayName || "Participant").trim().slice(0, 120) || "Participant";
   const action = String(req.body?.action || (req.body?.grant === false ? "revoke" : "grant")).toLowerCase();
-  const grantedBy = req.body?.senderId ? String(req.body.senderId).trim().slice(0, 160) : undefined;
 
   if (!targetId) {
     return res.status(400).json({ success: false, error: "targetId is required" });
@@ -5602,6 +5717,20 @@ function closeWebRtcRoom(room: string, senderId?: string) {
   if (!room) return;
   const now = Date.now();
   const prev = roomMetaMap.get(room);
+  const waitingEntriesBeforeClose = roomWaitingMap.get(room);
+  if (waitingEntriesBeforeClose) {
+    for (const entry of waitingEntriesBeforeClose.values()) {
+      if (entry?.userId) {
+        pushCallInSseToUser(entry.userId, {
+          type: "waiting-room-ended",
+          room,
+          courseId: prev?.courseId,
+          eventId: prev?.eventId,
+          endedAt: now,
+        });
+      }
+    }
+  }
   liveKitActiveRooms.delete(room);
   recentLiveKitTokenIssuances.delete(room);
   roomWaitingMap.delete(room);
@@ -5986,8 +6115,6 @@ const resolveBreakoutCallerPrivilege = (
   const role = String(body.role || "student").trim();
   const isGuestSpeaker = Boolean(body.isGuestSpeaker || role === "guest_speaker" || role === "speaker");
   const explicitHost = body.isHost === true || body.isHost === "1";
-  const isHost = isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost, isEventRoom);
-
   const identity = body.identity ? String(body.identity).trim() : undefined;
   const userId = body.userId ? String(body.userId).trim() : undefined;
   const rawUserId = body.rawUserId ? String(body.rawUserId).trim() : undefined;
@@ -5995,6 +6122,9 @@ const resolveBreakoutCallerPrivilege = (
   const email = normalizeLiveEmail(body.email);
 
   const isModerator = isRoomModerator(mainRoom, identity, userId, rawUserId, displayName);
+  const isHost =
+    isAuthorizedHostCaller(role, isGuestSpeaker, explicitHost, isEventRoom) ||
+    isActingHostModerator(mainRoom, isEventRoom, identity, userId, rawUserId, displayName);
   const participantKey = normalizeBreakoutParticipantKey({
     participantKey: body.participantKey,
     email,
@@ -8254,7 +8384,7 @@ async function startServer() {
       ? fs.readFileSync(prodTemplatePath, "utf8")
       : "";
 
-    app.use(express.static(distPath, { index: false }));
+    app.use(express.static(distPath, { index: false, dotfiles: "allow" }));
     app.use((req, res, next) => {
       if (req.method !== "GET") return next();
       const pathname = req.path || "/";

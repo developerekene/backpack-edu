@@ -23,6 +23,7 @@ export interface WaitingRoomAdmittedAlert {
 const PENDING_WAITING_ROOMS_KEY = "bp_pending_waiting_rooms_v1";
 const PENDING_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const ADMITTED_EVENT_NAME = "bp:waiting-room-admitted";
+const ENDED_EVENT_NAME = "bp:waiting-room-ended";
 
 const safeGet = (key: string): string | null => {
   if (typeof window === "undefined") return null;
@@ -147,21 +148,57 @@ export const subscribeServerWaitingRoomAdmitted = (
   };
 };
 
+export interface ServerWaitingRoomEndedPayload {
+  room: string;
+  courseId?: string;
+  eventId?: string;
+  endedAt?: number;
+}
+
+export const emitServerWaitingRoomEnded = (
+  payload: ServerWaitingRoomEndedPayload,
+): void => {
+  if (typeof window === "undefined" || !payload?.room) return;
+  window.dispatchEvent(
+    new CustomEvent<ServerWaitingRoomEndedPayload>(ENDED_EVENT_NAME, {
+      detail: payload,
+    }),
+  );
+};
+
+export const subscribeServerWaitingRoomEnded = (
+  handler: (payload: ServerWaitingRoomEndedPayload) => void,
+): (() => void) => {
+  if (typeof window === "undefined") return () => {};
+  const listener = (ev: Event) => {
+    const custom = ev as CustomEvent<ServerWaitingRoomEndedPayload>;
+    if (custom.detail?.room) {
+      handler(custom.detail);
+    }
+  };
+  window.addEventListener(ENDED_EVENT_NAME, listener);
+  return () => {
+    window.removeEventListener(ENDED_EVENT_NAME, listener);
+  };
+};
+
 /**
  * Pure helper determining whether an accepted waiting-room alert should be shown
- * to the user on their current screen.
+ * to the user on their current screen. Strictly requires the call to be actively in session.
  */
 export const shouldDisplayAcceptedWaitingRoomAlert = (params: {
   alertRoomName: string;
   alertEventId?: string;
   alertCourseId?: string;
   alertKey: string;
+  isCallInSession: boolean;
   dismissedKeys: Set<string>;
   currentPathname: string;
   currentSearch: string;
   activeCallRoomName?: string | null;
 }): boolean => {
   if (!params.alertRoomName) return false;
+  if (!params.isCallInSession) return false;
   if (params.dismissedKeys.has(params.alertKey)) return false;
 
   const targetRoom = normalizeLiveRoomName(

@@ -836,17 +836,21 @@ const CourseDetails = () => {
     setActiveCallRoomName(null);
     endActiveCall();
     if (typeof window !== "undefined") {
-      try {
-        navigate(location.pathname, { replace: true });
-      } catch {
+      const currentPath = decodeURIComponent(window.location.pathname).replace(/\/+$/, "") || "/";
+      const coursePath = decodeURIComponent(location.pathname).replace(/\/+$/, "") || "/";
+      if (currentPath === coursePath) {
         try {
-          const url = new URL(window.location.href);
-          url.searchParams.delete("live");
-          url.searchParams.delete("joinLive");
-          url.searchParams.delete("eventId");
-          window.history.replaceState(null, "", url.pathname + (url.search ? url.search : ""));
+          navigate(location.pathname, { replace: true });
         } catch {
-          /* ignore */
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.delete("live");
+            url.searchParams.delete("joinLive");
+            url.searchParams.delete("eventId");
+            window.history.replaceState(null, "", url.pathname + (url.search ? url.search : ""));
+          } catch {
+            /* ignore */
+          }
         }
       }
     }
@@ -991,7 +995,7 @@ const CourseDetails = () => {
         scheduledEndAtMs: resolvedCourseScheduledEndMs,
       },
       {
-        onHostEndedCall: () => setExternalCallEndedNotice(true),
+        onHostEndedCall: () => setExternalCallEndedNotice(false),
         onLeaveOnly: handleLeaveCallOnly,
         onClose: () => {
           handleEndCall().catch(console.error);

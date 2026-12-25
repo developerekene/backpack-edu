@@ -610,6 +610,7 @@ export function joinWebRtcRoom(
     sessionId?: string;
     courseId?: string;
     eventId?: string;
+    onHostPresenceChange?: (hostPresent: boolean) => void;
     onTranscriptEntry?: (entry: PersistedRoomTranscriptEntry, senderId?: string) => void;
   }
 ): () => void {
@@ -663,6 +664,9 @@ export function joinWebRtcRoom(
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === 'init') {
+          if (typeof msg.hostPresent === 'boolean') {
+            options?.onHostPresenceChange?.(msg.hostPresent);
+          }
           if (msg.roomStatus === 'active') {
             hasObservedActive = true;
           } else if (
@@ -691,6 +695,9 @@ export function joinWebRtcRoom(
               : others.length;
           onPeersUpdate(others, remoteTotal);
         } else if (msg.type === 'room-status') {
+          if (typeof msg.hostPresent === 'boolean') {
+            options?.onHostPresenceChange?.(msg.hostPresent);
+          }
           if (msg.status === 'active') {
             hasObservedActive = true;
           } else if (msg.status === 'ended' && (hasObservedActive || Number(msg.endedAt || 0) >= sessionStartTime - 5000)) {
@@ -868,7 +875,12 @@ export interface ServerWaitingRoomEntry {
 export async function fetchServerWaitingRoom(
   roomName: string,
   scope?: { courseId?: string; eventId?: string }
-): Promise<{ waiting: ServerWaitingRoomEntry[]; all: ServerWaitingRoomEntry[] }> {
+): Promise<{
+  waiting: ServerWaitingRoomEntry[];
+  all: ServerWaitingRoomEntry[];
+  roomStatus?: "active" | "ended" | "waiting";
+  callInSession: boolean;
+}> {
   try {
     const cleanRoom = normalizeLiveRoomName(roomName);
     const qs = new URLSearchParams({ room: cleanRoom });
@@ -877,15 +889,22 @@ export async function fetchServerWaitingRoom(
     const res = await fetch(`/api/webrtc/waiting-room?${qs.toString()}`);
     if (res.ok) {
       const data = await res.json();
+      const rawStatus = data?.roomStatus;
+      const roomStatus: "active" | "ended" | "waiting" | undefined =
+        rawStatus === "active" || rawStatus === "ended" || rawStatus === "waiting"
+          ? rawStatus
+          : undefined;
       return {
         waiting: Array.isArray(data?.waiting) ? data.waiting : [],
         all: Array.isArray(data?.all) ? data.all : [],
+        roomStatus,
+        callInSession: Boolean(data?.callInSession ?? roomStatus === "active"),
       };
     }
   } catch {
     /* ignore */
   }
-  return { waiting: [], all: [] };
+  return { waiting: [], all: [], callInSession: false };
 }
 
 export async function requestServerWaitingRoom(
@@ -1038,6 +1057,8 @@ export async function updateRoomModerator(
     role: string;
     isHost: boolean;
     senderId?: string;
+    senderUserId?: string;
+    senderIdentity?: string;
   },
   scope?: { courseId?: string; eventId?: string }
 ): Promise<{ success: boolean; moderators?: RoomModeratorEntry[]; error?: string }> {
@@ -1059,6 +1080,8 @@ export async function updateRoomModerator(
         role: params.role,
         isHost: params.isHost,
         senderId: params.senderId,
+        senderUserId: params.senderUserId,
+        senderIdentity: params.senderIdentity,
       }),
     });
     const json = await res.json().catch(() => ({}));
@@ -1074,7 +1097,15 @@ export async function updateRoomModerator(
 
 export async function sendHostHeartbeat(
   roomName: string,
-  scope?: { courseId?: string; eventId?: string; isHost?: boolean; role?: string }
+  scope?: {
+    courseId?: string;
+    eventId?: string;
+    isHost?: boolean;
+    actingHost?: boolean;
+    senderId?: string;
+    identity?: string;
+    role?: string;
+  }
 ): Promise<void> {
   const cleanRoom = normalizeLiveRoomName(roomName);
   await postJson('/api/webrtc/heartbeat', {
@@ -1082,6 +1113,9 @@ export async function sendHostHeartbeat(
     courseId: scope?.courseId,
     eventId: scope?.eventId,
     isHost: scope?.isHost ?? true,
+    actingHost: scope?.actingHost ?? false,
+    senderId: scope?.senderId,
+    identity: scope?.identity,
     role: scope?.role || 'host',
   }).catch(() => {});
 }

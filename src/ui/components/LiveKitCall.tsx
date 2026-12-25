@@ -144,6 +144,12 @@ import {
 } from '../../lib/liveClass';
 import { dispatchFeedbackPrompt } from '../../lib/testimonials';
 import {
+  selectActingHostModerator,
+  isLocalUserActingHost,
+  type ActingHostCandidate,
+  type PresentParticipantRef,
+} from '../../lib/actingHostElection';
+import {
   joinWebRtcRoom,
   leaveWebRtcRoomAndCheckEmpty,
   sendWebRtcSignal,
@@ -226,6 +232,12 @@ interface LiveKitCallProps {
   isInAppPiP?: boolean;
   onMinimizeToPiP?: () => void;
   onExpandFromPiP?: () => void;
+  pipControlsRef?: React.MutableRefObject<{
+    toggleMic: () => void;
+    toggleCam: () => void;
+    enterSystemPiP: () => Promise<boolean>;
+  } | null>;
+  onPiPMediaStateChange?: (state: { micEnabled: boolean; camEnabled: boolean }) => void;
 }
 
 const stripParticipantIdentitySuffix = (raw: string): string =>
@@ -3554,6 +3566,7 @@ const LiveKitRoomController: React.FC<{
   localHandRaised: boolean;
   canManageParticipants: boolean;
   canAssignModerators: boolean;
+  isOriginalHost?: boolean;
   roomModerators: RoomModeratorEntry[];
   isSpeakerRole: boolean;
   canShareScreen: boolean;
@@ -3625,6 +3638,7 @@ const LiveKitRoomController: React.FC<{
   localHandRaised,
   canManageParticipants,
   canAssignModerators,
+  isOriginalHost = canAssignModerators,
   roomModerators,
   isSpeakerRole,
   canShareScreen,
@@ -3687,6 +3701,7 @@ const LiveKitRoomController: React.FC<{
   const localHandRaisedRef = useRef(localHandRaised);
   const canManageParticipantsRef = useRef(canManageParticipants);
   const canAssignModeratorsRef = useRef(canAssignModerators);
+  const isOriginalHostRef = useRef(isOriginalHost);
   const roomModeratorsRef = useRef(roomModerators);
   const isSpeakerRoleRef = useRef(isSpeakerRole);
   const canShareScreenRef = useRef(canShareScreen);
@@ -3722,6 +3737,7 @@ const LiveKitRoomController: React.FC<{
     localHandRaisedRef.current = localHandRaised;
     canManageParticipantsRef.current = canManageParticipants;
     canAssignModeratorsRef.current = canAssignModerators;
+    isOriginalHostRef.current = isOriginalHost;
     roomModeratorsRef.current = roomModerators;
     isSpeakerRoleRef.current = isSpeakerRole;
     canShareScreenRef.current = canShareScreen;
@@ -3756,6 +3772,7 @@ const LiveKitRoomController: React.FC<{
     localHandRaised,
     canManageParticipants,
     canAssignModerators,
+    isOriginalHost,
     roomModerators,
     isSpeakerRole,
     canShareScreen,
@@ -3947,7 +3964,7 @@ const LiveKitRoomController: React.FC<{
         hostPresenceTimer = null;
       }
       if (disposed || room.state !== ConnectionState.Connected) return;
-      if (canAssignModeratorsRef.current) {
+      if (isOriginalHostRef.current) {
         emitHostPresence(true);
         return;
       }
@@ -3965,7 +3982,7 @@ const LiveKitRoomController: React.FC<{
 
     const recomputeHostPresenceFromLiveKit = (hintParticipant?: Participant, isDisconnect = false) => {
       if (disposed || room.state !== ConnectionState.Connected) return;
-      if (canAssignModeratorsRef.current) {
+      if (isOriginalHostRef.current) {
         emitHostPresence(true);
         return;
       }
@@ -4519,8 +4536,12 @@ const LiveKitRoomController: React.FC<{
           senderRole?: string;
           emoji?: string;
           senderName?: string;
+          senderIdentity?: string;
         };
         if (parsed.kind === 'bp-room-ended') {
+          if (parsed.senderIdentity && parsed.senderIdentity === room.localParticipant.identity) {
+            return;
+          }
           onRoomEndedSignalRef.current();
           return;
         }
@@ -5171,6 +5192,8 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   isInAppPiP = false,
   onMinimizeToPiP,
   onExpandFromPiP: _onExpandFromPiP,
+  pipControlsRef,
+  onPiPMediaStateChange,
 }) => {
   const [token, setToken] = useState<string | null>(null);
   const [isConnecting, setIsConnecting] = useState<boolean>(true);
@@ -5795,11 +5818,14 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   }, [currentUser, participantEmail]);
 
   const lowerRole = (userRole || '').toLowerCase();
-  const canEndCallForEveryone = Boolean(isHost || isSuperAdmin) && !isSpeaker;
+  const isOriginalHost = Boolean(isHost || isSuperAdmin) && !isSpeaker;
+  const [actingHostModerator, setActingHostModerator] = useState<ActingHostCandidate | null>(null);
+  const [isActingHostModerator, setIsActingHostModerator] = useState<boolean>(false);
+  const canEndCallForEveryone = isOriginalHost || isActingHostModerator;
   const canInvite = true;
   const effectiveRole = isSpeaker
     ? 'guest_speaker'
-    : canEndCallForEveryone
+    : isOriginalHost
     ? 'instructor'
     : lowerRole === 'guest'
     ? 'guest'
@@ -5807,8 +5833,10 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
   const roleLabel = isSpeaker
     ? 'Guest Speaker 🎙️'
-    : canEndCallForEveryone
+    : isOriginalHost
     ? 'Host / Admin'
+    : isActingHostModerator
+    ? 'Acting Host'
     : effectiveRole === 'guest'
     ? 'Guest'
     : isEventCall
@@ -6451,7 +6479,8 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       4000, 4500, 5000, 5000, 5000, 5000, 5000, 5000,
     ];
     return new Room({
-      adaptiveStream: true,
+      // Disable adaptiveStream auto-pause so remote video keeps streaming smoothly in floating PiP, OS PiP, and background transitions
+      adaptiveStream: false,
       dynacast: true,
       singlePeerConnection: false,
       stopLocalTrackOnUnpublish: true,
@@ -6759,9 +6788,57 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const desiredLkMicEnabledRef = useRef<boolean>(initialAudioEnabled);
   const desiredLkCamEnabledRef = useRef<boolean>(initialVideoEnabled);
   const enterSystemPiPRef = useRef<() => Promise<boolean>>(async () => false);
+  const callEndedByHostNoticeRef = useRef<boolean>(callEndedByHostNotice);
+  const sessionDisplayTitleRef = useRef<string>(sessionDisplayTitle);
+  const isEventCallRef = useRef<boolean>(isEventCall);
+  const cleanRoomNameRef = useRef<string>(cleanRoomName);
+  const onPiPMediaStateChangeRef = useRef(onPiPMediaStateChange);
+
+  useEffect(() => {
+    callEndedByHostNoticeRef.current = callEndedByHostNotice;
+    sessionDisplayTitleRef.current = sessionDisplayTitle;
+    isEventCallRef.current = isEventCall;
+    cleanRoomNameRef.current = cleanRoomName;
+    onPiPMediaStateChangeRef.current = onPiPMediaStateChange;
+  }, [callEndedByHostNotice, sessionDisplayTitle, isEventCall, cleanRoomName, onPiPMediaStateChange]);
+
+  // Sync live mic/camera state to PersistentLiveCallHost PiP buttons & OS MediaSession indicators
+  useEffect(() => {
+    const micEnabled = !isMuted;
+    const camEnabled = !isVideoOff;
+    onPiPMediaStateChangeRef.current?.({ micEnabled, camEnabled });
+    try {
+      const navMs = (navigator as Navigator & {
+        mediaSession?: {
+          setMicrophoneActive?: (active: boolean) => void;
+          setCameraActive?: (active: boolean) => void;
+        };
+      }).mediaSession;
+      navMs?.setMicrophoneActive?.(micEnabled);
+      navMs?.setCameraActive?.(camEnabled);
+    } catch {
+      /* ignore unsupported MediaSession indicators */
+    }
+  }, [isMuted, isVideoOff]);
+
+  // Expose PiP mic/camera/system-PiP triggers to PersistentLiveCallHost
+  const togglePiPMicRef = useRef<() => void>(() => {});
+  const togglePiPCamRef = useRef<() => void>(() => {});
+  const handleLeaveRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!pipControlsRef) return;
+    pipControlsRef.current = {
+      toggleMic: () => togglePiPMicRef.current(),
+      toggleCam: () => togglePiPCamRef.current(),
+      enterSystemPiP: () => enterSystemPiPRef.current(),
+    };
+    return () => {
+      pipControlsRef.current = null;
+    };
+  }, [pipControlsRef]);
 
   // Track user's intended mic & camera state ONLY while page is visible so OS screen-lock
-  // track terminations never erase the user's intent to keep mic/camera active.
+  // or background hardware track terminations never erase the user's intent to keep mic/camera active.
   useEffect(() => {
     const syncDesiredFromLocal = () => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
@@ -6769,6 +6846,10 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       if (!lp) return;
       desiredLkMicEnabledRef.current = lp.isMicrophoneEnabled;
       desiredLkCamEnabledRef.current = lp.isCameraEnabled;
+      onPiPMediaStateChangeRef.current?.({
+        micEnabled: lp.isMicrophoneEnabled,
+        camEnabled: lp.isCameraEnabled,
+      });
     };
     lkRoom.on(RoomEvent.LocalTrackPublished, syncDesiredFromLocal);
     lkRoom.on(RoomEvent.LocalTrackUnpublished, syncDesiredFromLocal);
@@ -6782,10 +6863,71 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     };
   }, [lkRoom]);
 
+  // Single-mount call-lifetime engine for:
+  // 1) Screen-off & background audio keepalive + Wake Lock
+  // 2) Synchronous MediaSession & visibilitychange auto-PiP (without tearing down on mic/cam toggles!)
+  // 3) Native Android/Capacitor/WebView foreground-service & PiP hooks
+  // 4) Automatic microphone & camera track recovery if OS suspends hardware while screen is off
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const win = window as unknown as { __BP_ACTIVE_LIVE_CALL__?: boolean };
+    type NativeBridgeWindow = Window & {
+      __BP_ACTIVE_LIVE_CALL__?: boolean;
+      Android?: {
+        setLiveCallActive?: (active: boolean, title?: string) => void;
+        enterPictureInPicture?: () => void;
+      };
+      ReactNativeWebView?: {
+        postMessage?: (msg: string) => void;
+      };
+      webkit?: {
+        messageHandlers?: {
+          backpackCall?: { postMessage?: (payload: Record<string, unknown>) => void };
+        };
+      };
+    };
+    const win = window as unknown as NativeBridgeWindow;
     win.__BP_ACTIVE_LIVE_CALL__ = true;
+
+    const notifyNativeBridge = (active: boolean, requestPiP = false) => {
+      const title = sessionDisplayTitleRef.current || 'Backpack Live Call';
+      const room = cleanRoomNameRef.current || '';
+      try {
+        window.dispatchEvent(
+          new CustomEvent('bp:live-call-state', {
+            detail: { active, roomName: room, title, requestPiP },
+          }),
+        );
+      } catch {
+        /* ignore */
+      }
+      try {
+        win.Android?.setLiveCallActive?.(active, title);
+        if (active && requestPiP) {
+          win.Android?.enterPictureInPicture?.();
+        }
+      } catch {
+        /* ignore */
+      }
+      try {
+        win.ReactNativeWebView?.postMessage?.(
+          JSON.stringify({ type: 'bp-live-call-state', active, roomName: room, title, requestPiP }),
+        );
+      } catch {
+        /* ignore */
+      }
+      try {
+        win.webkit?.messageHandlers?.backpackCall?.postMessage?.({
+          type: 'bp-live-call-state',
+          active,
+          roomName: room,
+          title,
+          requestPiP,
+        });
+      } catch {
+        /* ignore */
+      }
+    };
+    notifyNativeBridge(true, false);
 
     // 1. Silent Background Audio Keepalive (prevents Android/iOS OS from suspending WebRTC audio/mic when screen turns off)
     let keepaliveAudioCtx: AudioContext | null = null;
@@ -6830,14 +6972,25 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     };
 
     // 2. Screen Wake Lock (prevents accidental screen sleep while actively watching; gracefully re-acquired on wake)
-    let wakeLockSentinel: { release: () => Promise<void> } | null = null;
+    let wakeLockSentinel: { release: () => Promise<void>; addEventListener?: (t: string, cb: () => void) => void } | null = null;
     const requestWakeLock = async () => {
       try {
         const nav = navigator as Navigator & {
-          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+          wakeLock?: {
+            request: (type: 'screen') => Promise<{
+              release: () => Promise<void>;
+              addEventListener?: (t: string, cb: () => void) => void;
+            }>;
+          };
         };
         if (nav.wakeLock && document.visibilityState === 'visible' && !wakeLockSentinel) {
-          wakeLockSentinel = await nav.wakeLock.request('screen');
+          const sentinel = await nav.wakeLock.request('screen');
+          wakeLockSentinel = sentinel;
+          sentinel.addEventListener?.('release', () => {
+            if (wakeLockSentinel === sentinel) {
+              wakeLockSentinel = null;
+            }
+          });
         }
       } catch {
         /* ignore unsupported or permission-denied wake lock */
@@ -6845,10 +6998,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     };
     void requestWakeLock();
 
-    // 3. Canvas-Backed PiP Bridge Stream (guarantees system PiP works even in audio-only calls or across speaker switches)
+    // 3. Direct-Stream + Canvas Fallback PiP Bridge (guarantees 30fps live video PiP AND audio-only PiP)
     let pipCanvas: HTMLCanvasElement | null = null;
     let pipDrawTimer: number | null = null;
-    let pipBridgeStream: MediaStream | null = null;
+    let pipCanvasStream: MediaStream | null = null;
+    let bridgeUsingDirectStream = false;
 
     const findBestCallVideoForPiP = (): HTMLVideoElement | null => {
       const root = containerRef.current;
@@ -6866,7 +7020,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           (v.srcObject as MediaStream).getVideoTracks().some((t) => t.readyState === 'live'),
       );
       if (activeVideos.length === 0) return null;
-      // Prefer a remote or screen-share video over self-view if available
+      // Prefer a remote or screen-share video over muted self-view if available
       const nonLocal = activeVideos.find((v) => !v.muted) || activeVideos[0];
       return nonLocal || activeVideos[0];
     };
@@ -6875,6 +7029,25 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       const bridgeEl = pipBridgeVideoRef.current;
       if (!bridgeEl) return;
       try {
+        const liveVideo = findBestCallVideoForPiP();
+        // If a real live video MediaStream is active, mirror it directly so C++ compositor streams 30fps even in background!
+        if (liveVideo && liveVideo.srcObject instanceof MediaStream) {
+          const liveTracks = liveVideo.srcObject.getVideoTracks().filter((t) => t.readyState === 'live');
+          if (liveTracks.length > 0) {
+            if (bridgeEl.srcObject !== liveVideo.srcObject) {
+              bridgeEl.srcObject = liveVideo.srcObject;
+              bridgeUsingDirectStream = true;
+            }
+            bridgeEl.disablePictureInPicture = false;
+            (bridgeEl as HTMLVideoElement & { autoPictureInPicture?: boolean }).autoPictureInPicture = true;
+            if (bridgeEl.paused) {
+              void bridgeEl.play().catch(() => {});
+            }
+            return;
+          }
+        }
+
+        // Audio-only fallback: render clean live call status card on canvas stream
         if (!pipCanvas) {
           pipCanvas = document.createElement('canvas');
           pipCanvas.width = 320;
@@ -6882,54 +7055,44 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         }
         const ctx = pipCanvas.getContext('2d');
         const renderBridgeFrame = () => {
-          if (!ctx || !pipCanvas) return;
-          const liveVideo = findBestCallVideoForPiP();
-          if (liveVideo && liveVideo.readyState >= 2 && liveVideo.videoWidth > 0) {
-            ctx.fillStyle = '#020617';
-            ctx.fillRect(0, 0, pipCanvas.width, pipCanvas.height);
-            const scale = Math.min(
-              pipCanvas.width / liveVideo.videoWidth,
-              pipCanvas.height / liveVideo.videoHeight,
-            );
-            const dw = liveVideo.videoWidth * scale;
-            const dh = liveVideo.videoHeight * scale;
-            const dx = (pipCanvas.width - dw) / 2;
-            const dy = (pipCanvas.height - dh) / 2;
-            try {
-              ctx.drawImage(liveVideo, dx, dy, dw, dh);
-            } catch {
-              /* ignore transient frame draw error */
-            }
-          } else {
-            ctx.fillStyle = '#0f172a';
-            ctx.fillRect(0, 0, pipCanvas.width, pipCanvas.height);
-            ctx.fillStyle = '#10b981';
-            ctx.beginPath();
-            ctx.arc(24, 28, 5, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.fillStyle = '#94a3b8';
-            ctx.font = 'bold 12px sans-serif';
-            ctx.fillText('BACKPACK LIVE CALL', 38, 32);
-            ctx.fillStyle = '#ffffff';
-            ctx.font = 'bold 16px sans-serif';
-            const titleText = (sessionDisplayTitle || 'Live Call').slice(0, 26);
-            ctx.fillText(titleText, 24, 96);
-            ctx.fillStyle = '#cbd5e1';
-            ctx.font = '12px sans-serif';
-            ctx.fillText('Audio & call active in background', 24, 124);
-          }
+          if (!ctx || !pipCanvas || bridgeUsingDirectStream) return;
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(0, 0, pipCanvas.width, pipCanvas.height);
+          ctx.fillStyle = '#10b981';
+          ctx.beginPath();
+          ctx.arc(24, 28, 5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = 'bold 12px sans-serif';
+          ctx.fillText('BACKPACK LIVE CALL', 38, 32);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 16px sans-serif';
+          const titleText = (sessionDisplayTitleRef.current || 'Live Call').slice(0, 26);
+          ctx.fillText(titleText, 24, 96);
+          ctx.fillStyle = '#cbd5e1';
+          ctx.font = '12px sans-serif';
+          ctx.fillText(
+            isMutedRef.current ? 'Mic muted · Call active' : 'Mic live · Call active',
+            24,
+            124,
+          );
         };
 
+        bridgeUsingDirectStream = false;
         renderBridgeFrame();
-        if (!pipBridgeStream && typeof pipCanvas.captureStream === 'function') {
-          pipBridgeStream = pipCanvas.captureStream(8);
-          bridgeEl.srcObject = pipBridgeStream;
-          bridgeEl.disablePictureInPicture = false;
-          (bridgeEl as HTMLVideoElement & { autoPictureInPicture?: boolean }).autoPictureInPicture = true;
+        if (!pipCanvasStream && typeof pipCanvas.captureStream === 'function') {
+          pipCanvasStream = pipCanvas.captureStream(10);
+        }
+        if (pipCanvasStream && bridgeEl.srcObject !== pipCanvasStream) {
+          bridgeEl.srcObject = pipCanvasStream;
+        }
+        bridgeEl.disablePictureInPicture = false;
+        (bridgeEl as HTMLVideoElement & { autoPictureInPicture?: boolean }).autoPictureInPicture = true;
+        if (bridgeEl.paused) {
           void bridgeEl.play().catch(() => {});
         }
         if (pipDrawTimer === null) {
-          pipDrawTimer = window.setInterval(renderBridgeFrame, 500);
+          pipDrawTimer = window.setInterval(renderBridgeFrame, 1000);
         }
       } catch {
         /* ignore canvas capture errors on unsupported engines */
@@ -6950,106 +7113,174 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       ensurePiPBridgeVideoReady();
     };
 
-    const enterSystemPiP = async (): Promise<boolean> => {
+    // IMPORTANT: Call requestPictureInPicture() SYNCHRONOUSLY (zero awaits before it!) so
+    // Chrome's MediaSession enterpictureinpicture auto-PiP and tap gestures succeed reliably.
+    const enterSystemPiP = (): Promise<boolean> => {
+      notifyNativeBridge(true, true);
+      if (document.pictureInPictureElement) {
+        return Promise.resolve(true);
+      }
+      if (!document.pictureInPictureEnabled) {
+        return Promise.resolve(false);
+      }
+      const candidate = findBestCallVideoForPiP() || pipBridgeVideoRef.current;
+      if (!candidate || typeof candidate.requestPictureInPicture !== 'function') {
+        return Promise.resolve(false);
+      }
       try {
-        if (!document.pictureInPictureEnabled || document.pictureInPictureElement) {
-          return Boolean(document.pictureInPictureElement);
-        }
-        markVideosAutoPiP();
-        const candidate = findBestCallVideoForPiP() || pipBridgeVideoRef.current;
-        if (!candidate || typeof candidate.requestPictureInPicture !== 'function') {
-          return false;
-        }
-        if (candidate.paused) {
-          await candidate.play().catch(() => {});
-        }
-        await candidate.requestPictureInPicture();
-        return true;
+        candidate.disablePictureInPicture = false;
+        const pipPromise = candidate.requestPictureInPicture();
+        return pipPromise
+          .then(() => true)
+          .catch(() => {
+            const fallback = pipBridgeVideoRef.current;
+            if (
+              fallback &&
+              fallback !== candidate &&
+              typeof fallback.requestPictureInPicture === 'function'
+            ) {
+              return fallback
+                .requestPictureInPicture()
+                .then(() => true)
+                .catch(() => false);
+            }
+            return false;
+          });
       } catch {
-        return false;
+        return Promise.resolve(false);
       }
     };
     enterSystemPiPRef.current = enterSystemPiP;
 
+    let recoveringTracks = false;
     const recoverLocalMediaTracksOnWake = async () => {
-      if (isEndingSessionRef.current) return;
-      // Resume audio playback immediately so remote voices are heard right away after screen unlock
-      if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
-        void audioCtxRef.current.resume().catch(() => {});
-      }
-      if (keepaliveAudioCtx && keepaliveAudioCtx.state === 'suspended') {
-        void keepaliveAudioCtx.resume().catch(() => {});
-      }
-      if (useLiveKitRoomRef.current && lkRoomRef.current) {
-        const room = lkRoomRef.current;
-        void room.startAudio().catch(() => {});
-        if (
-          !callEndedByHostNotice &&
-          room.state === ConnectionState.Disconnected &&
-          tokenRef.current
-        ) {
-          void silentReconnectLiveKitRef.current();
-          return;
+      if (isEndingSessionRef.current || recoveringTracks) return;
+      recoveringTracks = true;
+      try {
+        // Resume audio playback immediately so remote voices are heard right away after screen unlock
+        if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+          void audioCtxRef.current.resume().catch(() => {});
         }
-        if (room.state === ConnectionState.Connected) {
-          const lp = room.localParticipant;
-          // If OS hardware killed mic track while screen was off, re-publish cleanly
-          const micPub = lp.getTrackPublication(Track.Source.Microphone);
-          const micEnded = micPub?.track?.mediaStreamTrack?.readyState === 'ended';
-          if (desiredLkMicEnabledRef.current && (!lp.isMicrophoneEnabled || micEnded)) {
-            void lp.setMicrophoneEnabled(true).catch(() => {});
-          }
-          // If OS hardware killed camera track while screen was off, re-publish cleanly
-          const camPub = lp.getTrackPublication(Track.Source.Camera);
-          const camEnded = camPub?.track?.mediaStreamTrack?.readyState === 'ended';
-          if (desiredLkCamEnabledRef.current && (!lp.isCameraEnabled || camEnded)) {
-            void lp.setCameraEnabled(true).catch(() => {});
-          }
+        if (keepaliveAudioCtx && keepaliveAudioCtx.state === 'suspended') {
+          void keepaliveAudioCtx.resume().catch(() => {});
         }
-      } else if (localStreamRef.current) {
-        // WebRTC fallback mode: recover any OS-ended audio/video tracks after screen wake
-        const stream = localStreamRef.current;
-        const audioTrack = stream.getAudioTracks()[0];
-        const videoTrack = stream.getVideoTracks()[0];
-        const needAudio = !isMuted && (!audioTrack || audioTrack.readyState === 'ended');
-        const needVideo = !isVideoOff && (!videoTrack || videoTrack.readyState === 'ended');
-        if ((needAudio || needVideo) && navigator.mediaDevices?.getUserMedia) {
-          try {
-            const fresh = await navigator.mediaDevices.getUserMedia({
-              audio: needAudio,
-              video: needVideo,
-            });
-            for (const track of fresh.getTracks()) {
-              stream.getTracks().forEach((old) => {
-                if (old.kind === track.kind && old.readyState === 'ended') {
-                  stream.removeTrack(old);
+        if (useLiveKitRoomRef.current && lkRoomRef.current) {
+          const room = lkRoomRef.current;
+          void room.startAudio().catch(() => {});
+          if (
+            !callEndedByHostNoticeRef.current &&
+            room.state === ConnectionState.Disconnected &&
+            tokenRef.current
+          ) {
+            void silentReconnectLiveKitRef.current();
+            return;
+          }
+          if (room.state === ConnectionState.Connected) {
+            const lp = room.localParticipant;
+            // If OS hardware killed or muted mic track while screen was off, re-publish cleanly
+            const micPub = lp.getTrackPublication(Track.Source.Microphone);
+            const micTrack = micPub?.track?.mediaStreamTrack;
+            const micDead = !micTrack || micTrack.readyState === 'ended';
+            if (desiredLkMicEnabledRef.current && (!lp.isMicrophoneEnabled || micDead)) {
+              try {
+                if (micDead && micPub?.track) {
+                  await lp.setMicrophoneEnabled(false).catch(() => {});
                 }
-              });
-              stream.addTrack(track);
-              for (const pc of peerConnectionsRef.current.values()) {
-                const sender = pc.getSenders().find((s) => s.track?.kind === track.kind);
-                if (sender) {
-                  void sender.replaceTrack(track).catch(() => {});
-                }
+                await lp.setMicrophoneEnabled(true);
+              } catch {
+                /* ignore transient hardware busy */
               }
             }
-          } catch {
-            /* ignore hardware busy error */
+            // If OS hardware killed camera track while screen was off, re-publish cleanly
+            const camPub = lp.getTrackPublication(Track.Source.Camera);
+            const camTrack = camPub?.track?.mediaStreamTrack;
+            const camDead = !camTrack || camTrack.readyState === 'ended';
+            if (desiredLkCamEnabledRef.current && (!lp.isCameraEnabled || camDead)) {
+              try {
+                if (camDead && camPub?.track) {
+                  await lp.setCameraEnabled(false).catch(() => {});
+                }
+                await lp.setCameraEnabled(true);
+              } catch {
+                /* ignore transient hardware busy */
+              }
+            }
+          }
+        } else if (localStreamRef.current) {
+          // WebRTC fallback mode: recover any OS-ended audio/video tracks after screen wake
+          const stream = localStreamRef.current;
+          const audioTrack = stream.getAudioTracks()[0];
+          const videoTrack = stream.getVideoTracks()[0];
+          const needAudio = !isMutedRef.current && (!audioTrack || audioTrack.readyState === 'ended');
+          const needVideo = !isVideoOffRef.current && (!videoTrack || videoTrack.readyState === 'ended');
+          if ((needAudio || needVideo) && navigator.mediaDevices?.getUserMedia) {
+            try {
+              const fresh = await navigator.mediaDevices.getUserMedia({
+                audio: needAudio,
+                video: needVideo,
+              });
+              for (const track of fresh.getTracks()) {
+                stream.getTracks().forEach((old) => {
+                  if (old.kind === track.kind && old.readyState === 'ended') {
+                    stream.removeTrack(old);
+                  }
+                });
+                stream.addTrack(track);
+                for (const pc of peerConnectionsRef.current.values()) {
+                  const sender = pc.getSenders().find((s) => s.track?.kind === track.kind);
+                  if (sender) {
+                    void sender.replaceTrack(track).catch(() => {});
+                  }
+                }
+              }
+            } catch {
+              /* ignore hardware busy error */
+            }
+          }
+        }
+
+        // Ensure all live media elements resume playing after screen unlock or returning from PiP
+        containerRef.current?.querySelectorAll<HTMLMediaElement>('audio, video').forEach((el) => {
+          if (el.paused && el.srcObject) {
+            void el.play().catch(() => {});
+          }
+        });
+        markVideosAutoPiP();
+      } finally {
+        recoveringTracks = false;
+      }
+    };
+
+    // Listen for unexpected OS hardware track termination (screen lock / Android camera pause)
+    const watchedTracks = new Set<MediaStreamTrack>();
+    const onUnexpectedTrackEnded = () => {
+      if (isEndingSessionRef.current) return;
+      if (document.visibilityState === 'visible') {
+        void recoverLocalMediaTracksOnWake();
+      }
+    };
+    const attachTrackRecoveryWatchers = () => {
+      const lp = lkRoomRef.current?.localParticipant;
+      if (lp) {
+        const micTrack = lp.getTrackPublication(Track.Source.Microphone)?.track?.mediaStreamTrack;
+        const camTrack = lp.getTrackPublication(Track.Source.Camera)?.track?.mediaStreamTrack;
+        for (const t of [micTrack, camTrack]) {
+          if (t && !watchedTracks.has(t)) {
+            watchedTracks.add(t);
+            t.addEventListener('ended', onUnexpectedTrackEnded, { once: true });
           }
         }
       }
-
-      // Ensure all live media elements resume playing after screen unlock
-      containerRef.current?.querySelectorAll<HTMLMediaElement>('audio, video').forEach((el) => {
-        if (el.paused && el.srcObject) {
-          void el.play().catch(() => {});
-        }
-      });
     };
+    lkRoom.on(RoomEvent.LocalTrackPublished, attachTrackRecoveryWatchers);
+    attachTrackRecoveryWatchers();
 
     markVideosAutoPiP();
     startSilentBackgroundKeepalive();
-    const pipSyncTimer = window.setInterval(markVideosAutoPiP, 3000);
+    const pipSyncTimer = window.setInterval(() => {
+      markVideosAutoPiP();
+      attachTrackRecoveryWatchers();
+    }, 2500);
 
     // Unlock keepalive audio & PiP bridge on first pointer/key gesture inside call
     const unlockMediaOnGesture = () => {
@@ -7073,9 +7304,9 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         try {
           if (typeof MediaMetadata !== 'undefined') {
             navMediaSession.metadata = new MediaMetadata({
-              title: sessionDisplayTitle || 'Backpack Live Call',
+              title: sessionDisplayTitleRef.current || 'Backpack Live Call',
               artist: 'Backpack Live Session',
-              album: isEventCall ? 'Live Event' : 'Live Class',
+              album: isEventCallRef.current ? 'Live Event' : 'Live Class',
             });
           }
           navMediaSession.playbackState = 'playing';
@@ -7092,22 +7323,21 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           }
           try {
             navMediaSession.setActionHandler('togglemicrophone', () => {
-              if (useLiveKitRoomRef.current && lkRoomRef.current.state === ConnectionState.Connected) {
-                const next = !lkRoomRef.current.localParticipant.isMicrophoneEnabled;
-                desiredLkMicEnabledRef.current = next;
-                void lkRoomRef.current.localParticipant.setMicrophoneEnabled(next).catch(() => {});
-              }
+              togglePiPMicRef.current();
             });
           } catch {
             /* ignore unsupported action */
           }
           try {
             navMediaSession.setActionHandler('togglecamera', () => {
-              if (useLiveKitRoomRef.current && lkRoomRef.current.state === ConnectionState.Connected) {
-                const next = !lkRoomRef.current.localParticipant.isCameraEnabled;
-                desiredLkCamEnabledRef.current = next;
-                void lkRoomRef.current.localParticipant.setCameraEnabled(next).catch(() => {});
-              }
+              togglePiPCamRef.current();
+            });
+          } catch {
+            /* ignore unsupported action */
+          }
+          try {
+            navMediaSession.setActionHandler('hangup', () => {
+              void handleLeaveRef.current();
             });
           } catch {
             /* ignore unsupported action */
@@ -7121,7 +7351,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         // Screen turned off OR user switched to another app on phone:
-        // NEVER disconnect; keep audio session alive & auto-enter system PiP
+        // NEVER disconnect; keep audio session alive & synchronously trigger system PiP
         startSilentBackgroundKeepalive();
         void enterSystemPiP();
       } else if (document.visibilityState === 'visible') {
@@ -7131,10 +7361,22 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     };
 
     const handleWindowBlur = () => {
-      // On mobile browsers switching outside the app often triggers blur just before hidden
+      // On mobile browsers switching outside the app triggers blur before/alongside hidden
+      startSilentBackgroundKeepalive();
       if (document.visibilityState === 'hidden') {
         void enterSystemPiP();
       }
+    };
+
+    const handleResumeOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void requestWakeLock();
+        void recoverLocalMediaTracksOnWake();
+      }
+    };
+
+    const handleLeavePiP = () => {
+      void recoverLocalMediaTracksOnWake();
     };
 
     const handleOffline = () => {
@@ -7161,15 +7403,25 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    document.addEventListener('resume', handleResumeOrFocus);
+    document.addEventListener('leavepictureinpicture', handleLeavePiP);
     window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('focus', handleResumeOrFocus);
+    window.addEventListener('pageshow', handleResumeOrFocus);
     window.addEventListener('offline', handleOffline);
     window.addEventListener('online', handleOnline);
     return () => {
       win.__BP_ACTIVE_LIVE_CALL__ = false;
+      notifyNativeBridge(false, false);
+      lkRoom.off(RoomEvent.LocalTrackPublished, attachTrackRecoveryWatchers);
+      watchedTracks.forEach((t) => {
+        t.removeEventListener('ended', onUnexpectedTrackEnded);
+      });
+      watchedTracks.clear();
       window.clearInterval(pipSyncTimer);
       if (pipDrawTimer !== null) window.clearInterval(pipDrawTimer);
-      if (pipBridgeStream) {
-        pipBridgeStream.getTracks().forEach((t) => t.stop());
+      if (pipCanvasStream) {
+        pipCanvasStream.getTracks().forEach((t) => t.stop());
       }
       if (wakeLockSentinel) {
         void wakeLockSentinel.release().catch(() => {});
@@ -7192,11 +7444,15 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       window.removeEventListener('pointerdown', unlockMediaOnGesture);
       window.removeEventListener('keydown', unlockMediaOnGesture);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener('resume', handleResumeOrFocus);
+      document.removeEventListener('leavepictureinpicture', handleLeavePiP);
       window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('focus', handleResumeOrFocus);
+      window.removeEventListener('pageshow', handleResumeOrFocus);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('online', handleOnline);
     };
-  }, [callEndedByHostNotice, sessionAccessError, sessionDisplayTitle, isEventCall, isMuted, isVideoOff]);
+  }, [lkRoom]);
 
   // Resilient connection watchdog: never kick users out while backgrounded or actively reconnecting;
   // clear in-call issues automatically as soon as LiveKit connects or reconnects.
@@ -7348,7 +7604,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             roomName: cleanRoomName,
             participantName: currentName,
             role: effectiveRole,
-            isHost: canEndCallForEveryone,
+            isHost: isOriginalHost,
             isGuestSpeaker: isSpeaker,
             isGuest: effectiveRole === 'guest',
             cameraOrientation: cameraOrientationRef.current,
@@ -7443,7 +7699,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [cleanRoomName, uniqueParticipantIdentity, myUserId, resolvedAccountUserId, effectiveEmail, sessionInstanceId, effectiveRole, canEndCallForEveryone, courseId, eventId, isSpeaker, isEventCall]);
+  }, [cleanRoomName, uniqueParticipantIdentity, myUserId, resolvedAccountUserId, effectiveEmail, sessionInstanceId, effectiveRole, isOriginalHost, courseId, eventId, isSpeaker, isEventCall]);
 
   useEffect(() => {
     if (!canEndCallForEveryone || !cleanRoomName || callEndedByHostNotice || sessionAccessError) return;
@@ -7451,14 +7707,17 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       sendHostHeartbeat(cleanRoomName, {
         courseId,
         eventId,
-        isHost: true,
-        role: effectiveRole || 'host',
+        isHost: isOriginalHost,
+        actingHost: !isOriginalHost && isActingHostModerator,
+        senderId: myUserId,
+        identity: uniqueParticipantIdentity,
+        role: isOriginalHost ? effectiveRole || 'host' : effectiveRole || 'student',
       }).catch(() => {});
     };
     ping();
     const timer = window.setInterval(ping, 15000);
     return () => window.clearInterval(timer);
-  }, [canEndCallForEveryone, cleanRoomName, callEndedByHostNotice, sessionAccessError, courseId, eventId, effectiveRole]);
+  }, [canEndCallForEveryone, isOriginalHost, isActingHostModerator, cleanRoomName, callEndedByHostNotice, sessionAccessError, courseId, eventId, effectiveRole, myUserId, uniqueParticipantIdentity]);
 
   const handleRegenerateToken = async () => {
     isEndingSessionRef.current = false;
@@ -7484,7 +7743,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           roomName: cleanRoomName,
           participantName: displayNameRef.current,
           role: effectiveRole,
-          isHost: canEndCallForEveryone,
+          isHost: isOriginalHost,
           isGuestSpeaker: isSpeaker,
           isGuest: effectiveRole === 'guest',
           cameraOrientation: cameraOrientationRef.current,
@@ -7648,7 +7907,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           roomName: cleanRoomName,
           participantName: displayNameRef.current,
           role: effectiveRole,
-          isHost: canEndCallForEveryone,
+          isHost: isOriginalHost,
           isGuestSpeaker: isSpeaker,
           isGuest: effectiveRole === 'guest',
           cameraOrientation: cameraOrientationRef.current,
@@ -7659,11 +7918,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       const data = await res.json().catch(() => null);
       if (!isMountedActiveRef.current || isEndingSessionRef.current) return;
       if (data?.status === 'ENDED') {
-        setCallIssue({
-          title: isEventCall ? 'Live Event Ended by Host' : 'Live Class Ended by Instructor',
-          message: 'The host ended this session, so live streaming paused.',
-          fixHint: 'You can stay on this screen and tap Rejoin Call if the host reopens the session, or use Leave Room.',
-        });
+        handleRemoteHostEndedCallRef.current();
         return;
       }
       if (data?.status === 'DUPLICATE_EMAIL_IN_CALL' || res.status === 409) {
@@ -8228,9 +8483,8 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     }
   }, [token, resolvedWsUrl]);
 
-  // Keep Main Call remote participant list synced for Breakout assignment & manager selection (Live Events only)
+  // Keep Main Call remote participant list synced for Breakout assignment, manager selection, and Acting Host election
   useEffect(() => {
-    if (!isEventCall) return;
     const bump = () => setLkRosterTick((v) => v + 1);
     lkRoom.on(RoomEvent.Connected, bump);
     lkRoom.on(RoomEvent.ParticipantConnected, bump);
@@ -8242,7 +8496,99 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       lkRoom.off(RoomEvent.ParticipantDisconnected, bump);
       lkRoom.off(RoomEvent.ParticipantMetadataChanged, bump);
     };
-  }, [lkRoom, isEventCall]);
+  }, [lkRoom]);
+
+  // Deterministically promote an active moderator to Acting Host whenever the original host leaves or disconnects
+  const prevIsActingHostRef = useRef<boolean>(false);
+  useEffect(() => {
+    void lkRosterTick;
+    if (isOriginalHost || !hostTemporarilyAway || roomModerators.length === 0 || callEndedByHostNotice) {
+      const wasActing = prevIsActingHostRef.current;
+      prevIsActingHostRef.current = false;
+      setActingHostModerator((prev) => (prev === null ? prev : null));
+      setIsActingHostModerator((prev) => (prev === false ? prev : false));
+      if (wasActing && !isOriginalHost && !hostTemporarilyAway && !callEndedByHostNotice) {
+        setMediaDeviceWarning('The original host rejoined the call — you are back to Moderator access.');
+      }
+      return;
+    }
+
+    const presentParticipants: PresentParticipantRef[] = [
+      {
+        identity: uniqueParticipantIdentity,
+        userId: currentUser?.id || myUserId,
+        displayName,
+      },
+    ];
+
+    if (useLiveKitRoom && lkRoom.state === ConnectionState.Connected) {
+      lkRoom.remoteParticipants.forEach((rp) => {
+        const prof = liveKitProfiles[rp.identity];
+        let parsedUserId: string | undefined;
+        try {
+          if (rp.metadata) {
+            const meta = JSON.parse(rp.metadata) as { userId?: string; rawUserId?: string };
+            parsedUserId = meta.rawUserId || meta.userId;
+          }
+        } catch {
+          /* ignore */
+        }
+        presentParticipants.push({
+          identity: rp.identity,
+          userId: parsedUserId,
+          displayName: prof?.displayName || rp.name || stripParticipantIdentitySuffix(rp.identity),
+        });
+      });
+    } else {
+      remoteParticipants.forEach((rp) => {
+        presentParticipants.push({
+          identity: rp.id,
+          userId: rp.id,
+          displayName: rp.displayName,
+        });
+      });
+    }
+
+    const elected = selectActingHostModerator({
+      hostPresent: false,
+      moderators: roomModerators,
+      presentParticipants,
+    });
+
+    const localIsElected = isLocalUserActingHost(elected, {
+      identity: uniqueParticipantIdentity,
+      userId: currentUser?.id || myUserId,
+      displayName,
+    });
+
+    const wasActing = prevIsActingHostRef.current;
+    prevIsActingHostRef.current = localIsElected;
+
+    setActingHostModerator((prev) =>
+      prev?.id === elected?.id && prev?.displayName === elected?.displayName ? prev : elected,
+    );
+    setIsActingHostModerator((prev) => (prev === localIsElected ? prev : localIsElected));
+
+    if (!wasActing && localIsElected) {
+      setMediaDeviceWarning(
+        'The host left or disconnected — you now have full Host rights as Acting Host until the host returns.',
+      );
+    }
+  }, [
+    isOriginalHost,
+    hostTemporarilyAway,
+    roomModerators,
+    callEndedByHostNotice,
+    lkRosterTick,
+    useLiveKitRoom,
+    lkRoom,
+    liveKitProfiles,
+    remoteParticipants,
+    uniqueParticipantIdentity,
+    currentUser?.id,
+    myUserId,
+    displayName,
+  ]);
 
   const localBreakoutCandidateKeys = useMemo(
     () =>
@@ -8848,7 +9194,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
   const lastHandledBreakoutDeletedAtRef = useRef<number>(0);
   useEffect(() => {
     if (!useLiveKitRoom || isConnecting || !effectiveRoomName || Boolean(sessionAccessError) || !token) return;
-    if (canEndCallForEveryone) {
+    if (isOriginalHost) {
       void publishCloudRoomState(
         effectiveRoomName,
         {
@@ -8860,11 +9206,14 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       );
     }
     return subscribeCloudRoomStatus(effectiveRoomName, (cloudState) => {
-      if (
-        !canEndCallForEveryone &&
+      const endedTs = cloudState.endedAt || cloudState.updatedAt || 0;
+      const shouldEndForThisClient =
         cloudState.status === 'ended' &&
-        (cloudState.endedAt || cloudState.updatedAt || 0) >= callSessionStartedAtRef.current - 5_000
-      ) {
+        !isEndingSessionRef.current &&
+        (isOriginalHost
+          ? (cloudState.endedAt || 0) > callSessionStartedAtRef.current + 1_000
+          : endedTs >= callSessionStartedAtRef.current - 5_000);
+      if (shouldEndForThisClient) {
         handleRemoteHostEndedCallRef.current();
         return;
       }
@@ -8910,7 +9259,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     token,
     courseId,
     eventId,
-    canEndCallForEveryone,
+    isOriginalHost,
     isEventCall,
     uniqueParticipantIdentity,
   ]);
@@ -9852,12 +10201,17 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         handleRemoteHostEndedCallRef.current();
       },
       {
-        isHost: canEndCallForEveryone,
+        isHost: isOriginalHost,
         notifyOnEmpty: false,
         email: effectiveEmail,
         sessionId: sessionInstanceId,
         courseId,
         eventId,
+        onHostPresenceChange: (present) => {
+          if (!isOriginalHost) {
+            setHostTemporarilyAway(!present);
+          }
+        },
         onTranscriptEntry: (entry, senderId) => {
           handleRemoteTranscriptEntryRef.current(entry, senderId);
         },
@@ -9887,7 +10241,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       pendingIceMap.clear();
       pendingRenegSet.clear();
     };
-  }, [useLiveKitRoom, isConnecting, sessionAccessError, effectiveRoomName, courseId, eventId, isEventCall, myUserId, effectiveEmail, sessionInstanceId, displayName, roleLabel, effectiveRole, canEndCallForEveryone, isSpeaker, unlockNativeAudio, runPeerTask, silenceNativeMicTracks, pushFloatingReaction]);
+  }, [useLiveKitRoom, isConnecting, sessionAccessError, effectiveRoomName, courseId, eventId, isEventCall, myUserId, effectiveEmail, sessionInstanceId, displayName, effectiveRole, isOriginalHost, isSpeaker, unlockNativeAudio, runPeerTask, silenceNativeMicTracks, pushFloatingReaction]);
 
   // When local camera/mic finishes initializing, attach tracks to all already-connected peers and renegotiate cleanly
   useEffect(() => {
@@ -11284,7 +11638,12 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
   // Terminates the course's or event's active live session in global state & backend
   const terminateCourseLiveSession = async () => {
-    await endLiveClassSessionApi(effectiveRoomName, eventId ? undefined : courseId).catch(console.error);
+    await endLiveClassSessionApi(
+      effectiveRoomName,
+      eventId ? undefined : courseId,
+      eventId,
+      myUserId,
+    ).catch(console.error);
     if (eventId) {
       await endEventLiveSession(eventId).catch(console.error);
       dispatchFeedbackPrompt({
@@ -11331,10 +11690,27 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     }
   };
 
-  // Handles host ending the call remotely without ever kicking participants out of the call interface
+  // Handles host ending the call for everyone: immediately disconnects media, LiveKit, WebRTC, and PiP,
+  // and exits the call cleanly without showing any rejoin prompt or warning banner.
   const handleRemoteHostEndedCall = useCallback(() => {
     if (isEndingSessionRef.current) return;
-    recordCheckOutOnce();
+    isEndingSessionRef.current = true;
+    clearScheduledLiveKitReconnect();
+
+    if (typeof document !== 'undefined' && document.pictureInPictureElement) {
+      void document.exitPictureInPicture().catch(() => {});
+    }
+
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+    }
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((t) => t.stop());
+    }
+
+    liveKitDisconnectRef.current?.();
+    cleanupLocalMediaAndConnections();
+    const checkoutPromise = recordCheckOutOnce({ endClass: false });
 
     if (courseId && !eventId) {
       const now = Date.now();
@@ -11354,24 +11730,32 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       );
     }
 
-    const isScheduleExpired = Boolean(scheduledEndAtMs && Date.now() >= scheduledEndAtMs - 5000);
-    setCallIssue({
-      title: isScheduleExpired
-        ? isEventCall
-          ? 'Scheduled Event Duration Reached'
-          : 'Scheduled Class Duration Reached'
-        : isEventCall
-        ? 'Host Ended This Live Event'
-        : 'Host Ended This Live Class',
-      message: isScheduleExpired
-        ? 'The scheduled end time for this session has been reached.'
-        : 'The host ended this session for everyone.',
-      fixHint:
-        'You have been kept on the call interface. Tap Rejoin Call if the host restarts the session, or click Leave Room when you are ready.',
-    });
+    setCallIssue(null);
+    setSessionAccessError(null);
     setCallEndedByHostNotice(true);
     onHostEndedCallRef.current?.();
-  }, [courseId, eventId, setScheduleEvents, recordCheckOutOnce, scheduledEndAtMs, isEventCall]);
+
+    if (isSpeaker && typeof window !== 'undefined' && window.location.pathname.startsWith('/live')) {
+      void Promise.race([checkoutPromise, new Promise((resolve) => setTimeout(resolve, 600))]).then(() => {
+        window.location.href = '/';
+      });
+      return;
+    }
+
+    if (onLeaveOnlyRef.current) {
+      onLeaveOnlyRef.current();
+    } else if (onCloseRef.current) {
+      onCloseRef.current();
+    }
+  }, [
+    courseId,
+    eventId,
+    isSpeaker,
+    setScheduleEvents,
+    recordCheckOutOnce,
+    clearScheduledLiveKitReconnect,
+    cleanupLocalMediaAndConnections,
+  ]);
 
   useEffect(() => {
     handleRemoteHostEndedCallRef.current = handleRemoteHostEndedCall;
@@ -11397,7 +11781,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     const checkoutPromise = recordCheckOutOnce({ endClass: false });
 
     leaveWebRtcRoomAndCheckEmpty(effectiveRoomName, myUserId, {
-      isHost: canEndCallForEveryone,
+      isHost: isOriginalHost,
       courseId,
       eventId,
       email: effectiveEmail,
@@ -11418,6 +11802,28 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     }
   };
 
+  // Wire PiP & MediaSession mic/camera toggle refs cleanly across LiveKit Cloud and native WebRTC modes
+  useEffect(() => {
+    togglePiPMicRef.current = () => {
+      if (useLiveKitRoomRef.current && lkRoomRef.current.state === ConnectionState.Connected) {
+        const next = !lkRoomRef.current.localParticipant.isMicrophoneEnabled;
+        desiredLkMicEnabledRef.current = next;
+        void lkRoomRef.current.localParticipant.setMicrophoneEnabled(next).catch(() => {});
+      } else {
+        void toggleMute();
+      }
+    };
+    togglePiPCamRef.current = () => {
+      if (useLiveKitRoomRef.current && lkRoomRef.current.state === ConnectionState.Connected) {
+        const next = !lkRoomRef.current.localParticipant.isCameraEnabled;
+        desiredLkCamEnabledRef.current = next;
+        void lkRoomRef.current.localParticipant.setCameraEnabled(next).catch(() => {});
+      } else {
+        void toggleVideo();
+      }
+    };
+  });
+
   // End Call for Everyone (Strictly restricted to the event/classroom admin):
   // Broadcasts room-ended immediately over LiveKit DataChannel + SSE and persists room/session closure
   const handleEndClassForEveryone = async () => {
@@ -11435,14 +11841,21 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         const endSignal = JSON.stringify({
           kind: 'bp-room-ended',
           senderIdentity: lkRoomRef.current.localParticipant.identity,
+          endedAt: Date.now(),
         });
         await lkRoomRef.current.localParticipant.publishData(
           new TextEncoder().encode(endSignal),
           { reliable: true }
         );
+        // Brief flush window so LiveKit SFU delivers the reliable end signal to all peers before host socket closes
+        await new Promise((resolve) => setTimeout(resolve, 180));
       }
     } catch {
       /* ignore */
+    }
+
+    if (typeof document !== 'undefined' && document.pictureInPictureElement) {
+      void document.exitPictureInPicture().catch(() => {});
     }
 
     // Immediately stop camera/mic hardware lights
@@ -11619,11 +12032,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
   const handleLiveKitHostPresenceChange = useCallback(
     (present: boolean) => {
-      if (!canEndCallForEveryone) {
+      if (!isOriginalHost) {
         setHostTemporarilyAway(!present);
       }
     },
-    [canEndCallForEveryone]
+    [isOriginalHost]
   );
 
   const localProfilePayload = useMemo<LiveKitSyncedProfile>(
@@ -11637,7 +12050,6 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
     [displayName, effectiveRole, isSpeaker, cameraOrientation]
   );
 
-  const handleLeaveRef = useRef<() => void>(() => {});
   const handleEndClassForEveryoneRef = useRef<() => void>(() => {});
   useEffect(() => {
     handleLeaveRef.current = () => {
@@ -11680,8 +12092,10 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
           displayName: targetDisplayName || 'Participant',
           action: grant ? 'grant' : 'revoke',
           role: effectiveRole,
-          isHost: canEndCallForEveryone,
+          isHost: isOriginalHost,
           senderId: senderIdentity,
+          senderUserId: currentUser?.id || myUserId,
+          senderIdentity: uniqueParticipantIdentity,
         },
         { courseId, eventId }
       );
@@ -11714,7 +12128,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         }
       }
     },
-    [canEndCallForEveryone, effectiveRoomName, effectiveRole, myUserId, courseId, eventId, roomModerators.length, useLiveKitRoom, lkRoom]
+    [canEndCallForEveryone, isOriginalHost, effectiveRoomName, effectiveRole, myUserId, currentUser?.id, uniqueParticipantIdentity, courseId, eventId, roomModerators.length, useLiveKitRoom, lkRoom]
   );
 
   const handleHostControlParticipantMedia = useCallback(
@@ -11844,11 +12258,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       return;
     }
     if (reason === DisconnectReason.ROOM_DELETED) {
-      setCallIssue({
-        title: 'Room Session Closed',
-        message: 'The host closed or reset this live call room.',
-        fixHint: 'Stay right here and tap Rejoin Call as soon as the host reopens the room, or click Leave Room.',
-      });
+      handleRemoteHostEndedCallRef.current();
       return;
     }
     if (reason === DisconnectReason.PARTICIPANT_REMOVED) {
@@ -14588,14 +14998,14 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         }`}
         style={{ height: isInAppPiP ? '210px' : isFullscreen ? '100dvh' : '78dvh' }}
       >
-        {/* Offscreen canvas-backed PiP bridge video (keeps system PiP armed even in audio-only calls) */}
+        {/* Offscreen PiP bridge video (2x2 non-zero opacity so mobile compositors keep decoding frames) */}
         <video
           ref={pipBridgeVideoRef}
           autoPlay
           playsInline
           muted
           aria-hidden="true"
-          className="fixed bottom-0 right-0 w-px h-px opacity-0 pointer-events-none"
+          className="fixed bottom-0 right-0 w-[2px] h-[2px] opacity-[0.01] pointer-events-none"
         />
 
         {/* Clean Single-Row Top Bar (hidden when minimized into floating in-app PiP) */}
@@ -14915,6 +15325,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               localHandRaised={handRaised}
               canManageParticipants={canModerateCall}
               canAssignModerators={canEndCallForEveryone}
+              isOriginalHost={isOriginalHost}
               roomModerators={roomModerators}
               isSpeakerRole={isSpeaker}
               canShareScreen={canShareScreen}
@@ -15120,15 +15531,21 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               </div>
             )}
 
-            {/* Non-blocking status pills (Host temporarily away / Audio-Only Data Saver / Push-to-Talk) */}
-            {((!canEndCallForEveryone && hostTemporarilyAway && !callEndedByHostNotice) || audioOnlyMode) &&
+            {/* Non-blocking status pills (Host away / Acting Host / Audio-Only Data Saver / Push-to-Talk) */}
+            {((!isOriginalHost && hostTemporarilyAway && !callEndedByHostNotice) || audioOnlyMode) &&
               !activeCallIssue &&
               !showProactiveLowInternetBanner && (
                 <div className="absolute top-3 inset-x-3 z-30 flex flex-wrap justify-center gap-2 pointer-events-none">
-                  {!canEndCallForEveryone && hostTemporarilyAway && !callEndedByHostNotice && (
+                  {!isOriginalHost && hostTemporarilyAway && !callEndedByHostNotice && (
                     <div className="pointer-events-auto bg-slate-900/90 backdrop-blur-md border border-emerald-500/40 text-emerald-200 px-3 py-1.5 rounded-full text-[11px] font-semibold shadow-lg flex items-center gap-2">
                       <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                      <span>Host temporarily disconnected — call remains live</span>
+                      <span>
+                        {isActingHostModerator
+                          ? 'Host left — you are now Acting Host with full host rights'
+                          : actingHostModerator
+                          ? `Host temporarily away — ${actingHostModerator.displayName} is Acting Host`
+                          : 'Host temporarily disconnected — call remains live'}
+                      </span>
                     </div>
                   )}
                   {audioOnlyMode && (
@@ -15819,14 +16236,14 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       }`}
       style={{ height: isInAppPiP ? '210px' : isFullscreen ? '100dvh' : '74dvh' }}
     >
-      {/* Offscreen canvas-backed PiP bridge video (keeps system PiP armed even in audio-only calls) */}
+      {/* Offscreen PiP bridge video (2x2 non-zero opacity so mobile compositors keep decoding frames) */}
       <video
         ref={pipBridgeVideoRef}
         autoPlay
         playsInline
         muted
         aria-hidden="true"
-        className="fixed bottom-0 right-0 w-px h-px opacity-0 pointer-events-none"
+        className="fixed bottom-0 right-0 w-[2px] h-[2px] opacity-[0.01] pointer-events-none"
       />
 
       {/* Streamlined Responsive Top Bar (hidden when minimized into floating in-app PiP) */}

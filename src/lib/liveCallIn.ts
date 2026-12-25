@@ -2,7 +2,10 @@ import { doc, getDoc, setDoc } from "firebase/firestore";
 import { db, isFirestoreQuotaCooldownActive } from "./firebase";
 import { getFirebaseAuthHeaders } from "./authFetch";
 import { normalizeLiveRoomName } from "./liveClass";
-import { emitServerWaitingRoomAdmitted } from "./waitingRoomWatcher";
+import {
+  emitServerWaitingRoomAdmitted,
+  emitServerWaitingRoomEnded,
+} from "./waitingRoomWatcher";
 
 export type LiveCallInStatus =
   | "ringing"
@@ -423,6 +426,7 @@ export function subscribeIncomingCallIns(
             courseId?: string;
             eventId?: string;
             admittedAt?: number;
+            endedAt?: number;
           };
           if (parsed.type === "call-in-init" && Array.isArray(parsed.callIns)) {
             activeMap.clear();
@@ -440,6 +444,13 @@ export function subscribeIncomingCallIns(
               courseId: parsed.courseId,
               eventId: parsed.eventId,
               admittedAt: parsed.admittedAt,
+            });
+          } else if (parsed.type === "waiting-room-ended" && parsed.room) {
+            emitServerWaitingRoomEnded({
+              room: parsed.room,
+              courseId: parsed.courseId,
+              eventId: parsed.eventId,
+              endedAt: parsed.endedAt,
             });
           }
         } catch {
