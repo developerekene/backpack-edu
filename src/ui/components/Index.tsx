@@ -24,6 +24,7 @@ import { EventReminderWatcher } from "./EventReminderWatcher";
 import { GlobalLoader } from "./GlobalLoader";
 import ScrollToTop from "./ScrollToTop";
 import { AppErrorBoundary } from "./AppErrorBoundary";
+import { DroidArchitectureProvider, DroidLoader } from "../droid";
 import { buildLoginRedirectUrl } from "../../lib/authRedirect";
 
 import { SuspendedAccountScreen } from "./SuspendedAccountScreen";
@@ -200,7 +201,7 @@ const AppShell: React.FC = () => {
         <Suspense
           fallback={
             <div className="flex items-center justify-center py-24">
-              <div className="w-7 h-7 rounded-full border-2 border-[#0078d4]/25 border-t-[#0078d4] animate-spin" />
+              <DroidLoader size={28} />
             </div>
           }
         >
@@ -425,30 +426,32 @@ const AppShell: React.FC = () => {
 const Index: React.FC = () => {
   return (
     <AppErrorBoundary>
-      <ThemeProvider>
-        <AuthProvider>
-          <AppProvider>
-            <EventProvider>
-              <BlogProvider>
-                <PollProvider>
-                  <AccessibilityProvider>
-                    <ActiveLiveCallProvider>
-                      <BrowserRouter>
-                        <ScrollToTop />
-                        <GlobalLoader />
-                        <ColorFilterOverlay />
-                        <ReadingFocusRuler />
-                        <TTSFloatingController />
-                        <AppShell />
-                      </BrowserRouter>
-                    </ActiveLiveCallProvider>
-                  </AccessibilityProvider>
-                </PollProvider>
-              </BlogProvider>
-            </EventProvider>
-          </AppProvider>
-        </AuthProvider>
-      </ThemeProvider>
+      <DroidArchitectureProvider>
+        <ThemeProvider>
+          <AuthProvider>
+            <AppProvider>
+              <EventProvider>
+                <BlogProvider>
+                  <PollProvider>
+                    <AccessibilityProvider>
+                      <ActiveLiveCallProvider>
+                        <BrowserRouter>
+                          <ScrollToTop />
+                          <GlobalLoader />
+                          <ColorFilterOverlay />
+                          <ReadingFocusRuler />
+                          <TTSFloatingController />
+                          <AppShell />
+                        </BrowserRouter>
+                      </ActiveLiveCallProvider>
+                    </AccessibilityProvider>
+                  </PollProvider>
+                </BlogProvider>
+              </EventProvider>
+            </AppProvider>
+          </AuthProvider>
+        </ThemeProvider>
+      </DroidArchitectureProvider>
     </AppErrorBoundary>
   );
 };

@@ -63,7 +63,10 @@ export const CustomAlert: React.FC<CustomAlertProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm animate-in fade-in duration-500">
-      <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-700 w-full max-w-sm overflow-hidden animate-in zoom-in-75 fade-in duration-500 ease-out">
+      <div
+        data-droid-component="AlertNotification"
+        className="bg-white dark:bg-slate-800 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-700 w-full max-w-sm overflow-hidden animate-in zoom-in-75 fade-in duration-500 ease-out"
+      >
         {status === "confirm" && (
           <div className="p-6">
             <div className={`w-12 h-12 rounded-full flex items-center justify-center mb-4 mx-auto ${

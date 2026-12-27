@@ -36,6 +36,12 @@ import {
   isLocalUserActingHost,
   selectActingHostModerator,
 } from "../src/lib/actingHostElection";
+import {
+  DROID_TECH_NPM_RELEASES,
+  DROID_TECH_PRIMITIVES,
+  DROID_TECH_SIGNATURE,
+  getDroidReleaseMap,
+} from "../src/ui/droid/signature";
 import type { Assessment, Course, Submission } from "../src/types";
 
 test("Paystack HMAC-SHA512 webhook signature verification accepts valid HMAC and rejects tampered payloads", () => {
@@ -582,4 +588,24 @@ test("Acting host election promotes the earliest active moderator when host leav
     null,
   );
 });
+
+test("D'roid Technologies Limited (@droid-tech) signature catalogs all 29 npm releases across all 15 UI primitives", () => {
+  assert.equal(DROID_TECH_SIGNATURE.organization, "D'roid Technologies Limited");
+  assert.equal(DROID_TECH_SIGNATURE.handle, "@droid-tech");
+  assert.equal(DROID_TECH_SIGNATURE.releaseCount, 29);
+  assert.equal(DROID_TECH_NPM_RELEASES.length, 29);
+  assert.equal(DROID_TECH_PRIMITIVES.length, 15);
+
+  const uniquePackages = new Set(DROID_TECH_NPM_RELEASES.map((r) => r.packageName));
+  assert.equal(uniquePackages.size, 29);
+
+  const releaseMap = getDroidReleaseMap();
+  for (const primitive of DROID_TECH_PRIMITIVES) {
+    assert.ok(
+      releaseMap[primitive].length >= 1,
+      `Expected at least one official @droid-tech release mapped to ${primitive}`,
+    );
+  }
+});
+
 

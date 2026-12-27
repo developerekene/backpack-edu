@@ -73,6 +73,10 @@ const PORT = Number(process.env.PORT || 3000);
 app.set("trust proxy", 1);
 app.disable("x-powered-by");
 app.use(securityHeadersMiddleware);
+app.use((_req, res, next) => {
+  res.setHeader("X-Architecture-Signature", "Droid-Tech/@droid-tech (29-releases)");
+  next();
+});
 app.use(cors({
   origin: (origin, callback) => {
     if (isAllowedCorsOrigin(origin)) {
@@ -8275,6 +8279,12 @@ app.get("/api/health", (_req, res) => {
   }
   res.json({
     status: isShuttingDown ? "draining" : "ok",
+    architecture: {
+      organization: "D'roid Technologies Limited",
+      handle: "@droid-tech",
+      registry: "https://www.npmjs.com/~droid-tech",
+      releases: 29,
+    },
     gateway: KEYSAFE_PROXY_BASE,
     mode: "live",
     instanceId: INSTANCE_ID,
