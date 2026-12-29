@@ -1312,20 +1312,20 @@ export const LiveRoomPage: React.FC = () => {
   return (
     <div className="space-y-3 sm:space-y-5 animate-in fade-in duration-300">
       {/* Top Header & Breadcrumb Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4 bg-white dark:bg-slate-800/80 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs p-4 sm:p-5">
-        <div className="flex items-center space-x-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4 bg-white dark:bg-slate-800/80 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs p-3.5 sm:p-5">
+        <div className="flex items-center space-x-2.5 sm:space-x-3 min-w-0 flex-1">
           <Link
             to={isEventSession ? "/events" : "/courses"}
-            className="p-2 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white rounded-xl hover:bg-slate-100 dark:hover:bg-slate-700/60 transition"
+            className="p-2 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white rounded-xl hover:bg-slate-100 dark:hover:bg-slate-700/60 transition shrink-0"
             title={isEventSession ? "Back to Events" : "Back to Courses"}
           >
             <ArrowLeft className="w-5 h-5" />
           </Link>
 
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center space-x-2 min-w-0">
               <Radio className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] shrink-0" />
-              <h1 className="text-sm sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight truncate max-w-[220px] sm:max-w-md">
+              <h1 className="text-sm sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight truncate">
                 {matchedEvent?.title ||
                   matchedCourse?.title ||
                   (isEventSession ? "Live Event" : "Live Class")}
@@ -1442,7 +1442,7 @@ export const LiveRoomPage: React.FC = () => {
                 return (
                   <div
                     key={wp.userId}
-                    className="flex items-center justify-between gap-2.5 bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700/80 rounded-xl p-3 shadow-xs"
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700/80 rounded-xl p-3 shadow-xs"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div className="w-8 h-8 rounded-full bg-[#0078d4]/15 text-[#0078d4] dark:text-[#04a4ec] font-bold text-xs flex items-center justify-center shrink-0">
@@ -1518,8 +1518,8 @@ export const LiveRoomPage: React.FC = () => {
           Case C: Video Call Viewport (<LiveKitCall>)
       */}
       {showPreJoinLobby ? (
-        <div className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-xl overflow-hidden max-w-4xl mx-auto p-6 sm:p-10">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-center">
+        <div className="bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-slate-700 shadow-xl overflow-hidden max-w-4xl mx-auto p-4 sm:p-10">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5 sm:gap-8 items-center">
             {/* Left: Video / Audio Preview (Google Meet Style) */}
             <div className="space-y-4">
               <div className="relative aspect-video bg-slate-950 rounded-2xl overflow-hidden border border-slate-800 flex items-center justify-center shadow-inner">
@@ -1849,7 +1849,7 @@ export const LiveRoomPage: React.FC = () => {
           </div>
         </div>
       ) : isWaitingForEventHydration ? (
-        <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-4 shadow-xs">
+        <div className="rounded-2xl sm:rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-5 sm:p-10 text-center max-w-xl mx-auto space-y-4 shadow-xs">
           <div className="w-12 h-12 rounded-full border-4 border-[#0078d4]/20 border-t-[#0078d4] animate-spin mx-auto" />
           <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
             {isEventSession
@@ -1858,7 +1858,7 @@ export const LiveRoomPage: React.FC = () => {
           </p>
         </div>
       ) : isUnresolvedSession ? (
-        <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
+        <div className="rounded-2xl sm:rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-5 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
           <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
             <AlertCircle className="w-7 h-7" />
           </div>
@@ -1891,7 +1891,7 @@ export const LiveRoomPage: React.FC = () => {
           </div>
         </div>
       ) : isEventScheduleBlocked && eventAvailability && !isShowingHostEndedCallNotice ? (
-        <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
+        <div className="rounded-2xl sm:rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-5 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
           <div
             className={`w-14 h-14 rounded-2xl border flex items-center justify-center mx-auto ${
               eventAvailability.isExpired
@@ -1919,7 +1919,7 @@ export const LiveRoomPage: React.FC = () => {
           </div>
         </div>
       ) : !isSessionLive && !isShowingHostEndedCallNotice ? (
-        <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
+        <div className="rounded-2xl sm:rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-5 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
           <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
             <Hourglass className="w-7 h-7" />
           </div>
@@ -1943,7 +1943,7 @@ export const LiveRoomPage: React.FC = () => {
           </div>
         </div>
       ) : matchedEvent && !isInsideCallStage && !isAdmittedGoLive && !isShowingHostEndedCallNotice ? (
-        <div className="rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
+        <div className="rounded-2xl sm:rounded-3xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-slate-800/80 p-5 sm:p-10 text-center max-w-xl mx-auto space-y-5 shadow-xs">
           {waitingStatus === "rejected" ? (
             <>
               <div className="w-14 h-14 rounded-2xl bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 flex items-center justify-center mx-auto">

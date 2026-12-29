@@ -9095,13 +9095,13 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         ref={containerRef}
         data-bp-camera-view={cameraOrientation}
         className={`bg-slate-950 overflow-hidden shadow-2xl border border-slate-800 relative w-full flex flex-col transition-all duration-300 ${
-          isFullscreen ? 'fixed inset-0 z-[9999] w-screen h-[100dvh] rounded-none border-none' : 'rounded-2xl min-h-[460px]'
+          isFullscreen ? 'fixed inset-0 z-[9999] w-screen h-[100dvh] rounded-none border-none' : 'rounded-2xl min-h-[380px] sm:min-h-[460px]'
         }`}
         style={{ height: isFullscreen ? '100dvh' : '78dvh' }}
       >
-        {/* Clean Single-Row Top Bar */}
-        <div className="bg-slate-900/95 border-b border-slate-800 px-2.5 sm:px-3.5 h-11 flex items-center justify-between relative z-50 shrink-0 gap-2">
-          <div className="flex items-center space-x-2 min-w-0">
+        {/* Clean Responsive Top Bar */}
+        <div className="bg-slate-900/95 border-b border-slate-800 px-2.5 sm:px-3.5 min-h-[44px] py-1.5 flex flex-wrap sm:flex-nowrap items-center justify-between relative z-50 shrink-0 gap-1.5 sm:gap-2">
+          <div className="flex items-center space-x-2 min-w-0 flex-1">
             <button
               type="button"
               onClick={toggleFullscreen}
@@ -9114,7 +9114,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
               {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
             </button>
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-            <h3 className="font-bold text-white text-xs sm:text-sm truncate max-w-[130px] sm:max-w-xs" title={sessionDisplayTitle}>
+            <h3 className="font-bold text-white text-xs sm:text-sm truncate min-w-0" title={sessionDisplayTitle}>
               {sessionDisplayTitle}
             </h3>
             <LiveElapsedTimer />
@@ -9470,7 +9470,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
 
             {/* Floating Live Captions Overlay */}
             {(showSubtitles || (translateToLang !== 'off' && Boolean(liveCaptionBanner))) && (
-              <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-30 pointer-events-none max-w-xl w-[92%] flex justify-center">
+              <div className="absolute bottom-24 sm:bottom-20 left-1/2 -translate-x-1/2 z-30 pointer-events-none max-w-xl w-[92%] flex justify-center">
                 <div className="bg-slate-950/90 backdrop-blur-md border border-slate-700/70 px-4 py-2 rounded-xl text-center shadow-2xl">
                   {liveCaptionBanner ? (
                     <p data-bp-live-caption="true" className="text-xs sm:text-sm text-white leading-snug">
@@ -9786,14 +9786,14 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
       ref={containerRef}
       data-bp-camera-view={cameraOrientation}
       className={`bg-slate-950 overflow-hidden shadow-2xl border border-slate-800 relative w-full flex flex-col transition-all duration-300 ${
-        isFullscreen ? 'fixed inset-0 z-[9999] w-screen h-[100dvh] rounded-none border-none' : 'rounded-2xl min-h-[460px]'
+        isFullscreen ? 'fixed inset-0 z-[9999] w-screen h-[100dvh] rounded-none border-none' : 'rounded-2xl min-h-[380px] sm:min-h-[460px]'
       }`}
       style={{ height: isFullscreen ? '100dvh' : '74dvh' }}
     >
       {/* Streamlined Responsive Top Bar */}
-      <div className="bg-slate-900/95 border-b border-slate-800 px-2.5 sm:px-3.5 h-11 flex items-center justify-between z-50 shrink-0 gap-2 relative">
+      <div className="bg-slate-900/95 border-b border-slate-800 px-2.5 sm:px-3.5 min-h-[44px] py-1.5 flex flex-wrap sm:flex-nowrap items-center justify-between z-50 shrink-0 gap-1.5 sm:gap-2 relative">
         {/* Left: Fullscreen toggle + Live indicator + truncated title + tabular timer */}
-        <div className="flex items-center space-x-2 min-w-0">
+        <div className="flex items-center space-x-2 min-w-0 flex-1">
           <button
             type="button"
             onClick={toggleFullscreen}
@@ -9806,7 +9806,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-          <h3 className="font-bold text-white text-xs sm:text-sm truncate max-w-[130px] sm:max-w-xs" title={sessionDisplayTitle}>
+          <h3 className="font-bold text-white text-xs sm:text-sm truncate min-w-0" title={sessionDisplayTitle}>
             {sessionDisplayTitle}
           </h3>
           <LiveElapsedTimer />

@@ -397,7 +397,7 @@ const MyCourses: React.FC = () => {
           )}
         </div>
 
-        <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-2xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/60 shadow-2xs">
+        <div className="w-full lg:w-auto flex flex-wrap items-center gap-1 p-1 rounded-2xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/60 shadow-2xs">
           {roleFilterTabs.map((tab) => (
             <button
               key={tab.id}
@@ -467,10 +467,10 @@ const MyCourses: React.FC = () => {
               return (
                 <div
                   key={course.id}
-                  className="bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 p-6 rounded-2xl sm:rounded-3xl flex flex-col justify-between space-y-4 shadow-xs"
+                  className="bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 p-4 sm:p-6 rounded-2xl sm:rounded-3xl flex flex-col justify-between space-y-4 shadow-xs"
                 >
                   <div>
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                       <Link
                         to={`/course/${course.id}`}
                         className="font-bold text-slate-900 dark:text-white text-base sm:text-lg truncate hover:text-[#0078d4] dark:hover:text-[#04a4ec] transition-colors"

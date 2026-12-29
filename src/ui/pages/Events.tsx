@@ -345,8 +345,8 @@ const Events: React.FC = () => {
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-2xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/60 shadow-2xs">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3">
+          <div className="w-full sm:w-auto inline-flex flex-wrap items-center gap-1 p-1 rounded-2xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/60 shadow-2xs">
             <button
               onClick={() => setFilter("all")}
               className={`px-3 py-1.5 rounded-xl text-xs font-semibold font-heading transition-all cursor-pointer ${
@@ -400,7 +400,7 @@ const Events: React.FC = () => {
           {canCreateEvent && (
             <button
               onClick={() => setShowCreate(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs sm:text-sm font-semibold font-heading transition shadow-xs hover:shadow-md cursor-pointer shrink-0"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs sm:text-sm font-semibold font-heading transition shadow-xs hover:shadow-md cursor-pointer shrink-0"
             >
               <Plus className="w-4 h-4" />
               <span>Create Event</span>
@@ -756,7 +756,7 @@ const Events: React.FC = () => {
                         </p>
                       )}
 
-                      <div className="pt-3 border-t border-slate-100 dark:border-slate-700/60 flex items-center justify-between gap-2.5">
+                      <div className="pt-3 border-t border-slate-100 dark:border-slate-700/60 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5">
                         {!isEventApproved(evt) && !isSuperAdmin ? (
                           <button
                             type="button"

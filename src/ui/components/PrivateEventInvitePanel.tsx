@@ -235,7 +235,7 @@ export const PrivateEventInvitePanel: React.FC<PrivateEventInvitePanelProps> = (
           </span>
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-col sm:flex-row gap-2">
           <div className="relative flex-1">
             <input
               type="email"
