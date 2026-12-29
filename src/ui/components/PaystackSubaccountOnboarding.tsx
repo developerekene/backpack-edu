@@ -14,7 +14,6 @@ import {
   Building2,
   Search,
   ChevronDown,
-  Trash2,
 } from "lucide-react";
 import { PaystackSubaccount } from "../../types";
 import { ProviderRevenueBreakdownVisualizer } from "./ProviderRevenueBreakdownVisualizer";
@@ -29,7 +28,7 @@ import {
 
 export const PaystackSubaccountOnboarding: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const { currentUser, updateCurrentUser } = useAuth();
-  const { organizations, updateOrganization, deletePaystackSubaccount } = useAppContext();
+  const { organizations, updateOrganization } = useAppContext();
 
   // Determine current provider entity (Organization or Instructor)
   const isOrg = currentUser?.role === "organization";
@@ -40,11 +39,9 @@ export const PaystackSubaccountOnboarding: React.FC<{ onClose?: () => void }> = 
     : null;
 
   const [savedSubaccount, setSavedSubaccount] = useState<PaystackSubaccount | undefined>(undefined);
-  const [deletedLocally, setDeletedLocally] = useState(false);
 
-  const currentSubaccount = deletedLocally
-    ? undefined
-    : (savedSubaccount || myOrg?.paystackSubaccount || currentUser?.paystackSubaccount);
+  const currentSubaccount =
+    savedSubaccount || myOrg?.paystackSubaccount || currentUser?.paystackSubaccount;
 
   const [isEditing, setIsEditing] = useState(!currentSubaccount);
   const [bankSearch, setBankSearch] = useState("");
@@ -97,46 +94,6 @@ export const PaystackSubaccountOnboarding: React.FC<{ onClose?: () => void }> = 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     details?: any;
   } | null>(null);
-
-  const [deletingSubaccount, setDeletingSubaccount] = useState(false);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-
-  // Permanently delete/disconnect subaccount from frontend, Firestore, split configs, and deactivate in gateway via KeySafe
-  const handleDeleteSubaccount = async () => {
-    if (!currentSubaccount?.subaccount_code) return;
-    setDeletingSubaccount(true);
-    setSubaccountError("");
-    setSuccessMessage("");
-
-    try {
-      const targetOwnerId = isOrg && myOrg ? myOrg.ownerId || myOrg.id : currentUser?.id;
-      const result = await deletePaystackSubaccount(
-        currentSubaccount.subaccount_code,
-        targetOwnerId,
-      );
-
-      if (currentUser) {
-        await updateCurrentUser({ paystackSubaccount: null as unknown as undefined });
-      }
-
-      setDeletedLocally(true);
-      setSavedSubaccount(undefined);
-      setSelectedBankCode("");
-      setSelectedBankName("");
-      setAccountNumber("");
-      setResolvedAccountName("");
-      setLiveVerificationNotice(null);
-      setShowDeleteConfirm(false);
-      setIsEditing(true);
-      setSuccessMessage(
-        result.message || "Payout bank account permanently removed.",
-      );
-    } catch {
-      setSubaccountError("Failed to remove payout bank account. Please try again.");
-    } finally {
-      setDeletingSubaccount(false);
-    }
-  };
 
   // Verify Live Status of Payout Bank Account
   const handleVerifyLiveStatus = async (codeToVerify?: string) => {
@@ -281,7 +238,7 @@ export const PaystackSubaccountOnboarding: React.FC<{ onClose?: () => void }> = 
       return;
     }
     if (!businessName.trim()) {
-      setSubaccountError("Business / Organization / Provider name is required.");
+      setSubaccountError("Business / Organisation / Provider name is required.");
       setSubmitting(false);
       return;
     }
@@ -334,7 +291,6 @@ export const PaystackSubaccountOnboarding: React.FC<{ onClose?: () => void }> = 
           updatedAt: new Date().toISOString(),
         };
 
-        setDeletedLocally(false);
         setSavedSubaccount(newSubaccountData);
 
         if (isOrg && myOrg) {
@@ -466,48 +422,8 @@ export const PaystackSubaccountOnboarding: React.FC<{ onClose?: () => void }> = 
                 >
                   Edit Bank Details
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowDeleteConfirm(true)}
-                  disabled={deletingSubaccount}
-                  className="px-3.5 py-2 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Remove Bank Account</span>
-                </button>
               </div>
             </div>
-
-            {/* Delete Confirmation Banner */}
-            {showDeleteConfirm && (
-              <div className="mt-4 p-4 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="text-xs text-rose-800 dark:text-rose-200">
-                  <p className="font-bold">Remove this payout bank account?</p>
-                  <p className="mt-0.5 text-rose-700 dark:text-rose-300">
-                    This will disconnect this bank account from your profile. You can connect another bank account anytime.
-                  </p>
-                </div>
-                <div className="flex items-center space-x-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setShowDeleteConfirm(false)}
-                    disabled={deletingSubaccount}
-                    className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDeleteSubaccount}
-                    disabled={deletingSubaccount}
-                    className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-                  >
-                    {deletingSubaccount ? "Deleting..." : "Confirm Delete"}
-                  </button>
-                </div>
-              </div>
-            )}
 
             {/* Live Verification Notice */}
             <div className="mt-4 pt-4 border-t border-emerald-200/60 dark:border-emerald-800/40">
@@ -529,7 +445,7 @@ export const PaystackSubaccountOnboarding: React.FC<{ onClose?: () => void }> = 
                 <div className="flex items-center space-x-2 text-xs text-emerald-800 dark:text-emerald-300">
                   <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                   <span>
-                    Automated Split Payouts Active: 100% of your listed tuition settles directly into your bank account. The 15% platform fee absorbs all payment gateway processing fees so your tuition payout is 100% intact.
+                    Direct Bank Payouts Active: 100% of your listed tuition settles directly into your bank account. The 15% platform fee covers all payment processing charges so your tuition payout arrives intact.
                   </span>
                 </div>
               )}
@@ -553,7 +469,7 @@ export const PaystackSubaccountOnboarding: React.FC<{ onClose?: () => void }> = 
               {/* Business / Organization Name */}
               <div className="md:col-span-2">
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Business / Organization / Provider Name <span className="text-red-500">*</span>
+                  Business / Organisation / Provider Name <span className="text-red-500">*</span>
                 </label>
                 <input
                   type="text"

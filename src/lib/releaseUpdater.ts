@@ -1,3 +1,5 @@
+declare const __APP_BUILD_ID__: string | undefined;
+
 const RUNNING_BUILD_ID =
   typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : '';
 
@@ -9,7 +11,7 @@ const MIN_GAP_MS = 10_000;
 let isReloading = false;
 
 const clearBrowserCachesAndReload = async (nextBuildId?: string) => {
-  if (typeof window === 'undefined' || isReloading) return;
+  if (typeof window === 'undefined' || isReloading || isLiveCallCurrentlyActive()) return;
 
   try {
     if (nextBuildId) {
@@ -52,8 +54,20 @@ const clearBrowserCachesAndReload = async (nextBuildId?: string) => {
   }
 };
 
+const isLiveCallCurrentlyActive = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const win = window as unknown as { __BP_ACTIVE_LIVE_CALL__?: boolean };
+  if (win.__BP_ACTIVE_LIVE_CALL__) return true;
+  try {
+    if (window.location.pathname.startsWith('/live')) return true;
+  } catch {
+    /* ignore */
+  }
+  return false;
+};
+
 export const checkForNewRelease = async (force = false): Promise<void> => {
-  if (typeof window === 'undefined' || !RUNNING_BUILD_ID || isReloading) return;
+  if (typeof window === 'undefined' || !RUNNING_BUILD_ID || isReloading || isLiveCallCurrentlyActive()) return;
 
   try {
     const now = Date.now();
@@ -116,6 +130,7 @@ export const initReleaseAutoReload = (): (() => void) => {
   };
 
   const handlePreloadError = () => {
+    if (isLiveCallCurrentlyActive()) return;
     void clearBrowserCachesAndReload(`chunk_${Date.now().toString(36)}`);
   };
 

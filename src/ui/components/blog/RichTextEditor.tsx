@@ -15,6 +15,15 @@ import {
   FileUp,
 } from "lucide-react";
 
+import { isSafeBlogUrl, sanitizeBlogHtml } from "../../../lib/blogStore";
+
+const escapePlainText = (text: string): string =>
+  text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
 interface RichTextEditorProps {
   value: string;
   onChange: (html: string) => void;
@@ -37,8 +46,9 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       isInternalChange.current = false;
       return;
     }
-    if (el.innerHTML !== value) {
-      el.innerHTML = value || "";
+    const safeHtml = sanitizeBlogHtml(value || "");
+    if (el.innerHTML !== safeHtml) {
+      el.innerHTML = safeHtml;
     }
   }, [value]);
 
@@ -46,7 +56,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     const el = editorRef.current;
     if (!el) return;
     isInternalChange.current = true;
-    onChange(el.innerHTML);
+    onChange(sanitizeBlogHtml(el.innerHTML));
   };
 
   const exec = (command: string, commandValue?: string) => {
@@ -58,8 +68,14 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   const handleInsertLink = () => {
     const url = window.prompt("Enter link URL (https://...):");
     if (!url) return;
-    const clean = url.trim().startsWith("http") ? url.trim() : `https://${url.trim()}`;
-    exec("createLink", clean);
+    const trimmed = url.trim();
+    const candidate = /^https?:\/\//i.test(trimmed) || /^mailto:/i.test(trimmed)
+      ? trimmed
+      : trimmed.includes(":")
+        ? trimmed
+        : `https://${trimmed}`;
+    if (!isSafeBlogUrl(candidate, false)) return;
+    exec("createLink", candidate);
   };
 
   const handleImportTextDocument = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -70,7 +86,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       const text = String(reader.result || "");
       if (!text.trim()) return;
 
-      const html =
+      const rawHtml =
         file.name.toLowerCase().endsWith(".html") || file.name.toLowerCase().endsWith(".htm")
           ? text
           : text
@@ -80,19 +96,21 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
                 const isBullets = lines.every((l) => /^[-*•]\s+/.test(l.trim()));
                 if (isBullets) {
                   const items = lines
-                    .map((l) => `<li>${l.trim().replace(/^[-*•]\s+/, "")}</li>`)
+                    .map((l) => `<li>${escapePlainText(l.trim().replace(/^[-*•]\s+/, ""))}</li>`)
                     .join("");
                   return `<ul>${items}</ul>`;
                 }
                 if (lines.length === 1 && lines[0].startsWith("## ")) {
-                  return `<h2>${lines[0].slice(3)}</h2>`;
+                  return `<h2>${escapePlainText(lines[0].slice(3))}</h2>`;
                 }
                 if (lines.length === 1 && lines[0].startsWith("### ")) {
-                  return `<h3>${lines[0].slice(4)}</h3>`;
+                  return `<h3>${escapePlainText(lines[0].slice(4))}</h3>`;
                 }
-                return `<p>${lines.join("<br/>")}</p>`;
+                return `<p>${lines.map(escapePlainText).join("<br/>")}</p>`;
               })
               .join("");
+
+      const html = sanitizeBlogHtml(rawHtml);
 
       const el = editorRef.current;
       if (el) {

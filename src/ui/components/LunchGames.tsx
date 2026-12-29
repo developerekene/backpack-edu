@@ -32,11 +32,11 @@ interface Card {
 
 const CARD_ICONS = [
   { icon: "🎒", label: "Backpack" },
-  { icon: "🚀", label: "Launch Box" },
+  { icon: "🍱", label: "Lunch Box" },
   { icon: "📚", label: "Notebook" },
   { icon: "🍎", label: "Fresh Apple" },
   { icon: "🎓", label: "Graduation Cap" },
-  { icon: "🌍", label: "Global Reach" },
+  { icon: "🌍", label: "World Atlas" },
   { icon: "⚡", label: "Brain Power" },
   { icon: "💡", label: "Bright Idea" },
 ];
@@ -398,11 +398,11 @@ export const LunchGames = () => {
             </span>
           </div>
           <h2 className="text-2xl font-bold text-slate-900 dark:text-white">
-            Launch Box & Casual Games
+            Lunch Box & Casual Games
           </h2>
           <p className="text-slate-600 dark:text-slate-400 text-sm mt-1">
-            Take a well-deserved mental break. Watch AdMob & AdSense videos to
-            earn points, power up casual games, and claim reward passes.
+            Take a well-deserved lunch break. Watch short sponsor videos to
+            earn points, play casual games, and claim reward passes.
           </p>
         </div>
 
@@ -413,7 +413,7 @@ export const LunchGames = () => {
           </div>
           <div>
             <span className="text-[10px] uppercase font-bold tracking-wider text-amber-700 dark:text-amber-300 block">
-              Launch Points Balance
+              Lunch Points Balance
             </span>
             <span className="text-xl font-black text-amber-900 dark:text-amber-200">
               {points.toLocaleString()}{" "}

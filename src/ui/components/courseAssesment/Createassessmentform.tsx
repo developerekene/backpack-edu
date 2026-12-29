@@ -865,7 +865,7 @@ export function CreateAssessmentForm({
           <div className="max-h-40 overflow-y-auto space-y-1 border border-slate-200 dark:border-slate-700 rounded-lg p-2">
             {orgMembers.length === 0 ? (
               <p className="text-xs text-slate-400 italic px-1">
-                No students found in this organization.
+                No students found in this organisation.
               </p>
             ) : (
               orgMembers.map((m) => {

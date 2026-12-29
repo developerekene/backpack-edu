@@ -124,7 +124,7 @@ ${student.rating ? `• Rating: ${student.rating}.` : ""}
 ${student.lichess ? `• Username: ${student.lichess}.` : ""}
 ${student.age ? `• Age: ${student.age}.` : ""}
 
-At Backpack & D'roid Technologies, we believe in learning, competing, and growing together. If you have any questions or need support, don't hesitate to reach out — we're here to help.`,
+At Backpack Inc., we believe in learning, competing, and growing together. If you have any questions or need support, don't hesitate to reach out — we're here to help.`,
         email: options.email,
         reference_number: finalRef,
         amount: `${options.currency || "NGN"} ${options.amount.toLocaleString()}`,
@@ -345,7 +345,7 @@ export const triggerPayrollPaystackCheckout = (options: PayrollPaystackCheckoutO
 
     // Send confirmation receipt email via EmailJS just like student tuition checkout
     try {
-      const orgName = options.organizationName || "Organization";
+      const orgName = options.organizationName || "Organisation";
       const periodLabel = options.payPeriod || "Payroll Run";
       const staffCount = options.recipientCount || 1;
 

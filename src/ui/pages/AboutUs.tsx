@@ -1,4 +1,4 @@
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import {
   ArrowRight,
   GraduationCap,
@@ -19,9 +19,15 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Presentation,
+  LayoutGrid,
+  MapPin,
+  Mail,
+  FileText,
 } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import Footer from "../components/Footer";
+import { BACKPACK_FEATURES_GUIDE } from "../../data/backpackFeaturesGuide";
 
 interface DeveloperProfile {
   name: string;
@@ -53,7 +59,7 @@ const DEVELOPERS: DeveloperProfile[] = [
     initials: "OO",
     image:
       "https://media.licdn.com/dms/image/v2/D4E03AQEOPrCW2KTHrw/profile-displayphoto-shrink_800_800/profile-displayphoto-shrink_800_800/0/1729331170966?e=1789603200&v=beta&t=F83iBZgBuT6rjLGAyrkOEx9BOU-tRJaSRSVf7gHz5cg",
-    bio: "Engineering intelligent automated grading models, classroom telemetry, and conversational learning assistants.",
+    bio: "Engineering intelligent automated grading models, classroom insights, and learning tools.",
     focus: "Intelligent Systems",
     icon: Sparkles,
   },
@@ -92,10 +98,46 @@ const DEVELOPERS: DeveloperProfile[] = [
   },
 ];
 
+type HowItWorksTab = "guides" | "features";
+
 const AboutUs: React.FC = () => {
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
   const carouselRef = useRef<HTMLDivElement>(null);
   const [carouselIndex, setCarouselIndex] = useState(0);
   const [imageError, setImageError] = useState<Record<string, boolean>>({});
+  const urlTab: HowItWorksTab =
+    searchParams.get("tab") === "features" ? "features" : "guides";
+  const [tabOverride, setTabOverride] = useState<{
+    key: string;
+    tab: HowItWorksTab;
+  } | null>(null);
+  const activeHowItWorksTab: HowItWorksTab =
+    tabOverride?.key === location.key ? tabOverride.tab : urlTab;
+
+  const handleSelectHowItWorksTab = (tab: HowItWorksTab) => {
+    setTabOverride({ key: location.key, tab });
+    const url = new URL(window.location.href);
+    if (tab === "features") {
+      url.searchParams.set("tab", "features");
+    } else {
+      url.searchParams.delete("tab");
+    }
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${url.pathname}${url.search}${url.hash}`,
+    );
+  };
+
+  useEffect(() => {
+    if (location.hash === "#how-it-works") {
+      const el = document.getElementById("how-it-works");
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }
+  }, [location.hash]);
 
   const scrollToIndex = (index: number) => {
     if (!carouselRef.current) return;
@@ -166,7 +208,7 @@ const AboutUs: React.FC = () => {
               </h1>
 
               <p className="text-sm sm:text-lg md:text-xl text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl mx-auto font-normal font-body px-2">
-                We are building modern technology infrastructure for African schools, universities, and vocational academies — making world-class education structured, accessible, and connected to direct regional tuition settlements.
+                We are building modern software for African schools, universities, and vocational academies — making structured education accessible and connected to direct regional tuition payouts.
               </p>
             </div>
 
@@ -223,7 +265,7 @@ const AboutUs: React.FC = () => {
                 </div>
                 <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">Real-Time Connection</h4>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                  Live interactive video classrooms with built-in attendance telemetry and recordings.
+                  Live interactive video classrooms with built-in attendance tracking and recordings.
                 </p>
               </div>
 
@@ -275,7 +317,7 @@ const AboutUs: React.FC = () => {
                 </h3>
 
                 <p className="mt-2.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-body">
-                  To simplify educational technology across Africa, allowing schools and educators to focus on teaching while providing students with modern tools, real-time telemetry, and verifiable credentials.
+                  To simplify educational technology across Africa, allowing schools and educators to focus on teaching while providing students with modern tools, real-time progress tracking, and verifiable credentials.
                 </p>
               </div>
 
@@ -323,7 +365,7 @@ const AboutUs: React.FC = () => {
                 </h3>
 
                 <p className="mt-2.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-body">
-                  We design directly for learners and teachers. Every button, schedule, and gradebook is optimized for low-bandwidth environments, accessible typography, and intuitive clarity.
+                  We design directly for learners and teachers. Every button, schedule, and gradebook is optimised for low-bandwidth environments, accessible typography, and intuitive clarity.
                 </p>
               </div>
 
@@ -355,7 +397,7 @@ const AboutUs: React.FC = () => {
               </h3>
 
               <p className="mt-4 text-xs sm:text-sm text-blue-50 leading-relaxed font-body">
-                Backpack unifies all vital academic tools: curriculum publishing, instructor onboarding, automated tuition disbursements, student cohort telemetry, and interactive video classrooms.
+                Backpack unifies all vital academic tools: curriculum publishing, instructor onboarding, automated tuition disbursements, student progress tracking, and interactive video classrooms.
               </p>
 
               <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -469,7 +511,7 @@ const AboutUs: React.FC = () => {
 
             <div className="mt-7 pt-4 border-t border-slate-100 dark:border-slate-700/60 flex items-center justify-between">
               <span className="text-xs text-slate-500 dark:text-slate-400 font-body">
-                Ready to modernize your academy?
+                Ready to modernise your academy?
               </span>
               <Link
                 to="/onboard"
@@ -483,7 +525,7 @@ const AboutUs: React.FC = () => {
         </section>
 
         {/* ======================================================== */}
-        {/* 4. USER GUIDES (For Institutions & Students)              */}
+        {/* 4. USER GUIDES (Institutions, Instructors, Students & Features) */}
         {/* ======================================================== */}
         <section id="how-it-works" className="space-y-8 scroll-mt-24">
           <div className="text-center max-w-2xl mx-auto space-y-2">
@@ -494,185 +536,370 @@ const AboutUs: React.FC = () => {
               How to Use Backpack
             </h2>
             <p className="mt-2 text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-body">
-              Straightforward step-by-step guidance tailored for organizations, instructors, and learners.
+              Straightforward step-by-step guidance tailored for organisations, instructors, and learners.
             </p>
+
+            {/* User Guides / Features Tab Switcher */}
+            <div className="pt-4 flex justify-center w-full">
+              <div
+                role="tablist"
+                aria-label="How to use Backpack sections"
+                className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xs font-heading"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeHowItWorksTab === "guides"}
+                  onClick={() => handleSelectHowItWorksTab("guides")}
+                  className={`flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap shrink-0 min-h-[40px] ${
+                    activeHowItWorksTab === "guides"
+                      ? "bg-[#0078d4] text-white shadow-xs font-bold"
+                      : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                  }`}
+                >
+                  <Users className="w-4 h-4 shrink-0" />
+                  <span>User Guides</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeHowItWorksTab === "features"}
+                  onClick={() => handleSelectHowItWorksTab("features")}
+                  className={`flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap shrink-0 min-h-[40px] ${
+                    activeHowItWorksTab === "features"
+                      ? "bg-[#0078d4] text-white shadow-xs font-bold"
+                      : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                  }`}
+                >
+                  <LayoutGrid className="w-4 h-4 shrink-0" />
+                  <span>Features</span>
+                </button>
+              </div>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-            {/* Organisation / Instructor Guide */}
+          {activeHowItWorksTab === "guides" ? (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+              {/* Institution Guide */}
+              <div className="bg-white dark:bg-slate-800/90 rounded-3xl p-7 sm:p-9 border border-slate-200/90 dark:border-slate-700/70 shadow-xs flex flex-col justify-between gap-6">
+                <div>
+                  <div className="flex items-center gap-3.5 border-b border-slate-100 dark:border-slate-700/60 pb-5">
+                    <div className="w-12 h-12 rounded-2xl bg-[#d6e9f8]/70 dark:bg-[#0f2231] border border-[#0078d4]/20 flex items-center justify-center text-[#0078d4] dark:text-[#04a4ec] shrink-0">
+                      <Building2 className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <h3 className="text-lg sm:text-xl font-bold font-heading text-slate-900 dark:text-white">
+                        For Institutions
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 font-body">
+                        Publish curriculums, receive tuition payouts, and lead cohorts
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-4 pt-4">
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-7 h-7 rounded-full bg-[#0078d4] text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
+                        1
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                          Register &amp; Complete Academy Profile
+                        </h4>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
+                          Sign up for an institutional account, upload your logo, configure your school branding, and draft your bio.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-7 h-7 rounded-full bg-[#0078d4] text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
+                        2
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                          Connect Direct Bank Payout Account
+                        </h4>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
+                          Navigate to Settings &gt; Payouts. Enter your bank details to receive 100% of your tuition fees straight into your school bank account.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-7 h-7 rounded-full bg-[#0078d4] text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
+                        3
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                          Publish Courses &amp; Define Tuition Pricing
+                        </h4>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
+                          Upload modules, assign instructors, and set flexible payment options (single upfront or flexible instalment plans).
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-7 h-7 rounded-full bg-[#0078d4] text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
+                        4
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                          Host Live Video Classes &amp; Track Telemetry
+                        </h4>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
+                          Run interactive live HD lectures with auto-attendance, utilise grading rubrics, and track cohort progress in real time.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-700/60">
+                  <Link
+                    to="/onboard"
+                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs sm:text-sm font-semibold font-heading transition shadow-xs hover:shadow-md cursor-pointer"
+                  >
+                    <span>Register Your Institution</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </Link>
+                </div>
+              </div>
+
+              {/* Instructor Guide */}
+              <div className="bg-white dark:bg-slate-800/90 rounded-3xl p-7 sm:p-9 border border-slate-200/90 dark:border-slate-700/70 shadow-xs flex flex-col justify-between gap-6">
+                <div>
+                  <div className="flex items-center gap-3.5 border-b border-slate-100 dark:border-slate-700/60 pb-5">
+                    <div className="w-12 h-12 rounded-2xl bg-amber-50 dark:bg-[#261e0e] border border-amber-200 dark:border-amber-800/60 flex items-center justify-center text-amber-600 dark:text-amber-400 shrink-0">
+                      <Presentation className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <h3 className="text-lg sm:text-xl font-bold font-heading text-slate-900 dark:text-white">
+                        For Instructors &amp; Faculty
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 font-body">
+                        Join partner institutions, teach live, and manage faculty workflows
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-4 pt-4">
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-7 h-7 rounded-full bg-amber-600 text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
+                        1
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                          Create Your Account &amp; Join Institutions
+                        </h4>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
+                          Register as an instructor, complete your profile with your CV and credentials, and accept faculty invitations from partner institutions.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-7 h-7 rounded-full bg-amber-600 text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
+                        2
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                          Connect Payout Account for Direct Salaries
+                        </h4>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
+                          Link your bank payout details in Settings to receive direct salary disbursements from your institution and download official PDF payslips.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-7 h-7 rounded-full bg-amber-600 text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
+                        3
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                          Manage Courses, Live Events &amp; Journal Posts
+                        </h4>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
+                          Lead assigned course modules and live classes, host public or private live events anytime, and publish educational articles on the Backpack Journal.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-7 h-7 rounded-full bg-amber-600 text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
+                        4
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                          Log Duty, Track Attendance &amp; Grade Assessments
+                        </h4>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
+                          Submit daily faculty duty check-ins, monitor attendance, class engagement and student progress in real time, and create or grade proctored assessments.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-700/60">
+                  <Link
+                    to="/events"
+                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold font-heading transition shadow-xs hover:shadow-md cursor-pointer"
+                  >
+                    <span>Create Public &amp; Private Events</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </Link>
+                </div>
+              </div>
+
+              {/* Student Guide */}
+              <div className="bg-white dark:bg-slate-800/90 rounded-3xl p-7 sm:p-9 border border-slate-200/90 dark:border-slate-700/70 shadow-xs flex flex-col justify-between gap-6">
+                <div>
+                  <div className="flex items-center gap-3.5 border-b border-slate-100 dark:border-slate-700/60 pb-5">
+                    <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-[#0d2618] border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
+                      <GraduationCap className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <h3 className="text-lg sm:text-xl font-bold font-heading text-slate-900 dark:text-white">
+                        For Students &amp; Learners
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 font-body">
+                        Discover programmes, enrol safely, and attend live lectures
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-4 pt-4">
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-7 h-7 rounded-full bg-emerald-600 text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
+                        1
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                          Create Your Free Student Profile
+                        </h4>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
+                          Register with your email, set your academic interests, and configure your personalised student dashboard.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-7 h-7 rounded-full bg-emerald-600 text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
+                        2
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                          Explore Curriculums &amp; Vocational Scholarships
+                        </h4>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
+                          Browse accredited university and vocational courses, review lesson plans, and apply for 100% tuition-waiver non-profit programmes.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-7 h-7 rounded-full bg-emerald-600 text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
+                        3
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                          Secure Multi-Currency Checkout
+                        </h4>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
+                          Pay tuition in regional currencies (NGN, GHS, KES) through instant one-time or instalment milestone options.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-7 h-7 rounded-full bg-emerald-600 text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
+                        4
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                          Enter Classrooms &amp; Earn Credentials
+                        </h4>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
+                          Join live video sessions, submit graded projects, collaborate with peers, and obtain verifiable digital certificates.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-700/60">
+                  <Link
+                    to="/explore"
+                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 text-xs sm:text-sm font-semibold font-heading transition shadow-xs cursor-pointer"
+                  >
+                    <span>Browse Course Catalogue</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </Link>
+                </div>
+              </div>
+            </div>
+          ) : (
+            /* Features Card matching exact Institutions & Students card style */
             <div className="bg-white dark:bg-slate-800/90 rounded-3xl p-7 sm:p-9 border border-slate-200/90 dark:border-slate-700/70 shadow-xs flex flex-col justify-between gap-6">
               <div>
                 <div className="flex items-center gap-3.5 border-b border-slate-100 dark:border-slate-700/60 pb-5">
                   <div className="w-12 h-12 rounded-2xl bg-[#d6e9f8]/70 dark:bg-[#0f2231] border border-[#0078d4]/20 flex items-center justify-center text-[#0078d4] dark:text-[#04a4ec] shrink-0">
-                    <Building2 className="w-6 h-6" />
+                    <LayoutGrid className="w-6 h-6" />
                   </div>
                   <div>
                     <h3 className="text-lg sm:text-xl font-bold font-heading text-slate-900 dark:text-white">
-                      For Institutions &amp; Educators
+                      All Backpack Features
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400 font-body">
-                      Publish curriculums, receive tuition payouts, and lead cohorts
+                      Click any feature below to open a full description of all its functionalities
                     </p>
                   </div>
                 </div>
 
-                <div className="space-y-4 pt-4">
-                  <div className="flex items-start gap-3.5">
-                    <div className="w-7 h-7 rounded-full bg-[#0078d4] text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
-                      1
-                    </div>
-                    <div>
-                      <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
-                        Register &amp; Complete Academy Profile
-                      </h4>
-                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                        Sign up for an institutional account, upload your logo, configure your school branding, and draft your bio.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-start gap-3.5">
-                    <div className="w-7 h-7 rounded-full bg-[#0078d4] text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
-                      2
-                    </div>
-                    <div>
-                      <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
-                        Connect Direct Bank Payout Account
-                      </h4>
-                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                        Navigate to Settings &gt; Payouts. Enter your bank details to receive 100% of your tuition fees straight into your school bank account.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-start gap-3.5">
-                    <div className="w-7 h-7 rounded-full bg-[#0078d4] text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
-                      3
-                    </div>
-                    <div>
-                      <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
-                        Publish Courses &amp; Define Tuition Pricing
-                      </h4>
-                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                        Upload modules, assign instructors, and set flexible payment options (single upfront or installment milestone splits).
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-start gap-3.5">
-                    <div className="w-7 h-7 rounded-full bg-[#0078d4] text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
-                      4
-                    </div>
-                    <div>
-                      <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
-                        Host Live Video Classes &amp; Track Telemetry
-                      </h4>
-                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                        Run interactive live HD lectures with auto-attendance, utilize grading rubrics, and track cohort progress in real time.
-                      </p>
-                    </div>
-                  </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-2 pt-4">
+                  {BACKPACK_FEATURES_GUIDE.map((feature, index) => (
+                    <Link
+                      key={feature.slug}
+                      to={`/about-us/features/${feature.slug}`}
+                      className="group flex items-start gap-3.5 p-3 -mx-2 rounded-2xl hover:bg-slate-50 dark:hover:bg-slate-900/60 transition-colors cursor-pointer"
+                    >
+                      <div className="w-7 h-7 rounded-full bg-[#0078d4] text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs tabular-nums">
+                        {index + 1}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white group-hover:text-[#0078d4] dark:group-hover:text-[#04a4ec] transition-colors">
+                            {feature.title}
+                          </h4>
+                          <ArrowRight className="w-4 h-4 shrink-0 text-slate-400 group-hover:text-[#0078d4] dark:group-hover:text-[#04a4ec] group-hover:translate-x-0.5 transition-all" />
+                        </div>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
+                          {feature.shortDescription}
+                        </p>
+                      </div>
+                    </Link>
+                  ))}
                 </div>
               </div>
 
-              <div className="pt-4 border-t border-slate-100 dark:border-slate-700/60">
-                <Link
-                  to="/onboard"
-                  className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs sm:text-sm font-semibold font-heading transition shadow-xs hover:shadow-md cursor-pointer"
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-700/60 flex flex-col sm:flex-row items-center justify-between gap-3">
+                <span className="text-xs text-slate-500 dark:text-slate-400 font-body tabular-nums">
+                  {BACKPACK_FEATURES_GUIDE.length} built-in features — select any item above for the full functionality breakdown.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleSelectHowItWorksTab("guides")}
+                  className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold font-heading text-[#0078d4] dark:text-[#04a4ec] hover:underline cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <span>Register Your Institution</span>
+                  <span>View Role User Guides</span>
                   <ArrowRight className="w-4 h-4" />
-                </Link>
+                </button>
               </div>
             </div>
-
-            {/* Student Guide */}
-            <div className="bg-white dark:bg-slate-800/90 rounded-3xl p-7 sm:p-9 border border-slate-200/90 dark:border-slate-700/70 shadow-xs flex flex-col justify-between gap-6">
-              <div>
-                <div className="flex items-center gap-3.5 border-b border-slate-100 dark:border-slate-700/60 pb-5">
-                  <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-[#0d2618] border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
-                    <GraduationCap className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <h3 className="text-lg sm:text-xl font-bold font-heading text-slate-900 dark:text-white">
-                      For Students &amp; Learners
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 font-body">
-                      Discover programs, enroll safely, and attend live lectures
-                    </p>
-                  </div>
-                </div>
-
-                <div className="space-y-4 pt-4">
-                  <div className="flex items-start gap-3.5">
-                    <div className="w-7 h-7 rounded-full bg-emerald-600 text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
-                      1
-                    </div>
-                    <div>
-                      <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
-                        Create Your Free Student Profile
-                      </h4>
-                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                        Register with your email, set your academic interests, and configure your personalized student dashboard.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-start gap-3.5">
-                    <div className="w-7 h-7 rounded-full bg-emerald-600 text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
-                      2
-                    </div>
-                    <div>
-                      <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
-                        Explore Curriculums &amp; Vocational Scholarships
-                      </h4>
-                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                        Browse accredited university and vocational courses, review lesson plans, and apply for 100% tuition-waiver non-profit programs.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-start gap-3.5">
-                    <div className="w-7 h-7 rounded-full bg-emerald-600 text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
-                      3
-                    </div>
-                    <div>
-                      <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
-                        Secure Multi-Currency Checkout
-                      </h4>
-                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                        Pay tuition in regional currencies (NGN, GHS, KES) through instant one-time or installment milestone options.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-start gap-3.5">
-                    <div className="w-7 h-7 rounded-full bg-emerald-600 text-white font-bold text-xs font-heading flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
-                      4
-                    </div>
-                    <div>
-                      <h4 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
-                        Enter Classrooms &amp; Earn Credentials
-                      </h4>
-                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-body leading-relaxed">
-                        Join live video sessions, submit graded projects, collaborate with peers, and obtain verifiable digital certificates.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="pt-4 border-t border-slate-100 dark:border-slate-700/60">
-                <Link
-                  to="/explore"
-                  className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 text-xs sm:text-sm font-semibold font-heading transition shadow-xs cursor-pointer"
-                >
-                  <span>Browse Course Catalog</span>
-                  <ArrowRight className="w-4 h-4" />
-                </Link>
-              </div>
-            </div>
-          </div>
+          )}
         </section>
 
         {/* ======================================================== */}
@@ -818,6 +1045,103 @@ const AboutUs: React.FC = () => {
               <span>Swipe or click arrows to explore the team</span>
               <span className="w-12 h-px bg-slate-200 dark:bg-slate-700" />
             </div>
+          </div>
+        </section>
+
+        {/* ======================================================== */}
+        {/* 5B. CORPORATE IDENTITY, REGISTRATION & EDITORIAL POLICY  */}
+        {/* ======================================================== */}
+        <section
+          id="corporate-identity"
+          className="scroll-mt-24 rounded-3xl border border-slate-200/90 dark:border-slate-700/70 bg-white dark:bg-slate-800/90 p-7 sm:p-10 shadow-xs space-y-6"
+        >
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-100 dark:border-slate-700/60 pb-5">
+            <div>
+              <span className="text-xs font-bold text-[#0078d4] dark:text-[#04a4ec] uppercase tracking-wider font-heading">
+                Corporate Identity &amp; Trust
+              </span>
+              <h2 className="mt-1 text-2xl sm:text-3xl font-bold font-heading text-slate-900 dark:text-white tracking-tight">
+                Organisation Details &amp; Editorial Standards
+              </h2>
+              <p className="mt-1.5 text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-body max-w-2xl">
+                Verifiable business registration information, physical office locations, and our editorial authorship standards for educational content published on Backpack.
+              </p>
+            </div>
+            <Link
+              to="/contact"
+              className="shrink-0 inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold font-heading text-[#0078d4] dark:text-[#04a4ec] hover:underline"
+            >
+              <span>Contact Our Team</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 text-xs sm:text-sm font-body text-slate-600 dark:text-slate-300">
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-100 dark:border-slate-800 p-5 space-y-2.5">
+              <div className="w-9 h-9 rounded-xl bg-[#d6e9f8]/70 dark:bg-[#0f2231] text-[#0078d4] dark:text-[#04a4ec] flex items-center justify-center">
+                <Building2 className="w-4 h-4" />
+              </div>
+              <h3 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                Registered Entity
+              </h3>
+              <p className="leading-relaxed">
+                <strong>Backpack Inc.</strong>, incorporated in the Federal Republic of Nigeria under the Corporate Affairs Commission (CAC) framework.
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Institutional verification &amp; compliance enquiries:{" "}
+                <a href="mailto:hello@backpack-edu.com" className="text-[#0078d4] dark:text-[#04a4ec] hover:underline font-medium">
+                  hello@backpack-edu.com
+                </a>
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-100 dark:border-slate-800 p-5 space-y-2.5">
+              <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                <MapPin className="w-4 h-4" />
+              </div>
+              <h3 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                Physical Office Address
+              </h3>
+              <p className="leading-relaxed">
+                <strong>Head Office:</strong> 17 Okokifor Street, off Okominor street, Niger cat., Ekpan, Warri, Delta State, Nigeria.
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                Support Hours: Mon – Fri, 8:00 AM – 6:00 PM WAT.
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-100 dark:border-slate-800 p-5 space-y-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+                <FileText className="w-4 h-4" />
+              </div>
+              <h3 className="text-sm font-bold font-heading text-slate-900 dark:text-white">
+                Editorial Authorship &amp; Review
+              </h3>
+              <p className="leading-relaxed">
+                Educational guides on Backpack Journal and our platform documentation are written by named Backpack engineers and subject-matter contributors, reviewed for factual accuracy, and dated with revision history.
+              </p>
+              <div className="flex flex-wrap gap-3 pt-1 text-xs font-semibold">
+                <Link to="/journal" className="text-[#0078d4] dark:text-[#04a4ec] hover:underline">
+                  Read Journal
+                </Link>
+                <Link to="/privacy" className="text-[#0078d4] dark:text-[#04a4ec] hover:underline">
+                  Privacy Policy
+                </Link>
+                <Link to="/terms" className="text-[#0078d4] dark:text-[#04a4ec] hover:underline">
+                  Terms of Service
+                </Link>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 text-xs text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1.5">
+              <Mail className="w-3.5 h-3.5 text-[#0078d4] dark:text-[#04a4ec]" />
+              Official Email: <strong className="text-slate-700 dark:text-slate-200">hello@backpack-edu.com</strong>
+            </span>
+            <Link to="/contact" className="text-[#0078d4] dark:text-[#04a4ec] font-semibold hover:underline">
+              Open Contact Page →
+            </Link>
           </div>
         </section>
 

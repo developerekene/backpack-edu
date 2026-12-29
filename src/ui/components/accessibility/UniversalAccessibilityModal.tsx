@@ -142,7 +142,7 @@ export const UniversalAccessibilityModal: React.FC = () => {
     {
       id: "visual_impairment",
       label: "Visual Impairment",
-      desc: "Low vision, photophobia, color blindness, or partial sight",
+      desc: "Low vision, photophobia, colour blindness, or partial sight",
     },
     {
       id: "hearing_impairment",
@@ -209,7 +209,7 @@ export const UniversalAccessibilityModal: React.FC = () => {
     },
     {
       id: "screen_reader_opt",
-      label: "Screen-Reader & High-Contrast Optimization",
+      label: "Screen-Reader & High-Contrast Optimisation",
     },
   ];
 
@@ -240,7 +240,7 @@ export const UniversalAccessibilityModal: React.FC = () => {
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Tailor typography, color filters, reading tools, and health
+                Tailor typography, colour filters, reading tools, and health
                 accommodations.
               </p>
             </div>
@@ -324,7 +324,7 @@ export const UniversalAccessibilityModal: React.FC = () => {
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-md">
-                    Optimizes letter weight, baseline spacing, and character
+                    Optimises letter weight, baseline spacing, and character
                     distinction to ease reading fatigue.
                   </p>
                 </div>
@@ -487,7 +487,7 @@ export const UniversalAccessibilityModal: React.FC = () => {
             <div className="space-y-6 animate-in fade-in duration-150">
               <div>
                 <h3 className="font-bold text-slate-900 dark:text-white text-sm">
-                  Eye-Strain Color Filter Overlays
+                  Eye-Strain Colour Filter Overlays
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   Applies full-screen clinical tint overlays designed to reduce
@@ -500,7 +500,7 @@ export const UniversalAccessibilityModal: React.FC = () => {
                   {
                     id: "none",
                     label: "No Filter (Normal)",
-                    desc: "Standard display colors",
+                    desc: "Standard display colours",
                     colorBox: "bg-slate-200 dark:bg-slate-700",
                   },
                   {

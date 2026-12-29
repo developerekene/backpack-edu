@@ -32,6 +32,7 @@ import {
   Users,
   MailCheck,
 } from "lucide-react";
+import Footer from "../components/Footer";
 
 /* ============================================================= */
 /* Types & Data                                                   */
@@ -68,7 +69,7 @@ const AUDIENCES: {
   { key: "all", label: "Everyone", icon: Users },
   { key: "students", label: "Students", icon: GraduationCap },
   { key: "instructors", label: "Instructors", icon: Presentation },
-  { key: "organizations", label: "Organizations", icon: Building2 },
+  { key: "organizations", label: "Organisations", icon: Building2 },
 ];
 
 const sections: PolicySection[] = [
@@ -81,7 +82,7 @@ const sections: PolicySection[] = [
     icon: FileText,
     audiences: [],
     intro:
-      "Backpack is an education technology platform that helps schools, academies, instructors, and students organize courses, track progress, run live classes, and manage learning — all in one place.",
+      "Backpack is an education technology platform that helps schools, academies, instructors, and students organise courses, track progress, run live classes, and manage learning — all in one place.",
     searchTerms: ["introduction", "welcome", "who we are", "about this policy"],
     blocks: [
       {
@@ -90,7 +91,7 @@ const sections: PolicySection[] = [
       },
       {
         type: "paragraph",
-        text: "The Policy applies to everyone who uses the Platform \u2014 students, instructors, parents and guardians, and the schools, academies, and organizations that sponsor learning. When an organization (such as a school or academy) invites you to a course, we may process your information on behalf of that organization. In those cases, your relationship with the organization, and its own privacy practices, may also apply.",
+        text: "The Policy applies to everyone who uses the Platform \u2014 students, instructors, parents and guardians, and the schools, academies, and organisations that sponsor learning. When an organisation (such as a school or academy) invites you to a course, we may process your information on behalf of that organisation. In those cases, your relationship with the organisation, and its own privacy practices, may also apply.",
       },
       {
         type: "list",
@@ -137,7 +138,7 @@ const sections: PolicySection[] = [
         type: "subsection",
         heading: "If you are a student",
         audience: "students",
-        text: "To deliver your courses we collect your enrollment details, guardian or parent contact information (when required for younger learners), course progress, quiz and assessment results, submitted assignments, certificates earned, and live-class attendance. If you take a proctored assessment, we may temporarily process camera, microphone, and screen information to protect academic integrity \u2014 you will always be told before a session is monitored.",
+        text: "To deliver your courses we collect your enrolment details, guardian or parent contact information (when required for younger learners), course progress, quiz and assessment results, submitted assignments, certificates earned, and live-class attendance. If you take a proctored assessment, we may temporarily process camera, microphone, and screen information to protect academic integrity \u2014 you will always be told before a session is monitored.",
       },
       {
         type: "subsection",
@@ -147,9 +148,9 @@ const sections: PolicySection[] = [
       },
       {
         type: "subsection",
-        heading: "If you are an organization",
+        heading: "If you are an organisation",
         audience: "organizations",
-        text: "To operate your programs, we collect your organization\u2019s name, registration and business details, administrator contact information, billing information, and the learner rosters you upload. We process this information to run your courses and to manage your subscription and payments.",
+        text: "To operate your programmes, we collect your organisation\u2019s name, registration and business details, administrator contact information, billing information, and the learner rosters you upload. We process this information to run your courses and to manage your subscription and payments.",
       },
       {
         type: "subsection",
@@ -164,7 +165,7 @@ const sections: PolicySection[] = [
       {
         type: "subsection",
         heading: "Live classes and communications",
-        text: "When you join a live class or group call, we may process audio and video through our video provider (such as LiveKit) to connect you with your instructor and classmates. We may also collect the content you share in course discussions and chat.",
+        text: "When you join a live class or group call, we process audio and video through our real-time video service to connect you with your instructor and classmates. We may also collect the content you share in course discussions and chat.",
       },
       {
         type: "table",
@@ -187,9 +188,9 @@ const sections: PolicySection[] = [
             "To publish and teach courses",
           ],
           [
-            "Organization and billing details",
-            "Organizations",
-            "To operate programs and billing",
+            "Organisation and billing details",
+            "Organisations",
+            "To operate programmes and billing",
           ],
           [
             "Device, browser, and usage data",
@@ -230,7 +231,7 @@ const sections: PolicySection[] = [
           "To deliver courses and track your learning progress, grades, and certificates.",
           "To process payments, refunds, and instructor payouts.",
           "To communicate with you \u2014 notifications, announcements, and important updates about your courses.",
-          "To personalize your experience and recommend relevant courses and content.",
+          "To personalise your experience and recommend relevant courses and content.",
           "To protect the integrity of assessments and prevent fraud or misuse of the Platform.",
           "To keep the Platform secure, investigate issues, and respond to support requests.",
           "To understand how the Platform is used and to improve features and performance.",
@@ -306,50 +307,67 @@ const sections: PolicySection[] = [
       {
         type: "list",
         items: [
-          "Service providers \u2014 trusted companies that help us run the Platform, such as payment processors, video and live-class infrastructure (LiveKit), hosting, and analytics providers.",
-          "Organizations that sponsor your course \u2014 if you enroll through a school or academy, that organization may see your progress and assessment results to support your learning.",
+          "Service providers \u2014 trusted companies that help us run the Platform, such as payment processors, live video infrastructure, hosting, and analytics providers.",
+          "Organisations that sponsor your course \u2014 if you enrol through a school or academy, that organisation may see your progress and assessment results to support your learning.",
           "With your consent \u2014 we share information when you have clearly asked us to.",
           "Legal and safety requirements \u2014 we may disclose information to comply with a legal obligation, protect the rights and safety of our users, or respond to valid legal requests.",
-          "Business transfers \u2014 if we merge with, are acquired by, or sell parts of the business, your information may be transferred to the new owner, who must honor this policy.",
+          "Business transfers \u2014 if we merge with, are acquired by, or sell parts of the business, your information may be transferred to the new owner, who must honour this policy.",
         ],
       },
       {
         type: "note",
         noteType: "warning",
-        text: "We may share aggregated or anonymized statistics (for example, \u201c12,000 learners completed a course this year\u201d) that cannot be used to identify any individual.",
+        text: "We may share aggregated or anonymised statistics (for example, \u201c12,000 learners completed a course this year\u201d) that cannot be used to identify any individual.",
       },
     ],
   },
 
   /* ----------------------------------------------------- */
-  /* 6. Cookies & Similar Technologies                     */
+  /* 6. Cookies, Advertising & Similar Technologies        */
   /* ----------------------------------------------------- */
   {
     id: "cookies",
-    title: "Cookies & Similar Technologies",
+    title: "Cookies, Advertising & Similar Technologies",
     icon: Cookie,
     audiences: [],
     intro:
-      "Cookies are small files stored on your device that help the Platform remember you and understand how it is used.",
+      "Cookies are small files stored on your device that help the Platform remember your preferences, measure reliability, and support advertising on our public informational pages.",
     searchTerms: [
       "tracking",
       "browser storage",
       "local storage",
       "preferences",
+      "advertising",
+      "adsense",
+      "google ads",
+      "doubleclick",
+      "opt out",
+      "third party vendors",
     ],
     blocks: [
       {
         type: "list",
         heading: "Types of cookies we use",
         items: [
-          "Essential cookies \u2014 required for the Platform to work, such as keeping you signed in.",
-          "Preference cookies \u2014 remember your theme (dark or light), language, and settings.",
-          "Analytics cookies \u2014 help us understand how users navigate the Platform so we can improve it.",
+          "Essential cookies \u2014 required for the Platform to work, such as authentication sessions and security tokens.",
+          "Preference cookies \u2014 remember your theme (dark or light), accessibility settings (OpenDyslexic font, text scaling, reading ruler), and language.",
+          "Analytics cookies \u2014 help us understand how visitors navigate public pages so we can improve educational guides and performance.",
+          "Advertising cookies (Public Informational Pages Only) \u2014 used by third-party advertising partners, including Google AdSense, on our public informational pages (such as our homepage, About Us, public course directory, and public Backpack Journal articles) to display relevant, non-intrusive ads.",
         ],
       },
       {
+        type: "subsection",
+        heading: "Google AdSense & Third-Party Advertising Disclosure",
+        text: "Third-party vendors, including Google, use cookies to serve ads based on a visitor\u2019s prior visits to Backpack or other websites on the Internet. Google\u2019s use of advertising cookies enables it and its partners to serve ads to users based on their visit to this site and/or other websites. You may opt out of personalised advertising at any time by visiting Google Ads Settings (https://www.google.com/settings/ads) or by opting out of third-party vendor cookies for personalised advertising at https://www.aboutads.info/choices/.",
+      },
+      {
+        type: "note",
+        noteType: "success",
+        text: "Zero Ads Inside Logged-In Classrooms: Advertising scripts and ad cookies are strictly restricted to public informational pages. We never load Google AdSense or serve third-party ads inside signed-in student dashboards, live video classrooms, proctored assessments, report-card portals, or school administration workspaces.",
+      },
+      {
         type: "paragraph",
-        text: "You can control or delete cookies through your browser settings. Please note that disabling essential cookies may prevent certain parts of the Platform from working as intended.",
+        text: "You can also control, restrict, or delete cookies at any time through your browser settings. Please note that disabling essential cookies may prevent signed-in features of the Platform from working as intended.",
       },
     ],
   },
@@ -378,7 +396,7 @@ const sections: PolicySection[] = [
           ],
           [
             "Course progress and records",
-            "While your account is active; longer if required by your organization",
+            "While your account is active; longer if required by your organisation",
             "To preserve academic records and certificates",
           ],
           [
@@ -400,7 +418,7 @@ const sections: PolicySection[] = [
       },
       {
         type: "paragraph",
-        text: "You can request deletion of your account and information at any time. When you do, we will remove or anonymize your personal information, except where we are required by law to keep certain records (such as financial records).",
+        text: "You can request deletion of your account and information at any time. When you do, we will remove or anonymise your personal information, except where we are required by law to keep certain records (such as financial records).",
       },
     ],
   },
@@ -414,7 +432,7 @@ const sections: PolicySection[] = [
     icon: UserCheck,
     audiences: [],
     intro:
-      "You are in control of your information. Depending on where you live, you may have the following rights, and we will honor them for all users.",
+      "You are in control of your information. Depending on where you live, you may have the following rights, and we will honour them for all users.",
     searchTerms: [
       "access",
       "correction",
@@ -440,9 +458,9 @@ const sections: PolicySection[] = [
       },
       {
         type: "subsection",
-        heading: "If an organization manages your learning",
+        heading: "If an organisation manages your learning",
         audience: "organizations",
-        text: "When a school or academy sponsors your course, that organization may act as the controller of your learner data. In that case, you may contact your organization directly to exercise your rights, and we will support the organization in responding to your request. Organizations may also request access to or correction of learner data on your behalf, subject to their own policies and applicable law.",
+        text: "When a school or academy sponsors your course, that organisation may act as the controller of your learner data. In that case, you may contact your organisation directly to exercise your rights, and we will support the organisation in responding to your request. Organisations may also request access to or correction of learner data on your behalf, subject to their own policies and applicable law.",
       },
       {
         type: "paragraph",
@@ -472,11 +490,11 @@ const sections: PolicySection[] = [
     blocks: [
       {
         type: "paragraph",
-        text: "The Platform is designed for learners of all ages within the programs of schools and academies. We do not knowingly collect personal information from children under the applicable minimum age (typically 13, or older where required by local law) without verifiable parental or guardian consent.",
+        text: "The Platform is designed for learners of all ages within the programmes of schools and academies. We do not knowingly collect personal information from children under the applicable minimum age (typically 13, or older where required by local law) without verifiable parental or guardian consent.",
       },
       {
         type: "paragraph",
-        text: "Where a child under the minimum age is enrolled, we collect only the information needed to deliver the learning program. Parents and guardians have the right to review their child\u2019s information, ask us to correct it, or request its deletion at any time by contacting us at hello@backpack-edu.com.",
+        text: "Where a child under the minimum age is enrolled, we collect only the information needed to deliver the learning programme. Parents and guardians have the right to review their child\u2019s information, ask us to correct it, or request its deletion at any time by contacting us at hello@backpack-edu.com.",
       },
       {
         type: "note",
@@ -511,7 +529,7 @@ const sections: PolicySection[] = [
           "Inform students and guardians about what you collect and why.",
           "Keep student grades, submissions, and personal details confidential.",
           "Do not share or export student personal data for unrelated purposes.",
-          "Follow your organization\u2019s data protection and safeguarding policies.",
+          "Follow your organisation\u2019s data protection and safeguarding policies.",
           "Use proctoring and monitoring features only where permitted and clearly announced.",
         ],
       },
@@ -527,11 +545,11 @@ const sections: PolicySection[] = [
   /* ----------------------------------------------------- */
   {
     id: "org-responsibilities",
-    title: "Organization Responsibilities",
+    title: "Organisation Responsibilities",
     icon: Building2,
     audiences: ["organizations"],
     intro:
-      "When your organization sponsors courses and manages learners through Backpack, you may act as the controller of learner data. We are here to support you.",
+      "When your organisation sponsors courses and manages learners through Backpack, you may act as the controller of learner data. We are here to support you.",
     searchTerms: [
       "school",
       "academy",
@@ -569,7 +587,7 @@ const sections: PolicySection[] = [
     icon: Lock,
     audiences: [],
     intro:
-      "We take the security of your information seriously and use appropriate technical and organizational measures to protect it.",
+      "We take the security of your information seriously and use appropriate technical and organisational measures to protect it.",
     searchTerms: [
       "encryption",
       "safe",
@@ -582,7 +600,7 @@ const sections: PolicySection[] = [
         type: "list",
         items: [
           "Encryption of data in transit and at rest.",
-          "Secure, role-based access controls so only authorized people reach your data.",
+          "Secure, role-based access controls so only authorised people reach your data.",
           "Continuous monitoring for suspicious activity and threats.",
           "Regular security reviews and updates of our systems and dependencies.",
           "Careful vetting of any third-party provider that touches your data.",
@@ -605,11 +623,11 @@ const sections: PolicySection[] = [
     audiences: [],
     intro:
       "The Platform may include links to external websites or use services provided by trusted partners.",
-    searchTerms: ["external links", "payment processing", "livekit", "embedded content"],
+    searchTerms: ["external links", "payment processing", "live video", "embedded content"],
     blocks: [
       {
         type: "paragraph",
-        text: "We use reputable providers to handle certain parts of the experience, including payment processing and live video (LiveKit). These providers have their own privacy practices, which you can review on their websites.",
+        text: "We use reputable providers to handle certain parts of the experience, including payment processing and live video streaming. These providers have their own privacy practices, which you can review on their websites.",
       },
       {
         type: "paragraph",
@@ -766,7 +784,7 @@ const sections: PolicySection[] = [
     icon: Scale,
     audiences: [],
     intro:
-      "Strict checkout transparency standards in compliance with the Nigerian Federal Competition and Consumer Protection Act (FCCPA 2018) and international consumer protection standards (OECD, EU, UK, and US FTC).",
+      "Clear checkout transparency standards in line with the Nigerian Federal Competition and Consumer Protection Act (FCCPA 2018) and applicable consumer protection laws.",
     searchTerms: [
       "fccpa",
       "consumer protection",
@@ -781,12 +799,12 @@ const sections: PolicySection[] = [
     blocks: [
       {
         type: "paragraph",
-        text: "Backpack strictly enforces complete pricing and transaction transparency. Under the Federal Competition and Consumer Protection Act (FCCPA 2018) of Nigeria, Central Bank of Nigeria (CBN) electronic payment guidelines, and international consumer protection benchmarks, all users are entitled to clear, unambiguous, and conspicuous disclosures prior to final payment completion.",
+        text: "Backpack strictly enforces complete pricing and transaction transparency. Under the Federal Competition and Consumer Protection Act (FCCPA 2018) of Nigeria, Central Bank of Nigeria (CBN) electronic payment guidelines, and applicable consumer protection laws, all users are entitled to clear, unambiguous disclosures prior to final payment completion.",
       },
       {
         type: "subsection",
         heading: "Statutory Price & Fee Disclosures (FCCPA Section 115)",
-        text: "Before you complete any tuition payment, student sponsorship, or general course donation, the total final price is prominently displayed. This includes the itemized base amount, any applicable platform service additions or administrative fees, and the exact final payable amount in the stated currency. Backpack never applies hidden checkout fees, surprise processing additions, or unauthorized conversion markups.",
+        text: "Before you complete any tuition payment, student sponsorship, or general course donation, the total final price is prominently displayed. This includes the itemized base amount, any applicable platform service additions or administrative fees, and the exact final payable amount in the stated currency. Backpack never applies hidden checkout fees, surprise processing additions, or unauthorised conversion markups.",
       },
       {
         type: "subsection",
@@ -795,23 +813,23 @@ const sections: PolicySection[] = [
       },
       {
         type: "subsection",
-        heading: "International Consumer Protection Standards",
-        text: "In accordance with the OECD Guidelines for Consumer Protection in E-Commerce, the EU Consumer Rights Directive (2011/83/EU), the UK Consumer Rights Act 2015, and the US Federal Trade Commission (FTC) requirements: (1) consumers receive full pre-contractual disclosures before concluding a binding financial commitment; (2) all payments require explicit, affirmative consent; (3) digital educational course access or sponsorship credit is provisioned immediately upon transaction verification; and (4) records of all transactions are retrievable by the consumer.",
+        heading: "Cross-Border Consumer Protection Standards",
+        text: "For learners and institutions across supported regions: (1) users receive full pre-payment disclosures before completing a transaction; (2) all payments require explicit, affirmative consent; (3) digital educational course access or sponsorship credit is provisioned immediately upon transaction verification; and (4) records of all transactions are retrievable by the user.",
       },
       {
         type: "subsection",
         heading: "Dispute Resolution, Cancellation & Refunds (FCCPA Section 120 & 129)",
-        text: "Learners and donors have the right to fair, expeditious dispute handling. If a course is canceled, fails to launch, or deviates substantially from published curricula, affected users are entitled to full remedies, credit, or refunds in compliance with applicable law. For any billing questions or dispute submissions, contact hello@backpack-edu.com with a guaranteed 48-hour response acknowledgment.",
+        text: "Learners and donors have the right to fair, expeditious dispute handling. If a course is cancelled, fails to launch, or deviates substantially from published curricula, affected users are entitled to full remedies, credit, or refunds in compliance with applicable law. For any billing questions or dispute submissions, contact hello@backpack-edu.com with a guaranteed 48-hour response acknowledgement.",
       },
       {
         type: "subsection",
         heading: "Payment Processing & Zero Data Retention",
-        text: "All payment transactions are handled through PCI-DSS Level 1 compliant processors. Backpack servers never store sensitive credit/debit card numbers, CVVs, or cardholder banking credentials, ensuring compliance with the Nigeria Data Protection Act (NDPA), GDPR, and international e-payment security standards.",
+        text: "All payment transactions are handled through PCI-DSS Level 1 compliant processors. Backpack servers never store sensitive credit/debit card numbers, CVVs, or cardholder banking credentials, ensuring compliance with the Nigeria Data Protection Act (NDPA) and GDPR e-payment security requirements.",
       },
       {
         type: "note",
         noteType: "success",
-        text: "By maintaining mandatory pre-payment disclosures across all checkout modals and payment interfaces, Backpack ensures end-users exercise full informed consent and enjoy uncompromising consumer protection across Nigerian and global jurisdictions.",
+        text: "By maintaining mandatory pre-payment disclosures across all checkout modals and payment interfaces, Backpack ensures every user exercises full informed consent prior to payment.",
       },
     ],
   },
@@ -1111,7 +1129,7 @@ const Policy: React.FC = () => {
 
           <p className="mt-4 max-w-2xl text-sm sm:text-base text-slate-300 leading-relaxed">
             Backpack is an education technology platform built for students,
-            instructors, and organizations. This policy explains what
+            instructors, and organisations. This policy explains what
             information we collect, why we collect it, and the control you
             always have over your data.
           </p>
@@ -1147,7 +1165,7 @@ const Policy: React.FC = () => {
               },
               {
                 icon: Building2,
-                label: "For Organizations",
+                label: "For Organisations",
                 desc: "Learner data managed with care",
               },
             ].map((item) => (
@@ -1425,7 +1443,7 @@ const Policy: React.FC = () => {
                   We’re here to help protect your data.
                 </h3>
                 <p className="mt-3 text-sm text-indigo-100 leading-relaxed max-w-xl">
-                  Whether you’re a student, instructor, or organization, our
+                  Whether you’re a student, instructor, or organisation, our
                   team is ready to answer your privacy questions and help you
                   exercise your rights.
                 </p>
@@ -1441,24 +1459,9 @@ const Policy: React.FC = () => {
             </div>
           </div>
 
-          {/* Bottom trust line */}
-          <div className="mt-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
-            <p>© {new Date().getFullYear()} Backpack. All rights reserved.</p>
-            <div className="flex items-center gap-5">
-              <Link to="/" className="hover:text-indigo-500 transition-colors">
-                Home
-              </Link>
-              <Link
-                to="/about-us"
-                className="hover:text-indigo-500 transition-colors"
-              >
-                About Us
-              </Link>
-              <span className="inline-flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                Your data is protected
-              </span>
-            </div>
+          {/* Site-wide Footer with clear legal & contact links */}
+          <div className="mt-10">
+            <Footer />
           </div>
         </div>
       </div>

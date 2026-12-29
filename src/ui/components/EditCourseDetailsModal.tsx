@@ -11,16 +11,26 @@ import {
   User,
   Sparkles,
   FileText,
-  Layers,
 } from "lucide-react";
-import { Course, CourseFAQ, CourseModule } from "../../types";
+import { Course, CourseFAQ } from "../../types";
 import { useAppContext } from "../../store/AppContext";
-import { CourseModulesTab } from "./CourseModulesTab";
+import { useAuth } from "../../store/AuthContext";
+import { doesOrgMatchId } from "../../lib/orgPermissions";
+import {
+  deriveCertificateHeaderText,
+  deriveCertificateQualificationTitle,
+  encodeCustomQualificationType,
+  getCustomQualificationTypeText,
+  getQualificationSelectValue,
+  getQualificationTypeMeta,
+  getQualificationTypeOptions,
+  isCustomQualificationType,
+  isQualificationAllowedForOrg,
+} from "../../lib/qualifications";
 
 type TabKey =
   | "overview"
   | "admissions"
-  | "builder"
   | "schedule"
   | "curriculum"
   | "instructor"
@@ -36,7 +46,33 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
   course,
   onClose,
 }) => {
-  const { updateCourse } = useAppContext();
+  const { updateCourse, organizations } = useAppContext();
+  const { currentUser } = useAuth();
+  const courseOrg = organizations.find((o) => doesOrgMatchId(o, course.orgId));
+  const matchesCurrentUserOrg = Boolean(
+    currentUser?.role === "organization" &&
+      (course.orgId === currentUser.id ||
+        course.orgId === `org_${currentUser.id}` ||
+        `org_${course.orgId}` === currentUser.id),
+  );
+  const effectiveOrgType =
+    courseOrg?.orgType ||
+    (course.higherProgramId
+      ? "higher"
+      : course.basicClassId
+        ? "basic"
+        : matchesCurrentUserOrg
+          ? currentUser?.orgType || "vocational"
+          : "vocational");
+  const effectiveInstitutionPhase = courseOrg
+    ? courseOrg.institutionPhase
+    : matchesCurrentUserOrg
+      ? currentUser?.institutionPhase
+      : undefined;
+  const qualificationOptions = getQualificationTypeOptions({
+    orgType: effectiveOrgType,
+    institutionPhase: effectiveInstitutionPhase,
+  });
   const [activeTab, setActiveTab] = useState<TabKey>("overview");
   const [saving, setSaving] = useState(false);
 
@@ -73,7 +109,7 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
   );
   const [newPrereq, setNewPrereq] = useState("");
 
-  // Admission Requirements & Curriculum Builder
+  // Admission Requirements
   const [requirementsText, setRequirementsText] = useState(course.requirements || "");
   const [applicationProcessText, setApplicationProcessText] = useState(
     course.applicationProcess || ""
@@ -82,12 +118,31 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
     course.requiredDocuments || []
   );
   const [newRequiredDoc, setNewRequiredDoc] = useState("");
-  const [curriculumModules, setCurriculumModules] = useState<CourseModule[]>(
-    course.modules || []
-  );
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  // Certification & Policies
+  // Certification, Qualification & Policies
+  const [qualificationType, setQualificationType] = useState<string>(() => {
+    const initial = course.qualificationType;
+    if (
+      initial &&
+      isQualificationAllowedForOrg(initial, {
+        orgType: effectiveOrgType,
+        institutionPhase: effectiveInstitutionPhase,
+      })
+    ) {
+      return initial;
+    }
+    return qualificationOptions[0]?.value || "certificate";
+  });
+  const safeQualificationType = isQualificationAllowedForOrg(qualificationType, {
+    orgType: effectiveOrgType,
+    institutionPhase: effectiveInstitutionPhase,
+  })
+    ? qualificationType
+    : qualificationOptions[0]?.value || "certificate";
+  const [qualificationTitle, setQualificationTitle] = useState<string>(
+    course.qualificationTitle || ""
+  );
   const [certificationDetails, setCertificationDetails] = useState(
     course.certificationDetails || ""
   );
@@ -168,6 +223,16 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (
+      isCustomQualificationType(safeQualificationType) &&
+      !getCustomQualificationTypeText(safeQualificationType).trim()
+    ) {
+      setSaveError(
+        "Please explicitly type your custom qualification or credential type in Credentials & Policies.",
+      );
+      setActiveTab("credentials");
+      return;
+    }
     setSaving(true);
 
     try {
@@ -184,6 +249,14 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
               satisfactionRate: satisfactionRate.trim() || undefined,
             }
           : undefined;
+
+      const resolvedQualificationType = isCustomQualificationType(
+        safeQualificationType,
+      )
+        ? encodeCustomQualificationType(
+            getCustomQualificationTypeText(safeQualificationType).trim(),
+          )
+        : safeQualificationType || undefined;
 
       const updates: Partial<Course> = {
         title: title.trim() || course.title,
@@ -204,7 +277,8 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
         applicationProcess: applicationProcessText.trim() || undefined,
         requiredDocuments:
           requiredDocuments.length > 0 ? requiredDocuments : undefined,
-        modules: curriculumModules,
+        qualificationType: resolvedQualificationType,
+        qualificationTitle: qualificationTitle.trim() || undefined,
         certificationDetails: certificationDetails.trim() || undefined,
         refundPolicy: refundPolicy.trim() || undefined,
         instructorName: instructorName.trim() || undefined,
@@ -239,7 +313,7 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
                 Edit Course Information
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Update course details, syllabus info, instructor profile, and public catalog data
+                Update course details, syllabus info, instructor profile, and public catalogue data
               </p>
             </div>
           </div>
@@ -258,7 +332,6 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
             [
               { key: "overview", label: "Overview & Hook", icon: Sparkles },
               { key: "admissions", label: "Admission Requirements", icon: FileText },
-              { key: "builder", label: "Curriculum Builder", icon: Layers },
               { key: "schedule", label: "Pacing & Hours", icon: Clock },
               { key: "curriculum", label: "Objectives & Prerequisites", icon: CheckCircle2 },
               { key: "instructor", label: "Instructor Profile", icon: User },
@@ -435,15 +508,6 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
             </div>
           )}
 
-          {/* TAB: Curriculum Builder */}
-          {activeTab === "builder" && (
-            <CourseModulesTab
-              course={{ ...course, modules: curriculumModules }}
-              isStudent={false}
-              onModulesChange={setCurriculumModules}
-            />
-          )}
-
           {/* TAB 2: Pacing & Schedule */}
           {activeTab === "schedule" && (
             <div className="space-y-4">
@@ -546,7 +610,7 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
                   type="text"
                   value={accessDuration}
                   onChange={(e) => setAccessDuration(e.target.value)}
-                  placeholder="e.g. Lifetime Access upon Enrollment, or 1 Year Full Access"
+                  placeholder="e.g. Lifetime Access upon Enrolment, or 1 Year Full Access"
                   className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 text-xs"
                 />
               </div>
@@ -722,6 +786,95 @@ export const EditCourseDetailsModal: React.FC<EditCourseDetailsModalProps> = ({
           {/* TAB 5: Credentials & Policies */}
           {activeTab === "credentials" && (
             <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
+                    Awarded Qualification Type
+                  </label>
+                  <select
+                    value={getQualificationSelectValue(safeQualificationType)}
+                    onChange={(e) =>
+                      setQualificationType(
+                        e.target.value === "other"
+                          ? encodeCustomQualificationType(
+                              getCustomQualificationTypeText(safeQualificationType),
+                            )
+                          : e.target.value,
+                      )
+                    }
+                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 text-xs"
+                  >
+                    {qualificationOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  {isCustomQualificationType(safeQualificationType) && (
+                    <div className="mt-2 p-2.5 rounded-xl bg-[#f0f7fd] dark:bg-[#0d2233] border border-[#b7dcf7] dark:border-[#1e4666] space-y-1">
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#0078d4] dark:text-[#04a4ec]">
+                        Specify Custom Qualification / Credential Type *
+                      </label>
+                      <input
+                        type="text"
+                        value={getCustomQualificationTypeText(safeQualificationType)}
+                        onChange={(e) =>
+                          setQualificationType(
+                            encodeCustomQualificationType(e.target.value),
+                          )
+                        }
+                        placeholder="Type the exact qualification type (e.g. Chartered Hospitality Award)"
+                        className="w-full bg-white dark:bg-slate-900 border border-[#0078d4]/40 dark:border-[#04a4ec]/40 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30"
+                      />
+                      {!getCustomQualificationTypeText(safeQualificationType).trim() && (
+                        <p className="text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                          Please explicitly type the custom qualification or credential type above.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
+                    Qualification Title
+                  </label>
+                  <input
+                    type="text"
+                    value={qualificationTitle}
+                    onChange={(e) => setQualificationTitle(e.target.value)}
+                    placeholder={
+                      getQualificationTypeMeta(safeQualificationType)?.titlePlaceholder ||
+                      "e.g. Certified Cloud Practitioner"
+                    }
+                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <span className="font-bold uppercase tracking-wider text-[10px] text-slate-400 block">
+                    Auto Certificate Header Text
+                  </span>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {deriveCertificateHeaderText(safeQualificationType)}
+                  </span>
+                </div>
+                <div>
+                  <span className="font-bold uppercase tracking-wider text-[10px] text-slate-400 block">
+                    Auto Certificate Qualification Title
+                  </span>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {deriveCertificateQualificationTitle(
+                      qualificationTitle,
+                      safeQualificationType,
+                      title || course.title,
+                    )}
+                  </span>
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
                   Certification & Digital Credentials Description

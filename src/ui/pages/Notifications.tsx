@@ -141,7 +141,7 @@ export const Notifications: React.FC = () => {
         id: `invite_notif_${invite.id}`,
         userId: currentUser?.id,
         title: "Course Invitation 🎓",
-        message: `You have been invited by ${sponsoringOrg?.name || "an organization"} to enroll in "${courseTitle}". Click to view and join this cohort.`,
+        message: `You have been invited by ${sponsoringOrg?.name || "an organisation"} to enrol in "${courseTitle}". Click to view and join this cohort.`,
         type: "enrollment" as const,
         createdAt: invite.joinedAt || "Recently",
         read: false,
@@ -264,7 +264,7 @@ export const Notifications: React.FC = () => {
       case "enrollment":
         return {
           icon: GraduationCap,
-          label: "Admission & Enrollment",
+          label: "Admission & Enrolment",
           color: "text-emerald-600 dark:text-emerald-400",
           bgColor: "bg-emerald-100 dark:bg-emerald-900/40",
           borderColor: "border-emerald-200 dark:border-emerald-800",
@@ -309,7 +309,7 @@ export const Notifications: React.FC = () => {
               </div>
               <div>
                 <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white font-heading tracking-tight">
-                  Notification Center
+                  Notification Centre
                 </h1>
               </div>
               {unreadCount > 0 && (
@@ -319,7 +319,7 @@ export const Notifications: React.FC = () => {
               )}
             </div>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 pt-1">
-              Stay up to date with class reminders, enrollment approvals, live sessions, and institution announcements.
+              Stay up to date with class reminders, enrolment approvals, live sessions, and institution announcements.
             </p>
           </div>
 

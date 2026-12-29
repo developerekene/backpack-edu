@@ -16,7 +16,13 @@ import {
   ChevronUp,
   X,
 } from "lucide-react";
-import { Course, CourseModule, CourseModuleItem, CourseSection } from "../../types";
+import {
+  Course,
+  CourseModule,
+  CourseModuleItem,
+  CourseSection,
+  BasicTermSyllabus,
+} from "../../types";
 import { useAppContext } from "../../store/AppContext";
 import { useAuth } from "../../store/AuthContext";
 import { FileUpload } from "./FileUpload";
@@ -114,9 +120,11 @@ export const CourseModulesTab = ({
   onModulesChange,
 }: CourseModulesTabProps) => {
   const { currentUser } = useAuth();
-  const { userProgress, updateProgress, updateCourse, addMaterial } = useAppContext();
+  const { userProgress, updateProgress, updateCourse, addMaterial, organizations } = useAppContext();
 
   const [draftModules, setDraftModules] = useState<CourseModule[] | null>(null);
+  const [draftTermOverviews, setDraftTermOverviews] = useState<Record<string, string> | null>(null);
+  const [selectedTermId, setSelectedTermId] = useState<string>("all");
   const [collapsedModuleIds, setCollapsedModuleIds] = useState<Record<string, boolean>>({});
   const [internalPreviewMode, setInternalPreviewMode] = useState(false);
   const isPreviewMode = isPreview !== undefined ? isPreview : internalPreviewMode;
@@ -127,9 +135,47 @@ export const CourseModulesTab = ({
     }
   };
 
+  const courseOrg = organizations.find(
+    (o) =>
+      o.id === course.orgId ||
+      o.id === `org_${course.orgId}` ||
+      o.ownerId === course.orgId,
+  );
+  const isBasicEduCourse = Boolean(
+    courseOrg && !courseOrg.isDeleted && courseOrg.orgType === "basic",
+  );
+  const basicTerms: BasicTermSyllabus[] = (() => {
+    if (course.basicTermSyllabi && course.basicTermSyllabi.length > 0) {
+      return course.basicTermSyllabi;
+    }
+    const cfg = courseOrg?.basicEducationConfig;
+    const ses =
+      cfg?.sessions?.find((s) => s.id === (course.basicSessionId || cfg.activeSessionId)) ||
+      cfg?.sessions?.[0];
+    if (ses?.terms && ses.terms.length > 0) {
+      return ses.terms.map((t) => ({ termId: t.id, termName: t.name }));
+    }
+    const fromMods: BasicTermSyllabus[] = [];
+    (course.modules || []).forEach((m) => {
+      if (m.termId && m.termName && !fromMods.some((t) => t.termId === m.termId)) {
+        fromMods.push({ termId: m.termId, termName: m.termName });
+      }
+    });
+    return fromMods;
+  })();
+
+  const resolvedTermOverviews: Record<string, string> = (() => {
+    if (draftTermOverviews !== null) return draftTermOverviews;
+    const map: Record<string, string> = {};
+    basicTerms.forEach((t) => {
+      if (t.overview) map[t.termId] = t.overview;
+    });
+    return map;
+  })();
+
   const localModules = draftModules ?? normalizeModulesForEditor(course.modules || []);
   const rawDisplayModules = draftModules ?? (course.modules || []);
-  const isDirty = draftModules !== null;
+  const isDirty = draftModules !== null || draftTermOverviews !== null;
   const [isSaving, setIsSaving] = useState(false);
   const [alertConfig, setAlertConfig] = useState<{
     isOpen: boolean;
@@ -186,6 +232,10 @@ export const CourseModulesTab = ({
   };
 
   const addModule = () => {
+    const activeTerm =
+      isBasicEduCourse && selectedTermId !== "all"
+        ? basicTerms.find((t) => t.termId === selectedTermId)
+        : undefined;
     updateDraftModules([
       ...localModules,
       {
@@ -193,6 +243,8 @@ export const CourseModulesTab = ({
         title: "",
         description: "",
         learningGoals: "",
+        termId: activeTerm?.termId,
+        termName: activeTerm?.termName,
         sections: [createDefaultSection()],
         items: [],
       },
@@ -372,8 +424,20 @@ export const CourseModulesTab = ({
 
   const handleSaveChanges = async () => {
     setIsSaving(true);
-    await updateCourse(course.id, { modules: localModules });
+    const updatedSyllabi: BasicTermSyllabus[] | undefined =
+      isBasicEduCourse && basicTerms.length > 0
+        ? basicTerms.map((t) => ({
+            termId: t.termId,
+            termName: t.termName,
+            overview: (resolvedTermOverviews[t.termId] || "").trim() || undefined,
+          }))
+        : course.basicTermSyllabi;
+    await updateCourse(course.id, {
+      modules: localModules,
+      ...(updatedSyllabi ? { basicTermSyllabi: updatedSyllabi } : {}),
+    });
     setDraftModules(null);
+    setDraftTermOverviews(null);
     setIsSaving(false);
   };
 
@@ -611,14 +675,73 @@ export const CourseModulesTab = ({
           )}
         </div>
 
-        {rawDisplayModules.length === 0 ? (
-          <div className="text-center py-16 text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/50 rounded-3xl border border-slate-200 dark:border-slate-700 border-dashed font-body">
-            <BookOpen className="w-10 h-10 mx-auto mb-3 text-slate-400" />
-            <p>No modules have been published yet.</p>
+        {isBasicEduCourse && basicTerms.length > 0 && (
+          <div className="p-4 sm:p-5 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 font-heading">
+                Per-Term Syllabus{course.basicClassName ? ` · ${course.basicClassName}` : ""}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedTermId("all")}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                    selectedTermId === "all"
+                      ? "bg-[#0078d4] text-white"
+                      : "bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+                  }`}
+                >
+                  All Terms ({rawDisplayModules.length})
+                </button>
+                {basicTerms.map((term) => {
+                  const count = rawDisplayModules.filter((m) => m.termId === term.termId).length;
+                  return (
+                    <button
+                      key={term.termId}
+                      type="button"
+                      onClick={() => setSelectedTermId(term.termId)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                        selectedTermId === term.termId
+                          ? "bg-[#0078d4] text-white"
+                          : "bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+                      }`}
+                    >
+                      {term.termName} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {selectedTermId !== "all" && resolvedTermOverviews[selectedTermId] && (
+              <p className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3 leading-relaxed">
+                {resolvedTermOverviews[selectedTermId]}
+              </p>
+            )}
           </div>
-        ) : (
+        )}
+
+        {(() => {
+          const visibleStudentModules =
+            isBasicEduCourse && selectedTermId !== "all"
+              ? rawDisplayModules.filter((m) => m.termId === selectedTermId)
+              : rawDisplayModules;
+
+          if (visibleStudentModules.length === 0) {
+            return (
+              <div className="text-center py-16 text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/50 rounded-3xl border border-slate-200 dark:border-slate-700 border-dashed font-body">
+                <BookOpen className="w-10 h-10 mx-auto mb-3 text-slate-400" />
+                <p>
+                  {isBasicEduCourse && selectedTermId !== "all"
+                    ? "No syllabus modules published for this term yet."
+                    : "No modules have been published yet."}
+                </p>
+              </div>
+            );
+          }
+
+          return (
           <div className="space-y-6">
-            {rawDisplayModules.map((mod, index) => {
+            {visibleStudentModules.map((mod, index) => {
               const isCompleted = progress?.completedModuleIds.includes(mod.id);
               const hasSections = mod.sections && mod.sections.length > 0;
 
@@ -629,11 +752,16 @@ export const CourseModulesTab = ({
                 >
                   <div className="p-5 sm:p-6 border-b border-slate-100 dark:border-slate-700/60 flex flex-col sm:flex-row justify-between items-start gap-4 bg-slate-50 dark:bg-slate-900/40">
                     <div>
-                      <div className="font-bold text-slate-900 dark:text-white text-lg flex items-center font-heading">
-                        <span className="text-sm text-[#0078d4] dark:text-[#04a4ec] mr-2">
+                      <div className="font-bold text-slate-900 dark:text-white text-lg flex flex-wrap items-center gap-2 font-heading">
+                        <span className="text-sm text-[#0078d4] dark:text-[#04a4ec]">
                           Module {index + 1}:
                         </span>
-                        {mod.title}
+                        <span>{mod.title}</span>
+                        {mod.termName && (
+                          <span className="px-2.5 py-0.5 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 text-[11px] font-bold">
+                            {mod.termName}
+                          </span>
+                        )}
                       </div>
                       {mod.learningGoals && (
                         <p className="text-xs font-medium text-[#0078d4] dark:text-[#04a4ec] mt-1">
@@ -719,7 +847,8 @@ export const CourseModulesTab = ({
               );
             })}
           </div>
-        )}
+          );
+        })()}
       </div>
     );
   }
@@ -734,7 +863,7 @@ export const CourseModulesTab = ({
             Curriculum Builder
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Organize your syllabus sequentially into Modules, Sections, and multi-format Lectures.
+            Organise your syllabus sequentially into Modules, Sections, and multi-format Lectures.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -771,24 +900,97 @@ export const CourseModulesTab = ({
         </div>
       </div>
 
-      <div className="space-y-6">
-        {localModules.length === 0 && (
-          <div className="p-12 text-center border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-2xl space-y-3 bg-white dark:bg-slate-800">
-            <BookOpen className="w-8 h-8 text-slate-400 mx-auto" />
-            <p className="text-sm font-semibold text-slate-600 dark:text-slate-400">
-              No modules created yet. Click &quot;Add Module&quot; to start structuring your curriculum.
-            </p>
+      {isBasicEduCourse && basicTerms.length > 0 && (
+        <div className="p-4 sm:p-5 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={addModule}
-              className="px-4 py-2 bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold rounded-xl shadow-2xs font-heading cursor-pointer inline-flex items-center"
+              onClick={() => setSelectedTermId("all")}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                selectedTermId === "all"
+                  ? "bg-[#0078d4] text-white shadow-2xs"
+                  : "bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+              }`}
             >
-              <Plus className="w-4 h-4 mr-1.5" /> Add First Module
+              All Terms ({localModules.length})
             </button>
+            {basicTerms.map((term) => {
+              const count = localModules.filter((m) => m.termId === term.termId).length;
+              return (
+                <button
+                  key={term.termId}
+                  type="button"
+                  onClick={() => setSelectedTermId(term.termId)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                    selectedTermId === term.termId
+                      ? "bg-[#0078d4] text-white shadow-2xs"
+                      : "bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+                  }`}
+                >
+                  {term.termName} ({count})
+                </button>
+              );
+            })}
           </div>
-        )}
 
-        {localModules.map((mod, mIdx) => {
+          {selectedTermId !== "all" && (() => {
+            const activeTerm = basicTerms.find((t) => t.termId === selectedTermId);
+            if (!activeTerm) return null;
+            return (
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 font-heading">
+                  {activeTerm.termName} Syllabus Overview / Scheme of Work
+                </label>
+                <textarea
+                  rows={2}
+                  value={resolvedTermOverviews[activeTerm.termId] || ""}
+                  onChange={(e) =>
+                    setDraftTermOverviews({
+                      ...resolvedTermOverviews,
+                      [activeTerm.termId]: e.target.value,
+                    })
+                  }
+                  placeholder={`Outline topics, weekly targets, and learning goals for ${activeTerm.termName}...`}
+                  className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#0078d4]"
+                />
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
+      <div className="space-y-6">
+        {(() => {
+          const visibleEntries = localModules
+            .map((mod, mIdx) => ({ mod, mIdx }))
+            .filter(
+              ({ mod }) =>
+                !isBasicEduCourse ||
+                selectedTermId === "all" ||
+                mod.termId === selectedTermId,
+            );
+
+          if (visibleEntries.length === 0) {
+            return (
+              <div className="p-12 text-center border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-2xl space-y-3 bg-white dark:bg-slate-800">
+                <BookOpen className="w-8 h-8 text-slate-400 mx-auto" />
+                <p className="text-sm font-semibold text-slate-600 dark:text-slate-400">
+                  {isBasicEduCourse && selectedTermId !== "all"
+                    ? "No syllabus modules created for this term yet."
+                    : 'No modules created yet. Click "Add Module" to start structuring your curriculum.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={addModule}
+                  className="px-4 py-2 bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold rounded-xl shadow-2xs font-heading cursor-pointer inline-flex items-center"
+                >
+                  <Plus className="w-4 h-4 mr-1.5" /> Add First Module
+                </button>
+              </div>
+            );
+          }
+
+          return visibleEntries.map(({ mod, mIdx }) => {
           const sections = mod.sections || [];
           const isCollapsed = Boolean(collapsedModuleIds[mod.id]);
           const totalLecturesCount = sections.reduce(
@@ -807,6 +1009,11 @@ export const CourseModulesTab = ({
                   <span className="px-3 py-1 rounded-lg bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] border border-[#0078d4]/20 text-[11px] font-extrabold uppercase tracking-wider font-heading shrink-0">
                     Module {mIdx + 1}
                   </span>
+                  {mod.termName && (
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 text-[11px] font-bold shrink-0">
+                      {mod.termName}
+                    </span>
+                  )}
                   <div className="min-w-0">
                     <h4 className="text-sm font-bold text-slate-900 dark:text-white font-heading truncate">
                       {mod.title?.trim() || `Untitled Module ${mIdx + 1}`}
@@ -850,7 +1057,34 @@ export const CourseModulesTab = ({
               {!isCollapsed && (
                 <div className="p-4 sm:p-6 space-y-6">
                   {/* Module Metadata Fields */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className={`grid grid-cols-1 ${isBasicEduCourse && basicTerms.length > 0 ? "md:grid-cols-3" : "md:grid-cols-2"} gap-4`}>
+                    {isBasicEduCourse && basicTerms.length > 0 && (
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 font-heading">
+                          Syllabus Term
+                        </label>
+                        <select
+                          value={mod.termId || ""}
+                          onChange={(e) => {
+                            const picked = basicTerms.find(
+                              (t) => t.termId === e.target.value,
+                            );
+                            updateModulePatch(mIdx, {
+                              termId: picked?.termId || undefined,
+                              termName: picked?.termName || undefined,
+                            });
+                          }}
+                          className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0078d4] text-slate-900 dark:text-white transition shadow-2xs"
+                        >
+                          <option value="">General / All Terms</option>
+                          {basicTerms.map((term) => (
+                            <option key={term.termId} value={term.termId}>
+                              {term.termName}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                     <div>
                       <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 font-heading">
                         Module Title <span className="text-red-500">*</span>
@@ -1105,7 +1339,7 @@ export const CourseModulesTab = ({
                                             title: e.target.value,
                                           })
                                         }
-                                        placeholder="Lecture Title (e.g. Introduction to System Modeling)"
+                                        placeholder="Lecture Title (e.g. Introduction to System Modelling)"
                                         className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#0078d4] transition text-slate-900 dark:text-white"
                                       />
                                     </div>
@@ -1299,7 +1533,8 @@ export const CourseModulesTab = ({
               )}
             </div>
           );
-        })}
+        });
+        })()}
 
         <button
           type="button"

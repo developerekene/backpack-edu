@@ -6,6 +6,11 @@ import { Course } from "../../types";
 import { useAppContext } from "../../store/AppContext";
 import { Award, Download, Settings, Palette, Layout, Type } from "lucide-react";
 import { useAuth } from "../../store/AuthContext";
+import {
+  deriveCertificateHeaderText,
+  deriveCertificateQualificationTitle,
+} from "../../lib/qualifications";
+import { doesOrgMatchId } from "../../lib/orgPermissions";
 import { FileUpload } from "./FileUpload";
 import * as htmlToImage from "html-to-image";
 import jsPDF from "jspdf";
@@ -76,19 +81,39 @@ export const CourseCertificate = ({
   progress: number;
 }) => {
   const { updateCourse, organizations } = useAppContext();
-  const courseOrg = organizations.find((o) => o.id === course.orgId);
-  const defaultOrgName = courseOrg?.name || "Organization Name";
-  const defaultQualificationTitle =
-    course.qualificationTitle || "Certificate of Completion";
   const { currentUser } = useAuth();
+  const courseOrg = organizations.find((o) => doesOrgMatchId(o, course.orgId));
+  const matchesCurrentUserOrg = Boolean(
+    currentUser?.role === "organization" &&
+      (course.orgId === currentUser.id ||
+        course.orgId === `org_${currentUser.id}` ||
+        `org_${course.orgId}` === currentUser.id),
+  );
+  const resolvedOrgName =
+    courseOrg?.name ||
+    (matchesCurrentUserOrg ? currentUser?.name : "") ||
+    course.certificateConfig?.orgName ||
+    "Organisation Name";
+  const autoHeaderText = deriveCertificateHeaderText(
+    course.qualificationType,
+    "Certificate of Completion",
+  );
+  const autoQualificationTitle = deriveCertificateQualificationTitle(
+    course.qualificationTitle,
+    course.qualificationType,
+    course.title || "Certificate of Completion",
+  );
+  const hasCourseQualification = Boolean(
+    course.qualificationType || (course.qualificationTitle || "").trim(),
+  );
   const certificateRef = React.useRef<HTMLDivElement>(null);
 
   const config = course.certificateConfig || {
     enabled: false,
-    customText: "Certificate of Completion",
-    orgName: defaultOrgName,
+    customText: autoHeaderText,
+    orgName: resolvedOrgName,
     gradeLevel: "",
-    qualificationTitle: defaultQualificationTitle,
+    qualificationTitle: autoQualificationTitle,
     signatureUrl: "",
     authorizedSealUrl: "",
     themeColor: "#4f46e5",
@@ -99,12 +124,11 @@ export const CourseCertificate = ({
   const [isEditing, setIsEditing] = useState(false);
   const [enabled, setEnabled] = useState(config.enabled || false);
   const [customText, setCustomText] = useState(
-    config.customText || "Certificate of Completion",
+    config.customText || autoHeaderText,
   );
-  const [orgName, setOrgName] = useState(config.orgName || defaultOrgName);
   const [gradeLevel, setGradeLevel] = useState(config.gradeLevel || "");
   const [qualificationTitle, setQualificationTitle] = useState(
-    config.qualificationTitle || defaultQualificationTitle,
+    config.qualificationTitle || autoQualificationTitle,
   );
   const [signatureUrl, setSignatureUrl] = useState(config.signatureUrl || "");
   const [authorizedSealUrl, setAuthorizedSealUrl] = useState(
@@ -123,6 +147,13 @@ export const CourseCertificate = ({
       | "creative") || "classic",
   );
 
+  const effectiveCustomText = hasCourseQualification
+    ? autoHeaderText
+    : customText;
+  const effectiveQualificationTitle = hasCourseQualification
+    ? autoQualificationTitle
+    : qualificationTitle;
+
   const [isSaving, setIsSaving] = useState(false);
   const [toastMsg, setToastMsg] = useState("");
 
@@ -133,10 +164,10 @@ export const CourseCertificate = ({
       await updateCourse(course.id, {
         certificateConfig: {
           enabled,
-          customText,
-          orgName,
+          customText: effectiveCustomText,
+          orgName: resolvedOrgName,
           gradeLevel,
-          qualificationTitle,
+          qualificationTitle: effectiveQualificationTitle,
           signatureUrl,
           authorizedSealUrl,
           themeColor,
@@ -234,11 +265,11 @@ export const CourseCertificate = ({
               className="text-sm uppercase tracking-widest font-bold mb-6"
               style={{ color: primaryColor }}
             >
-              {orgName || defaultOrgName}
+              {resolvedOrgName}
             </div>
 
             <div className="text-4xl sm:text-5xl font-serif mb-8">
-              {customText}
+              {effectiveCustomText}
             </div>
 
             <div className="text-sm opacity-70 mb-2">This certifies that</div>
@@ -253,7 +284,7 @@ export const CourseCertificate = ({
               has successfully completed
             </div>
             <div className="text-xl font-bold mb-2">
-              {qualificationTitle || "Certificate of Excellence"}
+              {effectiveQualificationTitle || "Certificate of Excellence"}
             </div>
             <div className="text-md font-semibold opacity-80 mb-2">
               in {course.title}
@@ -319,7 +350,7 @@ export const CourseCertificate = ({
                     className="text-xs uppercase tracking-wider font-bold border-t pt-1"
                     style={{ color: fontColor, borderColor: `${primaryColor}40` }}
                   >
-                    Authorized Signature
+                    Authorised Signature
                   </div>
                 </div>
               ) : (
@@ -332,7 +363,7 @@ export const CourseCertificate = ({
                     className="text-xs uppercase tracking-wider font-bold"
                     style={{ color: fontColor }}
                   >
-                    Authorized Signature
+                    Authorised Signature
                   </div>
                 </div>
               )}
@@ -378,7 +409,7 @@ export const CourseCertificate = ({
                 className="text-sm uppercase tracking-widest font-bold"
                 style={{ color: primaryColor }}
               >
-                {orgName || defaultOrgName}
+                {resolvedOrgName}
               </div>
             </div>
 
@@ -386,7 +417,7 @@ export const CourseCertificate = ({
               className="text-5xl font-black tracking-tight mb-8"
               style={{ color: primaryColor }}
             >
-              {customText}
+              {effectiveCustomText}
             </div>
 
             <div className="flex-1">
@@ -399,7 +430,7 @@ export const CourseCertificate = ({
                 For successfully completing
               </div>
               <div className="text-xl font-bold mb-1">
-                {qualificationTitle || "Certificate of Excellence"}
+                {effectiveQualificationTitle || "Certificate of Excellence"}
               </div>
               <div className="text-lg opacity-80 mb-6">{course.title}</div>
 
@@ -451,7 +482,7 @@ export const CourseCertificate = ({
                     className="h-12 object-contain ml-auto mb-2"
                   />
                   <div className="text-xs uppercase tracking-wider font-bold opacity-60">
-                    Authorized Signature
+                    Authorised Signature
                   </div>
                 </div>
               ) : (
@@ -461,7 +492,7 @@ export const CourseCertificate = ({
                     style={{ borderColor: `${primaryColor}40` }}
                   ></div>
                   <div className="text-xs uppercase tracking-wider font-bold opacity-60">
-                    Authorized Signature
+                    Authorised Signature
                   </div>
                 </div>
               )}
@@ -490,11 +521,11 @@ export const CourseCertificate = ({
                 className="text-sm uppercase tracking-[0.3em] font-semibold mb-6"
                 style={{ color: primaryColor }}
               >
-                {orgName || defaultOrgName}
+                {resolvedOrgName}
               </div>
 
               <div className="text-5xl font-serif mb-8 tracking-wider">
-                {customText}
+                {effectiveCustomText}
               </div>
 
               <div className="text-sm opacity-80 mb-4 uppercase tracking-widest">
@@ -511,7 +542,7 @@ export const CourseCertificate = ({
                 In recognition of outstanding achievement in
               </div>
               <div className="text-2xl font-serif mb-2">
-                {qualificationTitle || "Certificate of Excellence"}
+                {effectiveQualificationTitle || "Certificate of Excellence"}
               </div>
               <div className="text-lg font-medium opacity-90 mb-2">
                 {course.title}
@@ -577,7 +608,7 @@ export const CourseCertificate = ({
                         borderColor: `${primaryColor}40`,
                       }}
                     >
-                      Authorized Signature
+                      Authorised Signature
                     </div>
                   </div>
                 ) : (
@@ -590,7 +621,7 @@ export const CourseCertificate = ({
                       className="text-xs uppercase tracking-widest font-bold"
                       style={{ color: fontColor }}
                     >
-                      Authorized Signature
+                      Authorised Signature
                     </div>
                   </div>
                 )}
@@ -624,7 +655,7 @@ export const CourseCertificate = ({
                 Issued By
               </div>
               <div className="text-lg font-bold leading-tight">
-                {orgName || defaultOrgName}
+                {resolvedOrgName}
               </div>
             </div>
 
@@ -665,7 +696,7 @@ export const CourseCertificate = ({
               className="text-5xl font-black tracking-tighter mb-8 leading-none"
               style={{ color: fontColor }}
             >
-              {customText}
+              {effectiveCustomText}
             </div>
 
             <div className="text-sm opacity-60 mb-1 uppercase tracking-wider font-bold">
@@ -677,7 +708,7 @@ export const CourseCertificate = ({
               For Completing
             </div>
             <div className="text-xl font-bold mb-1">
-              {qualificationTitle || "Certificate of Excellence"}
+              {effectiveQualificationTitle || "Certificate of Excellence"}
             </div>
             <div className="text-lg opacity-80 mb-6">{course.title}</div>
 
@@ -734,7 +765,7 @@ export const CourseCertificate = ({
 
           <div className="text-center w-full z-10" style={{ color: fontColor }}>
             <div className="text-xs uppercase tracking-widest font-medium opacity-60 mb-12">
-              {orgName || defaultOrgName}
+              {resolvedOrgName}
             </div>
 
             <div className="text-sm opacity-50 mb-4 italic">
@@ -744,7 +775,7 @@ export const CourseCertificate = ({
               className="text-3xl sm:text-4xl font-light tracking-wide mb-12"
               style={{ color: primaryColor }}
             >
-              {customText}
+              {effectiveCustomText}
             </div>
 
             <div className="text-sm opacity-50 mb-2">to</div>
@@ -759,7 +790,7 @@ export const CourseCertificate = ({
               in recognition of completing
             </div>
             <div className="text-lg font-medium mb-1">
-              {qualificationTitle || "Certificate of Excellence"}
+              {effectiveQualificationTitle || "Certificate of Excellence"}
             </div>
             <div className="text-md opacity-70 mb-2">{course.title}</div>
             {gradeLevel && (
@@ -807,7 +838,7 @@ export const CourseCertificate = ({
                   className="h-10 object-contain ml-auto opacity-80 mb-1"
                 />
                 <div className="text-[10px] uppercase tracking-wider font-bold opacity-60" style={{ color: fontColor }}>
-                  Authorized Signature
+                  Authorised Signature
                 </div>
               </div>
             )}
@@ -942,42 +973,64 @@ export const CourseCertificate = ({
                   <div>
                     <div className="flex justify-between items-center mb-1">
                       <label className="block text-sm font-medium text-slate-600 dark:text-slate-300">
-                        Organization Name
+                        Organisation Name
                       </label>
                       <span className="text-[10px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 font-semibold px-2 py-0.5 rounded-full">
-                        Auto-picked
+                        Auto-populated
                       </span>
                     </div>
                     <input
                       type="text"
-                      value={orgName}
-                      onChange={(e) => setOrgName(e.target.value)}
-                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2.5 text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      Certificate Header Text
-                    </label>
-                    <input
-                      type="text"
-                      value={customText}
-                      onChange={(e) => setCustomText(e.target.value)}
-                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2.5 text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                      value={resolvedOrgName}
+                      readOnly
+                      className="w-full bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2.5 text-slate-900 dark:text-white font-semibold cursor-not-allowed"
                     />
                   </div>
                   <div>
                     <div className="flex justify-between items-center mb-1">
                       <label className="block text-sm font-medium text-slate-600 dark:text-slate-300">
-                        Qualification Title
+                        Certificate Header Text
                       </label>
+                      {hasCourseQualification && (
+                        <span className="text-[10px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 font-semibold px-2 py-0.5 rounded-full">
+                          Auto-populated
+                        </span>
+                      )}
                     </div>
                     <input
                       type="text"
-                      value={qualificationTitle}
+                      value={effectiveCustomText}
+                      readOnly={hasCourseQualification}
+                      onChange={(e) => setCustomText(e.target.value)}
+                      className={`w-full border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2.5 text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 ${
+                        hasCourseQualification
+                          ? "bg-slate-100 dark:bg-slate-900/60 font-semibold cursor-not-allowed"
+                          : "bg-slate-50 dark:bg-slate-900"
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between items-center mb-1">
+                      <label className="block text-sm font-medium text-slate-600 dark:text-slate-300">
+                        Certificate Qualification Title
+                      </label>
+                      {hasCourseQualification && (
+                        <span className="text-[10px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 font-semibold px-2 py-0.5 rounded-full">
+                          Auto-populated
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={effectiveQualificationTitle}
+                      readOnly={hasCourseQualification}
                       onChange={(e) => setQualificationTitle(e.target.value)}
-                      placeholder="e.g. Bachelor of Science"
-                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2.5 text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                      placeholder="e.g. Certified Cloud Practitioner"
+                      className={`w-full border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2.5 text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 ${
+                        hasCourseQualification
+                          ? "bg-slate-100 dark:bg-slate-900/60 font-semibold cursor-not-allowed"
+                          : "bg-slate-50 dark:bg-slate-900"
+                      }`}
                     />
                   </div>
                   <div>
@@ -1024,7 +1077,7 @@ export const CourseCertificate = ({
 
                   <div>
                     <label className="block text-sm font-medium text-slate-600 dark:text-slate-300 mb-2">
-                      Theme Color
+                      Theme Colour
                     </label>
                     <div className="flex flex-wrap gap-2 mb-2">
                       {presetColors.map((color) => (

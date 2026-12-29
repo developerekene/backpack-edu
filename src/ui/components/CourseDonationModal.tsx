@@ -293,7 +293,7 @@ export const CourseDonationModal: React.FC<CourseDonationModalProps> = ({
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {completedDonation.sponsoredStudentEmails && completedDonation.sponsoredStudentEmails.length > 0
                     ? "Registered students are notified in-app with instant course admission, and the school has been notified to process non-registered students."
-                    : "Waitlisted applicants are prioritized for admission with full tuition coverage."}
+                    : "Waitlisted applicants are prioritised for admission with full tuition coverage."}
                 </p>
               </div>
             )}

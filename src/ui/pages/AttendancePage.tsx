@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { useAppContext } from "../../store/AppContext";
 import { useAuth } from "../../store/AuthContext";
 import { useEventContext } from "../../store/EventContext";
@@ -6,12 +6,28 @@ import { Course, AttendanceEntry, AttendanceMode, AttendanceRecord } from "../..
 import { TeacherDutyModal } from "../components/TeacherDutyModal";
 import { ClassRollCallModal } from "../components/ClassRollCallModal";
 import { CustomAlert } from "../components/CustomAlert";
+import { MemberIdCard } from "../components/MemberIdCard";
+import {
+  QrIdScannerModal,
+  type QrScanOutcome,
+} from "../components/QrIdScannerModal";
+import {
+  buildMemberIdCode,
+  type ParsedMemberScan,
+} from "../../lib/memberIdQr";
 import {
   parseAttendanceImportFile,
   buildSampleAttendanceCsv,
   ParsedAttendancePerson,
 } from "../../lib/attendanceImport";
 import { isEventOrganizer } from "../../lib/eventEligibility";
+import { isEventLiveActive } from "../../lib/liveClass";
+import { resolveAttendanceSessionState } from "../../lib/attendanceSessionStatus";
+import {
+  doesOrgMatchId,
+  getUserAdminOrgs,
+  isOrgMemberAdmin,
+} from "../../lib/orgPermissions";
 import {
   Clock,
   CheckCircle2,
@@ -38,6 +54,7 @@ import {
   ChevronUp,
   Eye,
   Calendar,
+  QrCode,
 } from "lucide-react";
 
 const captureClockSnapshot = () => {
@@ -71,8 +88,29 @@ export const AttendancePage: React.FC = () => {
     deleteGateLog,
     addAttendanceRecord,
     deleteAttendanceRecord,
+    scheduleEvents,
   } = useAppContext();
   const { events } = useEventContext();
+
+  const resolveRecordLiveState = useCallback(
+    (rec: AttendanceRecord) => {
+      const matchedEvent = rec.eventId
+        ? events.find((ev) => ev.id === rec.eventId)
+        : events.find((ev) => ev.id === rec.courseId);
+      const isRoomCurrentlyLive = matchedEvent
+        ? Boolean(matchedEvent.liveSessionActive)
+        : rec.mode === "online"
+        ? scheduleEvents.some(
+            (se) => se.courseId === rec.courseId && isEventLiveActive(se),
+          )
+        : undefined;
+      return resolveAttendanceSessionState(rec, {
+        isRoomCurrentlyLive,
+        fallbackEndIso: matchedEvent?.liveEndedAt,
+      });
+    },
+    [events, scheduleEvents],
+  );
 
   // Role detection
   const isSuperAdmin = currentUser?.role === "super_admin";
@@ -80,13 +118,19 @@ export const AttendancePage: React.FC = () => {
   const isInstructor = currentUser?.role === "instructor";
   const isStudent = currentUser?.role === "student";
 
-  // Check if current user is an org admin
-  const userOrg = organizations.find(
-    (o) =>
-      o.ownerId === currentUser?.id ||
-      o.id === currentUser?.id ||
-      (o.adminUserIds && currentUser?.id && o.adminUserIds.includes(currentUser.id))
+  // Check if current user is an org owner or Institution Admin instructor
+  const adminOrgs = useMemo(
+    () => getUserAdminOrgs(currentUser, organizations, orgMembers),
+    [currentUser, organizations, orgMembers],
   );
+  const userOrg =
+    adminOrgs[0] ||
+    organizations.find(
+      (o) =>
+        o.ownerId === currentUser?.id ||
+        o.id === currentUser?.id ||
+        (o.adminUserIds && currentUser?.id && o.adminUserIds.includes(currentUser.id)),
+    );
   const isOrgAdmin = Boolean(userOrg);
   const isSchoolStaff = isOrganization || isOrgAdmin || isSuperAdmin;
   const primaryOrgId =
@@ -120,9 +164,9 @@ export const AttendancePage: React.FC = () => {
   const [gateStatusFilter, setGateStatusFilter] = useState<
     "all" | "on_campus" | "left_campus" | "not_arrived"
   >("all");
-  const [personalGateNote, setPersonalGateNote] = useState<string>("");
   const [gateOperatorNote, setGateOperatorNote] = useState<string>("");
-  const [gateActionBusyId, setGateActionBusyId] = useState<string | null>(null);
+  const [showGateQrScanner, setShowGateQrScanner] = useState<boolean>(false);
+  const [showMyIdCardModal, setShowMyIdCardModal] = useState<boolean>(false);
   const [gateFeedback, setGateFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -315,7 +359,13 @@ export const AttendancePage: React.FC = () => {
       isSchoolOfflineMember?: boolean;
       courseTitle?: string;
     }) => {
-      const existing = map.get(entry.id);
+      const normEmail = entry.email?.trim().toLowerCase();
+      let existing = map.get(entry.id);
+      if (!existing && normEmail) {
+        existing = Array.from(map.values()).find(
+          (p) => p.email?.trim().toLowerCase() === normEmail,
+        );
+      }
       if (!existing) {
         map.set(entry.id, {
           id: entry.id,
@@ -460,7 +510,7 @@ export const AttendancePage: React.FC = () => {
             name: m.name,
             email: m.email,
             role:
-              m.role === "instructor" || m.role === "org_admin"
+              m.role === "instructor" || isOrgMemberAdmin(m)
                 ? "teacher"
                 : "student",
             type: "online",
@@ -469,6 +519,54 @@ export const AttendancePage: React.FC = () => {
           });
         });
       });
+
+    // 2b. All Organization Instructors & Institution Admins (including non-teaching admins so they can clock in/out at the gate)
+    orgMembers
+      .filter(
+        (m) =>
+          (userOrg ? doesOrgMatchId(userOrg, m.orgId) : matchesSchoolOrg(m.orgId)) &&
+          (m.role === "instructor" || isOrgMemberAdmin(m)) &&
+          m.status !== "removed" &&
+          m.status !== "ended",
+      )
+      .forEach((m) => {
+        const emailLower = m.email?.trim().toLowerCase();
+        const matchedUser = allUsers.find(
+          (u) =>
+            (m.userId && u.id === m.userId) ||
+            (emailLower && u.email?.trim().toLowerCase() === emailLower),
+        );
+        upsertPerson({
+          id: matchedUser?.id || m.userId || m.id,
+          name: matchedUser?.name || m.name,
+          email: matchedUser?.email || m.email,
+          department:
+            m.adminTitle ||
+            m.department ||
+            (isOrgMemberAdmin(m) ? "Administration" : "Faculty"),
+          role: "teacher",
+          type: "online",
+          orgId: m.orgId || primaryOrgId || "school",
+        });
+      });
+
+    (userOrg?.admins || []).forEach((admin) => {
+      const emailLower = admin.email?.trim().toLowerCase();
+      const matchedUser = allUsers.find(
+        (u) =>
+          (admin.userId && u.id === admin.userId) ||
+          (emailLower && u.email?.trim().toLowerCase() === emailLower),
+      );
+      upsertPerson({
+        id: matchedUser?.id || admin.userId || admin.id,
+        name: matchedUser?.name || admin.name || admin.email || "Institution Admin",
+        email: matchedUser?.email || admin.email,
+        department: admin.adminTitle || "Administration",
+        role: "teacher",
+        type: "online",
+        orgId: userOrg?.id || primaryOrgId || "school",
+      });
+    });
 
     // 3. Approved Course Enrollments (Online Students strictly enrolled in organization courses)
     enrollmentRequests
@@ -818,6 +916,7 @@ export const AttendancePage: React.FC = () => {
               ) %
                 900000)
           );
+        const resolvedRecState = resolveRecordLiveState(rec);
         items.push({
           id: recId,
           recordId: rec.id,
@@ -827,13 +926,16 @@ export const AttendancePage: React.FC = () => {
           pin,
           mode: rec.mode || "physical",
           location: rec.location || "Classroom",
-          time: rec.startTime || "Today",
+          time:
+            rec.startTime && !resolvedRecState.isLive && resolvedRecState.resolvedEndTime
+              ? `${rec.startTime} – ${resolvedRecState.resolvedEndTime}`
+              : rec.startTime || "Today",
           isCheckedIn,
-          activeInClass: Boolean(myEntry?.activeInClass),
+          activeInClass: resolvedRecState.isLive && Boolean(myEntry?.activeInClass),
           checkInTime: myEntry?.checkInTime,
-          checkOutTime: myEntry?.checkOutTime,
+          checkOutTime: myEntry?.checkOutTime || (!resolvedRecState.isLive ? resolvedRecState.resolvedEndTime : undefined),
           durationMinutes: myEntry?.durationMinutes,
-          sessionStatus: rec.sessionStatus,
+          sessionStatus: resolvedRecState.effectiveStatus,
         });
       }
     });
@@ -856,6 +958,9 @@ export const AttendancePage: React.FC = () => {
           myEntry && (myEntry.status === "present" || myEntry.status === "late")
         );
 
+        const resolvedMatchState = matchingRecord
+          ? resolveRecordLiveState(matchingRecord)
+          : undefined;
         if (!items.some((i) => i.pin === evtPin)) {
           items.push({
             id: `evt_${evt.id}`,
@@ -868,18 +973,18 @@ export const AttendancePage: React.FC = () => {
             location: evt.location || "Scheduled Venue",
             time: evt.startTime || evt.time || "Scheduled Class",
             isCheckedIn,
-            activeInClass: Boolean(myEntry?.activeInClass),
+            activeInClass: Boolean(resolvedMatchState?.isLive && myEntry?.activeInClass),
             checkInTime: myEntry?.checkInTime,
-            checkOutTime: myEntry?.checkOutTime,
+            checkOutTime: myEntry?.checkOutTime || (!resolvedMatchState?.isLive ? resolvedMatchState?.resolvedEndTime : undefined),
             durationMinutes: myEntry?.durationMinutes,
-            sessionStatus: matchingRecord?.sessionStatus,
+            sessionStatus: resolvedMatchState?.effectiveStatus,
           });
         }
       }
     });
 
     return items;
-  }, [isStudent, currentUser, myCourses, attendanceRecords, events]);
+  }, [isStudent, currentUser, myCourses, attendanceRecords, events, resolveRecordLiveState]);
 
   // Student 1-tap Class Check-In / Check-Out handler
   const handleStudentClassCheckOut = async (recordId: string) => {
@@ -1502,7 +1607,7 @@ export const AttendancePage: React.FC = () => {
                     </>
                   ) : (
                     <span>
-                      Clock in at the school gate upon arrival and clock out whenever stepping off campus.
+                      Present your personal QR ID Card at the Campus Gate scanner for automatic clock-in and clock-out.
                     </span>
                   )}
                 </div>
@@ -1510,65 +1615,14 @@ export const AttendancePage: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
-              <input
-                type="text"
-                value={personalGateNote}
-                onChange={(e) => setPersonalGateNote(e.target.value)}
-                placeholder="Note (e.g. Morning arrival, Lunch)"
-                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-[#0078d4] w-48 sm:w-52"
-              />
-              {personalTodayGateLog?.status === "on_campus" ? (
-                <button
-                  type="button"
-                  disabled={gateActionBusyId === currentUser.id}
-                  onClick={async () => {
-                    setGateActionBusyId(currentUser.id);
-                    try {
-                      await gateClockOut({
-                        orgId: primaryOrgId || myCourses[0]?.orgId || "school",
-                        personId: currentUser.id,
-                        personName: currentUser.name,
-                        note: personalGateNote.trim() || undefined,
-                      });
-                      setPersonalGateNote("");
-                    } finally {
-                      setGateActionBusyId(null);
-                    }
-                  }}
-                  className="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white font-bold rounded-xl text-xs transition flex items-center space-x-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
-                >
-                  <LogOut className="w-4 h-4" />
-                  <span>Gate Clock Out</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={gateActionBusyId === currentUser.id}
-                  onClick={async () => {
-                    setGateActionBusyId(currentUser.id);
-                    try {
-                      await gateClockIn({
-                        orgId: primaryOrgId || myCourses[0]?.orgId || "school",
-                        personId: currentUser.id,
-                        personName: currentUser.name,
-                        personEmail: currentUser.email,
-                        personRole: isInstructor ? "teacher" : "student",
-                        personType: "online",
-                        note: personalGateNote.trim() || undefined,
-                      });
-                      setPersonalGateNote("");
-                    } finally {
-                      setGateActionBusyId(null);
-                    }
-                  }}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs transition flex items-center space-x-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
-                >
-                  <LogIn className="w-4 h-4" />
-                  <span>
-                    {personalTodayGateLog ? "Gate Re-Entry (In)" : "Gate Clock In"}
-                  </span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setShowMyIdCardModal(true)}
+                className="px-4 py-2 bg-[#0078d4] hover:bg-[#006cbd] text-white font-bold rounded-xl text-xs transition flex items-center space-x-1.5 whitespace-nowrap cursor-pointer shadow-xs"
+              >
+                <QrCode className="w-4 h-4" />
+                <span>Show Printable QR ID Card</span>
+              </button>
             </div>
           </div>
 
@@ -2033,6 +2087,15 @@ export const AttendancePage: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
+                  onClick={() => setShowGateQrScanner(true)}
+                  className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center space-x-1.5 transition text-xs whitespace-nowrap cursor-pointer shadow-xs"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>Scan QR ID Card</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => {
                     setShowAddGateMember(false);
                     setShowGateImportDrawer((prev) => !prev);
@@ -2082,13 +2145,13 @@ export const AttendancePage: React.FC = () => {
             {/* Optional Gate Note Row */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-700/60">
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                1-Tap Arrival &amp; Departure Logging: optionally attach a note (e.g., Morning arrival, Lunch break, Early dismissal) before clicking Clock In / Out.
+                Automatic QR Gate Scanning: click <strong>Scan QR ID Card</strong> to scan any student or instructor&apos;s ID pass for automatic arrival &amp; departure logging. Optionally attach a note below.
               </span>
               <input
                 type="text"
                 value={gateOperatorNote}
                 onChange={(e) => setGateOperatorNote(e.target.value)}
-                placeholder="Optional gate note..."
+                placeholder="Optional gate note for next scan..."
                 className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white w-full sm:w-64 focus:outline-hidden focus:ring-1 focus:ring-[#0078d4]"
               />
             </div>
@@ -2557,7 +2620,7 @@ export const AttendancePage: React.FC = () => {
           {filteredGateDirectoryPeople.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700">
               {gateDirectoryPeople.length === 0
-                ? "No teachers or students registered for the school yet. Add an offline teacher/student above or enroll learners into courses."
+                ? "No teachers or students registered for the school yet. Add an offline teacher/student above or enrol learners into courses."
                 : "No records match the current search or gate filters."}
             </div>
           ) : (
@@ -2673,68 +2736,18 @@ export const AttendancePage: React.FC = () => {
 
                     <div className="flex items-center space-x-2 shrink-0 flex-wrap gap-y-1">
                       {isToday ? (
-                        isOnCampus ? (
-                          <button
-                            type="button"
-                            disabled={gateActionBusyId === person.id}
-                            onClick={async () => {
-                              const { nowTime } = captureClockSnapshot();
-                              setGateActionBusyId(person.id);
-                              try {
-                                const updated = await gateClockOut({
-                                  orgId: person.orgId || primaryOrgId || "school",
-                                  personId: person.id,
-                                  personName: person.name,
-                                  note: gateOperatorNote.trim() || undefined,
-                                });
-                                setGateOperatorNote("");
-                                setGateFeedback({
-                                  type: "success",
-                                  message: `${person.name} (${person.role}) clocked OUT at Main Gate at ${nowTime} · Campus time: ${updated ? formatGateMinutes(updated.totalCampusMinutes) : "0m"}.`,
-                                });
-                                setTimeout(() => setGateFeedback(null), 5000);
-                              } finally {
-                                setGateActionBusyId(null);
-                              }
-                            }}
-                            className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
-                          >
-                            <LogOut className="w-3.5 h-3.5" />
-                            <span>Clock Out</span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={gateActionBusyId === person.id}
-                            onClick={async () => {
-                              const { nowTime } = captureClockSnapshot();
-                              setGateActionBusyId(person.id);
-                              try {
-                                await gateClockIn({
-                                  orgId: person.orgId || primaryOrgId || "school",
-                                  personId: person.id,
-                                  personName: person.name,
-                                  personEmail: person.email,
-                                  personRole: person.role,
-                                  personType: person.type,
-                                  note: gateOperatorNote.trim() || undefined,
-                                });
-                                setGateOperatorNote("");
-                                setGateFeedback({
-                                  type: "success",
-                                  message: `${person.name} (${person.role}) clocked IN at Main Gate at ${nowTime}.`,
-                                });
-                                setTimeout(() => setGateFeedback(null), 5000);
-                              } finally {
-                                setGateActionBusyId(null);
-                              }
-                            }}
-                            className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
-                          >
-                            <LogIn className="w-3.5 h-3.5" />
-                            <span>{log ? "Re-Enter In" : "Clock In"}</span>
-                          </button>
-                        )
+                        <button
+                          type="button"
+                          onClick={() => setShowGateQrScanner(true)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap cursor-pointer border ${
+                            isOnCampus
+                              ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25 hover:bg-emerald-500/20"
+                              : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-[#0078d4]"
+                          }`}
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                          <span>{isOnCampus ? "Scan QR to Out" : "Scan QR to In"}</span>
+                        </button>
                       ) : (
                         <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300 font-mono text-[11px]">
                           Historical
@@ -2853,7 +2866,7 @@ export const AttendancePage: React.FC = () => {
                           (r) => r.courseId === course.id
                         );
                         const liveRec = courseRecs.find(
-                          (r) => r.date === todayDateStr && r.sessionStatus === "live"
+                          (r) => r.date === todayDateStr && resolveRecordLiveState(r).isLive
                         );
                         const classOnlineIds = new Set<string>();
                         enrollmentRequests
@@ -3114,7 +3127,7 @@ export const AttendancePage: React.FC = () => {
                             Master Student Register — {inspectCourse.title} ({masterList.length} Students)
                           </h4>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Official enrollment roll combining online students (auto-registered) and added/imported offline learners.
+                            Official enrolment roll combining online students (auto-registered) and added/imported offline learners.
                           </p>
                         </div>
                         <div className="flex items-center gap-2">
@@ -3144,7 +3157,7 @@ export const AttendancePage: React.FC = () => {
 
                       {masterList.length === 0 ? (
                         <div className="p-6 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center text-xs text-slate-500">
-                          No students registered in this class yet. Enroll online students or add/import offline students above.
+                          No students registered in this class yet. Enrol online students or add/import offline students above.
                         </div>
                       ) : (
                         <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800">
@@ -3288,6 +3301,9 @@ export const AttendancePage: React.FC = () => {
                   const matchedCourse = myCourses.find((c) => c.id === record.courseId);
                   const sessionKey = record.id || `${record.courseId}_${record.date}_${record.startMs || ""}`;
                   const isSessionExpanded = Boolean(record.id && expandedSessionIds[record.id]);
+                  const resolvedRecordState = resolveRecordLiveState(record);
+                  const isRecordLive = resolvedRecordState.isLive;
+                  const resolvedEndTime = resolvedRecordState.resolvedEndTime;
 
                   return (
                     <div
@@ -3301,7 +3317,9 @@ export const AttendancePage: React.FC = () => {
                               <Calendar className="w-3.5 h-3.5 mr-1 text-[#0078d4]" />
                               {record.date}
                               {record.startTime ? ` · ${record.startTime}` : ""}
-                              {record.endTime ? `–${record.endTime}` : ""}
+                              {!isRecordLive && resolvedEndTime
+                                ? ` – ${resolvedEndTime}`
+                                : ""}
                             </span>
 
                             <span
@@ -3329,15 +3347,19 @@ export const AttendancePage: React.FC = () => {
                               </span>
                             </span>
 
-                            {record.sessionStatus && (
+                            {(record.sessionStatus || resolvedEndTime) && (
                               <span
                                 className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
-                                  record.sessionStatus === "live"
+                                  isRecordLive
                                     ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20"
                                     : "bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300"
                                 }`}
                               >
-                                {record.sessionStatus === "live" ? "Live Session" : "Settled"}
+                                {isRecordLive
+                                  ? "Live Session"
+                                  : resolvedEndTime
+                                  ? `Ended · ${resolvedEndTime}`
+                                  : "Ended"}
                               </span>
                             )}
 
@@ -3451,7 +3473,7 @@ export const AttendancePage: React.FC = () => {
                                 }}
                                 className="px-3 py-1.5 rounded-xl bg-[#0078d4]/10 hover:bg-[#0078d4]/20 text-[#0078d4] dark:text-[#04a4ec] font-bold text-[11px] whitespace-nowrap cursor-pointer"
                               >
-                                {record.sessionStatus === "live"
+                                {isRecordLive
                                   ? record.eventId
                                     ? "Manage / End Event"
                                     : "Manage / End Class"
@@ -3535,9 +3557,9 @@ export const AttendancePage: React.FC = () => {
                                     {entry.checkInTime || "--:--"}
                                   </td>
                                   <td className="py-2 pr-3 font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                                    {entry.activeInClass && !entry.checkOutTime
+                                    {isRecordLive && entry.activeInClass && !entry.checkOutTime
                                       ? "In Class"
-                                      : entry.checkOutTime || "--:--"}
+                                      : entry.checkOutTime || resolvedEndTime || "--:--"}
                                   </td>
                                   <td className="py-2 pr-3 font-mono tabular-nums font-bold text-[#0078d4] dark:text-[#04a4ec]">
                                     {entry.durationMinutes ? `${entry.durationMinutes}m` : "0m"}
@@ -3590,7 +3612,7 @@ export const AttendancePage: React.FC = () => {
 
           {truancyReport.length === 0 ? (
             <div className="p-12 text-center bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 text-slate-500 text-xs">
-              No enrollment rosters available to evaluate truancy.
+              No enrolment rosters available to evaluate truancy.
             </div>
           ) : (
             <div className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-xs">
@@ -3811,6 +3833,132 @@ export const AttendancePage: React.FC = () => {
             setTargetRollCallRecord(null);
           }}
         />
+      )}
+
+      <QrIdScannerModal
+        isOpen={showGateQrScanner}
+        onClose={() => setShowGateQrScanner(false)}
+        title="Campus Gate QR ID Scanner"
+        subtitle="Scan any student or instructor's Backpack QR ID card for automatic campus clock-in or clock-out."
+        onScanPerson={async (parsed: ParsedMemberScan): Promise<QrScanOutcome> => {
+          const emailLower = (parsed.email || "").trim().toLowerCase();
+          const codeUpper = (parsed.memberCode || "").trim().toUpperCase();
+
+          const matchedDir = gateDirectoryPeople.find((p) => {
+            if (parsed.userId && p.id === parsed.userId) return true;
+            if (emailLower && p.email && p.email.trim().toLowerCase() === emailLower) {
+              return true;
+            }
+            const generatedCode = buildMemberIdCode(p.id, p.role, p.code);
+            if (codeUpper && (generatedCode === codeUpper || (p.code || "").toUpperCase() === codeUpper)) {
+              return true;
+            }
+            return false;
+          });
+
+          const matchedGlobalUser = !matchedDir
+            ? allUsers.find((u) => {
+                if (parsed.userId && u.id === parsed.userId) return true;
+                if (emailLower && (u.email || "").trim().toLowerCase() === emailLower) {
+                  return true;
+                }
+                return (
+                  Boolean(codeUpper) &&
+                  buildMemberIdCode(u.id, u.role) === codeUpper
+                );
+              })
+            : undefined;
+
+          const personId =
+            matchedDir?.id || matchedGlobalUser?.id || parsed.userId;
+          const personName =
+            matchedDir?.name || matchedGlobalUser?.name || parsed.name;
+          const personEmail =
+            matchedDir?.email || matchedGlobalUser?.email || parsed.email;
+          const resolvedRole: "teacher" | "student" =
+            matchedDir?.role ||
+            (matchedGlobalUser?.role === "instructor" ||
+            matchedGlobalUser?.role === "org_admin" ||
+            parsed.role === "instructor" ||
+            parsed.role === "teacher" ||
+            parsed.role === "org_admin"
+              ? "teacher"
+              : "student");
+          const personType: "online" | "offline" = matchedDir?.type || "online";
+          const orgId = matchedDir?.orgId || primaryOrgId || "school";
+
+          if (!personId || !personName) {
+            return {
+              success: false,
+              message:
+                "No matching student or instructor was found for that QR code or ID.",
+            };
+          }
+
+          const { nowTime } = captureClockSnapshot();
+          const todayLog = gateLogs.find(
+            (l) => l.personId === personId && l.date === todayDateStr,
+          );
+
+          if (todayLog?.status === "on_campus") {
+            const updated = await gateClockOut({
+              orgId,
+              personId,
+              personName,
+              note: gateOperatorNote.trim() || "QR Gate Scan",
+            });
+            setGateOperatorNote("");
+            const msg = `${personName} (${resolvedRole}) clocked OUT automatically at ${nowTime} · Campus time: ${updated ? formatGateMinutes(updated.totalCampusMinutes) : "0m"}.`;
+            setGateFeedback({ type: "success", message: msg });
+            return {
+              success: true,
+              personName,
+              actionLabel: "Clocked OUT",
+              message: msg,
+            };
+          }
+
+          await gateClockIn({
+            orgId,
+            personId,
+            personName,
+            personEmail,
+            personRole: resolvedRole,
+            personType,
+            note: gateOperatorNote.trim() || "QR Gate Scan",
+          });
+          setGateOperatorNote("");
+          const msg = `${personName} (${resolvedRole}) clocked IN automatically at ${nowTime}.`;
+          setGateFeedback({ type: "success", message: msg });
+          return {
+            success: true,
+            personName,
+            actionLabel: "Clocked IN",
+            message: msg,
+          };
+        }}
+      />
+
+      {showMyIdCardModal && currentUser && (
+        <div className="fixed inset-0 z-[70] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="relative max-w-2xl w-full my-6">
+            <button
+              type="button"
+              onClick={() => setShowMyIdCardModal(false)}
+              className="absolute -top-3 -right-3 z-10 w-9 h-9 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-200 flex items-center justify-center shadow-lg cursor-pointer hover:text-slate-900"
+              aria-label="Close ID Card"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <MemberIdCard
+              user={currentUser}
+              organizations={organizations}
+              orgMembers={orgMembers}
+              courses={courses}
+              enrollmentRequests={enrollmentRequests}
+            />
+          </div>
+        </div>
       )}
 
       <CustomAlert

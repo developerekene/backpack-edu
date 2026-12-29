@@ -28,12 +28,16 @@ import { useAppContext } from "../../store/AppContext";
 import { useEventContext, userToCreator } from "../../store/EventContext";
 import type { AppEvent } from "../../store/EventContext";
 import type {
+  EventBannerSize,
   EventFormatCategory,
   EventScheduleType,
   EventVisibilityType,
 } from "../../types";
 import {
+  EVENT_BANNER_SIZE_OPTIONS,
   EVENT_FORMAT_OPTIONS,
+  getEventBannerClasses,
+  normaliseEventBannerSize,
   normaliseEventFormat,
   normaliseEventType,
 } from "../../lib/eventMeta";
@@ -223,6 +227,9 @@ export const EventCreation: React.FC<EventCreationProps> = ({
         ? initialDraft.recurringDays
         : []) as number[],
     bannerUrl: existingEvent?.bannerUrl ?? initialDraft?.bannerUrl ?? "",
+    bannerSize: normaliseEventBannerSize(
+      existingEvent?.bannerSize ?? initialDraft?.bannerSize,
+    ) as EventBannerSize,
     location: existingEvent?.location ?? initialDraft?.location ?? "Backpack Live Room",
     eventType: (existingEvent
       ? normaliseEventType(existingEvent)
@@ -335,6 +342,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
       durationMinutes: 0,
       recurringDays: [],
       bannerUrl: "",
+      bannerSize: "standard" as EventBannerSize,
       location: "Backpack Live Room",
       eventType: "go_live",
       category: "webinar",
@@ -378,10 +386,10 @@ export const EventCreation: React.FC<EventCreationProps> = ({
               <Lock className="w-7 h-7" />
             </div>
             <h3 className="mt-4 text-lg font-bold text-slate-900 dark:text-white">
-              Organizations &amp; Instructors Only
+              Authorised Organisers Only
             </h3>
             <p className="mt-2 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
-              Organizations and instructors can create both Go Live and Private webinars, conferences, meetings, summits, and workshops.
+              Organisations and authorised hosts can create both Go Live and Private webinars, conferences, meetings, summits, and workshops.
             </p>
             <button
               onClick={onClose}
@@ -604,7 +612,15 @@ export const EventCreation: React.FC<EventCreationProps> = ({
     setBannerError("");
     setBannerUploading(true);
     try {
-      const compressed = await compressBannerImage(file);
+      const sizeSpec =
+        EVENT_BANNER_SIZE_OPTIONS.find((opt) => opt.value === form.bannerSize) ??
+        EVENT_BANNER_SIZE_OPTIONS[0];
+      const compressed = await compressBannerImage(
+        file,
+        sizeSpec.maxWidth,
+        sizeSpec.maxHeight,
+        0.82,
+      );
       setField("bannerUrl", compressed);
     } catch {
       setBannerError("Could not process that banner image. Please try another.");
@@ -759,6 +775,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
           ? form.recurringDays.slice().sort((a, b) => a - b)
           : undefined,
       bannerUrl: form.bannerUrl.trim() || undefined,
+      bannerSize: form.bannerSize,
       location: form.location.trim(),
       link: undefined,
       mode: "online" as const,
@@ -829,7 +846,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                 )}
                 {effectiveEventType === "go_live"
                   ? "Go Live Event"
-                  : "Private Organization Event"}
+                  : "Private Organisation Event"}
               </span>
               {!isEditMode && (
                 <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
@@ -904,7 +921,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
               <button
                 type="button"
                 onClick={() => setField("eventType", "private")}
-                title="Create a private event for anyone you invite, organization affiliates, or a specific course"
+                title="Create a private event for anyone you invite, organisation affiliates, or a specific course"
                 className={`p-3.5 rounded-2xl border text-left transition cursor-pointer ${
                   effectiveEventType === "private"
                     ? "border-emerald-600 bg-emerald-500/10 ring-1 ring-emerald-500/30"
@@ -918,7 +935,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Host with anyone you invite, organization affiliates, or a specific course — never shown on the public Home page.
+                  Host with anyone you invite, organisation affiliates, or a specific course — never shown on the public Home page.
                 </p>
               </button>
             </div>
@@ -1355,21 +1372,77 @@ export const EventCreation: React.FC<EventCreationProps> = ({
               )}
             </div>
 
-            {form.bannerUrl && (
-              <div className="relative aspect-[16/7] w-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-900">
-                <img
-                  src={form.bannerUrl}
-                  alt="Event banner preview"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
+            {form.bannerUrl &&
+              (() => {
+                const previewBanner = getEventBannerClasses(
+                  form.bannerSize,
+                  "preview",
+                );
+                return (
+                  <div
+                    className={`relative w-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-900 ${previewBanner.container}`}
+                  >
+                    <img
+                      src={form.bannerUrl}
+                      alt="Event banner preview"
+                      referrerPolicy="no-referrer"
+                      className={previewBanner.image}
+                    />
+                  </div>
+                );
+              })()}
+
+            <div className="space-y-1.5">
+              <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Banner Size
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {EVENT_BANNER_SIZE_OPTIONS.map((opt) => {
+                  const selected = form.bannerSize === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setField("bannerSize", opt.value)}
+                      className={`text-left rounded-xl border px-3.5 py-2.5 transition cursor-pointer ${
+                        selected
+                          ? "border-[#0078d4] bg-[#0078d4]/10 dark:bg-[#0078d4]/15"
+                          : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/60 hover:border-slate-300 dark:hover:border-slate-600"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p
+                          className={`text-xs font-bold ${
+                            selected
+                              ? "text-[#0078d4] dark:text-[#04a4ec]"
+                              : "text-slate-800 dark:text-slate-100"
+                          }`}
+                        >
+                          {opt.label}
+                        </p>
+                        <span
+                          className={`text-[11px] font-semibold tabular-nums ${
+                            selected
+                              ? "text-[#0078d4] dark:text-[#04a4ec]"
+                              : "text-slate-500 dark:text-slate-400"
+                          }`}
+                        >
+                          {opt.dimensions}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        {opt.hint}
+                      </p>
+                    </button>
+                  );
+                })}
               </div>
-            )}
+            </div>
 
             <div className="flex flex-col sm:flex-row gap-3">
               <label className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-dashed border-[#0078d4]/50 bg-[#0078d4]/5 hover:bg-[#0078d4]/10 text-[#0078d4] dark:text-[#04a4ec] text-xs font-bold transition cursor-pointer shrink-0">
                 <Upload className="w-4 h-4" />
-                <span>{bannerUploading ? "Optimizing Banner…" : "Upload Banner Image"}</span>
+                <span>{bannerUploading ? "Optimising Banner…" : "Upload Banner Image"}</span>
                 <input
                   type="file"
                   accept="image/*"
@@ -1424,7 +1497,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                   htmlFor="event-course"
                   className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5"
                 >
-                  Organization Audience
+                  Organisation Audience
                 </label>
                 <div className="relative">
                   <BookOpen className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
@@ -1439,7 +1512,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                       Anyone Invited (Direct Invite or Invite Link)
                     </option>
                     <option value="org_affiliates">
-                      All Accepted Organization Students &amp; Instructors
+                      All Accepted Organisation Members &amp; Students
                     </option>
                     {organizationCourses.length > 0 && (
                       <optgroup label="Specific course">
@@ -1462,7 +1535,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                   </select>
                 </div>
                 <p className="mt-1 text-[11px] text-slate-400">
-                  Host with anyone you invite via link or direct invite, all organization affiliates, or a specific course.
+                  Host with anyone you invite via link or direct invite, all organisation affiliates, or a specific course.
                 </p>
               </div>
             ) : (
@@ -1472,32 +1545,32 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                   Open Access + Waiting Room
                 </p>
                 <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Anyone can join without belonging to your organization. All participants enter the Waiting Room until you accept them.
+                  Anyone can join without belonging to your organisation. All participants enter the Waiting Room until you accept them.
                 </p>
               </div>
             )}
           </div>
 
-          {/* Assigned Facilitator (Instructor) */}
+          {/* Assigned Facilitator */}
           <div>
             <label
               htmlFor="event-facilitator"
               className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5"
             >
-              Session Facilitator (Instructor)
+              Session Facilitator
             </label>
             <div className="relative">
               <UserCheck className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
               <input
                 id="event-facilitator"
                 type="text"
-                list="instructors-datalist"
+                list="facilitators-datalist"
                 value={form.facilitatorName}
                 onChange={(e) => setField("facilitatorName", e.target.value)}
-                placeholder="e.g. Dr. Adaora Eze (or select instructor)"
+                placeholder="e.g. Dr. Adaora Eze (or select facilitator)"
                 className="w-full rounded-xl border border-slate-200 dark:border-slate-700 focus:border-[#0078d4] bg-white dark:bg-slate-800/70 pl-10 pr-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30 transition"
               />
-              <datalist id="instructors-datalist">
+              <datalist id="facilitators-datalist">
                 {instructorsList.map((inst) => (
                   <option key={inst.id} value={inst.name}>
                     {inst.name} {inst.email ? `(${inst.email})` : ""}

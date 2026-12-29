@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { buildLoginRedirectUrl } from "../../lib/authRedirect";
+import { getQualificationTypeLabel } from "../../lib/qualifications";
 import {
   Globe,
   ShieldCheck,
@@ -24,9 +26,9 @@ import {
   Clock,
   UserCheck,
   XCircle,
-  Smartphone,
+  // Smartphone,
   Calendar,
-  AlertCircle,
+  // AlertCircle,
   FileSpreadsheet,
   FileText,
   Bell,
@@ -43,15 +45,23 @@ import {
   Mic,
   Wifi,
   Hourglass,
+  Newspaper,
+  Monitor,
+  Lock,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 import { useAppContext } from "../../store/AppContext";
 import { useAuth } from "../../store/AuthContext";
 import { useEventContext, userToCreator } from "../../store/EventContext";
+import { useBlogContext } from "../../store/BlogContext";
+import { usePollContext } from "../../store/PollContext";
 import { Course } from "../../types";
 import { CourseDonationModal } from "../components/CourseDonationModal";
 import { Pagination } from "../components/Pagination";
 import {
   EVENT_FORMAT_LABELS,
+  getEventBannerClasses,
   getEventDetailsPath,
   normaliseEventFormat,
   normaliseEventType,
@@ -72,49 +82,42 @@ import {
   isSuperAdminUser,
 } from "../../lib/approval";
 import { getEffectivePrice, formatPriceWithDecimals } from "../../lib/price";
+import { normalizeLiveRoomName } from "../../lib/liveClass";
+import { requestServerWaitingRoom } from "../../lib/webrtcSignaling";
 import Footer from "../components/Footer";
 
+import {
+  STARTER_TESTIMONIALS,
+  computeTestimonialSummary,
+  deletePlatformTestimonial,
+  readCachedTestimonials,
+  submitPlatformTestimonial,
+  subscribeTestimonials,
+  type TestimonialItem,
+} from "../../lib/testimonials";
+
 const HOME_ITEMS_PER_PAGE = 10;
-
-interface TestimonialItem {
-  id: string;
-  name: string;
-  role: string;
-  rating: number;
-  message: string;
-  createdAt?: string;
-}
-
-const DEFAULT_TESTIMONIALS: TestimonialItem[] = [
-  {
-    id: "t1",
-    name: "Amaka Okafor",
-    role: "Instructor · Lagos Tech Academy",
-    rating: 5,
-    message: "Backpack makes organizing courses and tracking cohorts straightforward. Having attendance telemetry and live rooms in one platform saves our school hours.",
-  },
-  {
-    id: "t2",
-    name: "Chinedu Nwosu",
-    role: "Computer Science Student",
-    rating: 5,
-    message: "I love having my live classes, assignment submissions, and progress gradebook in one spot. The cloud recordings make exam revision so convenient.",
-  },
-  {
-    id: "t3",
-    name: "Esther James",
-    role: "School Administrator · Accra",
-    rating: 5,
-    message: "The automatic direct salary and tuition payout system is a gamechanger. Funds settle straight into our accounts with no reconciliation friction.",
-  },
-];
 
 const Home: React.FC = () => {
   const navigate = useNavigate();
   const { courses, organizations } = useAppContext();
-  const { currentUser } = useAuth();
-  const { events, addEvent, getWaitingParticipants, getRegistrationCount } =
-    useEventContext();
+  const { currentUser, firebaseUser } = useAuth();
+  const {
+    events,
+    addEvent,
+    getWaitingParticipants,
+    getRegistrationCount,
+    requestJoinEvent,
+  } = useEventContext();
+  const { posts: blogPosts } = useBlogContext();
+  const { polls: platformPolls } = usePollContext();
+  const featuredPublicPolls = useMemo(
+    () =>
+      platformPolls
+        .filter((p) => p.visibility === "public" && p.approvalStatus === "approved")
+        .slice(0, 3),
+    [platformPolls],
+  );
   const [donatingCourse, setDonatingCourse] = useState<Course | null>(null);
 
   // Courses & Events pagination state (10 per page)
@@ -141,61 +144,150 @@ const Home: React.FC = () => {
   const [selectedLiveCourseId, setSelectedLiveCourseId] = useState("");
   const [selectedLiveEventId, setSelectedLiveEventId] = useState("");
 
-  // Backpack Mobile Android launch pre-registration state
-  const [preRegisteredPlay, setPreRegisteredPlay] = useState(false);
-  const [showPlayToast, setShowPlayToast] = useState(false);
-
-  // Testimonials state
+  // Testimonials state (persisted globally in Firestore with real-time sync, edit, and delete)
   const [showTestimonialModal, setShowTestimonialModal] = useState(false);
+  const [editingTestimonialId, setEditingTestimonialId] = useState<string | null>(null);
   const [newRating, setNewRating] = useState(5);
   const [newMessage, setNewMessage] = useState("");
   const [newRoleTitle, setNewRoleTitle] = useState("");
   const [testimonialSuccess, setTestimonialSuccess] = useState(false);
+  const [isSavingTestimonial, setIsSavingTestimonial] = useState(false);
+  const [deletingTestimonialId, setDeletingTestimonialId] = useState<string | null>(null);
+  const [testimonialError, setTestimonialError] = useState<string | null>(null);
+  const [testimonialStarFilter, setTestimonialStarFilter] = useState<"all" | "5" | "4plus">("all");
+  const [showAllTestimonials, setShowAllTestimonials] = useState(false);
 
-  const [userTestimonials, setUserTestimonials] = useState<TestimonialItem[]>(() => {
-    try {
-      const saved = localStorage.getItem("bp_testimonials");
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
+  const [userTestimonials, setUserTestimonials] = useState<TestimonialItem[]>(() =>
+    readCachedTestimonials(),
+  );
+
+  useEffect(() => {
+    return subscribeTestimonials(setUserTestimonials);
+  }, []);
+
+  const currentUserTestimonial = useMemo(() => {
+    if (!currentUser) return null;
+    return (
+      userTestimonials.find(
+        (t) =>
+          Boolean(t.userId) &&
+          (t.userId === currentUser.id ||
+            (firebaseUser?.uid && t.userId === firebaseUser.uid)),
+      ) || null
+    );
+  }, [currentUser, firebaseUser?.uid, userTestimonials]);
+
+  const displayedTestimonialsSource = useMemo(
+    () => (userTestimonials.length > 0 ? userTestimonials : STARTER_TESTIMONIALS),
+    [userTestimonials],
+  );
+
+  const testimonialSummary = useMemo(
+    () => computeTestimonialSummary(displayedTestimonialsSource),
+    [displayedTestimonialsSource],
+  );
+
+  const filteredTestimonials = useMemo(() => {
+    if (testimonialStarFilter === "5") {
+      return displayedTestimonialsSource.filter((t) => (t.rating || 5) === 5);
     }
-  });
-
-  const handleAddTestimonial = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newMessage.trim() || !currentUser) return;
-
-    const testimonial: TestimonialItem = {
-      id: `t_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      name: currentUser.name || "Backpack User",
-      role: newRoleTitle.trim() || (currentUser.role === "student" ? "Student" : currentUser.role === "instructor" ? "Instructor" : "Academy Administrator"),
-      rating: newRating,
-      message: newMessage.trim(),
-      createdAt: "Recently",
-    };
-
-    const updated = [testimonial, ...userTestimonials];
-    setUserTestimonials(updated);
-    try {
-      localStorage.setItem("bp_testimonials", JSON.stringify(updated));
-    } catch {
-      /* ignore */
+    if (testimonialStarFilter === "4plus") {
+      return displayedTestimonialsSource.filter((t) => (t.rating || 5) >= 4);
     }
+    return displayedTestimonialsSource;
+  }, [displayedTestimonialsSource, testimonialStarFilter]);
 
-    setTestimonialSuccess(true);
-    setTimeout(() => {
-      setTestimonialSuccess(false);
-      setShowTestimonialModal(false);
-      setNewMessage("");
-      setNewRoleTitle("");
+  const visibleTestimonials = useMemo(
+    () => (showAllTestimonials ? filteredTestimonials : filteredTestimonials.slice(0, 6)),
+    [filteredTestimonials, showAllTestimonials],
+  );
+
+  const openTestimonialComposer = (existing?: TestimonialItem | null) => {
+    setTestimonialError(null);
+    setTestimonialSuccess(false);
+    if (existing) {
+      setEditingTestimonialId(existing.id);
+      setNewRating(existing.rating || 5);
+      setNewRoleTitle(existing.role || "");
+      setNewMessage(existing.message || "");
+    } else {
+      setEditingTestimonialId(null);
       setNewRating(5);
-    }, 1200);
+      setNewRoleTitle("");
+      setNewMessage("");
+    }
+    setShowTestimonialModal(true);
   };
 
-  // Secondary school tracking suite interactive tab
+  const handleAddTestimonial = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newMessage.trim() || !currentUser || isSavingTestimonial) return;
+
+    setIsSavingTestimonial(true);
+    setTestimonialError(null);
+
+    try {
+      const saved = await submitPlatformTestimonial({
+        userId: currentUser.id,
+        name: currentUser.name || "Backpack User",
+        role:
+          newRoleTitle.trim() ||
+          (currentUser.role === "student"
+            ? "Student"
+            : currentUser.role === "instructor"
+              ? "Instructor"
+              : "School Administrator"),
+        rating: newRating,
+        message: newMessage.trim(),
+        contextType: "manual",
+        existingId: editingTestimonialId || undefined,
+      });
+
+      setUserTestimonials((prev) => {
+        if (editingTestimonialId) {
+          return prev.map((t) =>
+            t.id === editingTestimonialId
+              ? { ...t, ...saved, createdAt: t.createdAt || saved.createdAt, createdAtIso: t.createdAtIso || saved.createdAtIso }
+              : t,
+          );
+        }
+        if (prev.some((t) => t.id === saved.id)) return prev;
+        return [saved, ...prev];
+      });
+
+      setTestimonialSuccess(true);
+      setTimeout(() => {
+        setTestimonialSuccess(false);
+        setShowTestimonialModal(false);
+        setEditingTestimonialId(null);
+        setNewMessage("");
+        setNewRoleTitle("");
+        setNewRating(5);
+      }, 1100);
+    } catch {
+      setTestimonialError("Could not publish your testimonial right now. Please try again.");
+    } finally {
+      setIsSavingTestimonial(false);
+    }
+  };
+
+  const handleDeleteTestimonial = async (id: string) => {
+    if (!id || deletingTestimonialId) return;
+    setDeletingTestimonialId(id);
+    try {
+      await deletePlatformTestimonial(id);
+      setUserTestimonials((prev) => prev.filter((t) => t.id !== id));
+    } catch {
+      /* ignore */
+    } finally {
+      setDeletingTestimonialId(null);
+    }
+  };
+
+  // Live classroom & school administration suite interactive tab
   const [activeSchoolTab, setActiveSchoolTab] = useState<
-    "signin_signout" | "grades" | "performance" | "parents"
-  >("signin_signout");
+    "live_class" | "signin_signout" | "grades" | "performance" | "parents"
+  >("live_class");
 
   // Step-by-Step Workflow state
   const [activeStepTab, setActiveStepTab] = useState<"students" | "creators">("students");
@@ -289,23 +381,37 @@ const Home: React.FC = () => {
     [sortedHomeEvents],
   );
 
+  const featuredJournalPosts = useMemo(
+    () =>
+      blogPosts
+        .filter(
+          (p) =>
+            p.approvalStatus !== "pending" &&
+            p.approvalStatus !== "rejected" &&
+            p.visibility === "public" &&
+            Boolean(p.title?.trim()),
+        )
+        .slice(0, 3),
+    [blogPosts],
+  );
+
   const studentSteps = [
     {
       step: "01",
       title: "Discover Accredited Courses",
       description:
-        "Browse verified programs across STEM, software engineering, business, and vocational trades. Filter by syllabus, regional currency, and partner academy.",
+        "Browse verified programmes across STEM, software engineering, business, and vocational trades. Filter by syllabus, regional currency, and partner academy.",
       feature: "Search & Institution Filters",
       icon: Search,
       to: "/explore",
-      actionText: "Browse catalog",
+      actionText: "Browse catalogue",
     },
     {
       step: "02",
-      title: "Enroll with Flexible Payments",
+      title: "Enrol with Flexible Payments",
       description:
-        "Access sponsored vocational courses with 100% tuition waivers, or pay securely with one-time or split installment options in NGN, GHS, or KES.",
-      feature: "Split Checkout",
+        "Access sponsored vocational courses with 100% tuition waivers, or pay securely with one-time or instalment options in NGN, GHS, or KES.",
+      feature: "Flexible Checkout",
       icon: CreditCard,
       to: "/explore",
       actionText: "Payment options",
@@ -402,8 +508,7 @@ const Home: React.FC = () => {
               </h1>
 
               <p className="text-sm sm:text-lg md:text-xl text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl mx-auto font-normal font-body px-2">
-                Backpack connects students, secondary schools, universities, and vocational academies. 
-                Attend live HD video classes, manage school attendance and grading, and settle tuition in regional African currencies.
+                Backpack brings together live classrooms, global live events, and independent journals across Africa. Teach courses, host summits and community gatherings, publish long-form stories, and settle payments in regional currencies.
               </p>
             </div>
 
@@ -413,7 +518,7 @@ const Home: React.FC = () => {
                 to="/explore"
                 className="w-full sm:w-auto px-6 py-3 bg-[#0078d4] hover:bg-[#006cbd] text-white font-semibold rounded-xl transition-all shadow-sm hover:shadow-md flex items-center justify-center gap-2 cursor-pointer"
               >
-                <span>Explore Catalog</span>
+                <span>Explore Catalogue</span>
                 <ArrowRight className="w-4 h-4" />
               </Link>
               <Link
@@ -435,20 +540,20 @@ const Home: React.FC = () => {
             {/* Proof Bar (Microsoft / Coursera Metric Tiles) */}
             <div className="pt-6 sm:pt-8 grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 max-w-3xl sm:max-w-4xl mx-auto w-full">
               <div className="p-3 sm:p-5 rounded-xl sm:rounded-2xl bg-white dark:bg-[#0f2231]/90 border border-[#d6e9f8] dark:border-[#1e3a52] text-center shadow-xs hover:border-blue-300 dark:hover:border-blue-700 transition-colors">
-                <div className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-heading text-slate-900 dark:text-white tracking-tight">100+</div>
-                <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1 font-medium font-body leading-tight">Partner Academies</div>
+                <div className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-heading text-slate-900 dark:text-white tracking-tight tabular-nums">100+</div>
+                <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1 font-medium font-body leading-tight">Partner Organisations</div>
               </div>
               <div className="p-3 sm:p-5 rounded-xl sm:rounded-2xl bg-white dark:bg-[#0f2231]/90 border border-[#d6e9f8] dark:border-[#1e3a52] text-center shadow-xs hover:border-blue-300 dark:hover:border-blue-700 transition-colors">
-                <div className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-heading text-[#0078d4] tracking-tight">15+</div>
+                <div className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-heading text-[#0078d4] tracking-tight tabular-nums">15+</div>
                 <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1 font-medium font-body leading-tight">Regional Currencies</div>
               </div>
               <div className="p-3 sm:p-5 rounded-xl sm:rounded-2xl bg-white dark:bg-[#0f2231]/90 border border-[#d6e9f8] dark:border-[#1e3a52] text-center shadow-xs hover:border-blue-300 dark:hover:border-blue-700 transition-colors">
-                <div className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-heading text-emerald-600 dark:text-emerald-400 tracking-tight">100%</div>
+                <div className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-heading text-emerald-600 dark:text-emerald-400 tracking-tight tabular-nums">100%</div>
                 <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1 font-medium font-body leading-tight">Direct Bank Settlement</div>
               </div>
               <div className="p-3 sm:p-5 rounded-xl sm:rounded-2xl bg-white dark:bg-[#0f2231]/90 border border-[#d6e9f8] dark:border-[#1e3a52] text-center shadow-xs hover:border-blue-300 dark:hover:border-blue-700 transition-colors">
-                <div className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-heading text-slate-900 dark:text-white tracking-tight">HD Live</div>
-                <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1 font-medium font-body leading-tight">Interactive Classrooms</div>
+                <div className="text-2xl sm:text-3xl lg:text-4xl font-extrabold font-heading text-slate-900 dark:text-white tracking-tight">Live + Print</div>
+                <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1 font-medium font-body leading-tight">Events, Classes &amp; Journals</div>
               </div>
             </div>
           </div>
@@ -495,11 +600,11 @@ const Home: React.FC = () => {
           <span className="text-xs font-bold text-[#0078d4] uppercase tracking-wider font-heading">
             Why Choose Backpack
           </span>
-          <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold font-heading text-slate-900 dark:text-white tracking-tight">
-            Built for Real Academic Outcomes
+          <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold font-heading text-slate-900 dark:text-white tracking-tight text-balance">
+            Built for Learning, Live Gatherings &amp; Publishing
           </h2>
           <p className="text-slate-600 dark:text-slate-400 text-sm sm:text-base font-body">
-            Equipping African educators and learners with modern, dependable infrastructure.
+            Dependable digital infrastructure for schools, event organisers, communities, writers, and learners across Africa.
           </p>
         </div>
 
@@ -512,7 +617,7 @@ const Home: React.FC = () => {
               Pan-African Reach
             </h3>
             <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed font-body">
-              Empower students across Nigeria, Ghana, Kenya, and beyond with localized pricing, direct bank settlements, and seamless cross-border course delivery.
+              Reach audiences across Nigeria, Ghana, Kenya, and beyond with localised pricing, direct bank settlements, and borderless access to programmes and events.
             </p>
             <div className="pt-2 text-xs font-semibold text-[#0078d4] flex items-center gap-1 font-heading">
               <span>Multi-currency support</span>
@@ -525,30 +630,278 @@ const Home: React.FC = () => {
               <Video className="w-6 h-6" />
             </div>
             <h3 className="text-xl font-bold font-heading text-slate-900 dark:text-white">
-              Live HD Classrooms
+              Live Classes &amp; Global Events
             </h3>
             <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed font-body">
-              Deliver immersive video lectures powered by LiveKit HD. Screen sharing, real-time chat, collaborative workspaces, and automatic 24/7 cloud recording.
+              Host interactive HD classes, summits, town halls, and workshops directly in the browser with breakout rooms, screen sharing, host-controlled recording, and structured notes.
             </p>
             <div className="pt-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1 font-heading">
-              <span>Interactive real-time rooms</span>
+              <span>Built for cohorts &amp; large audiences</span>
               <ChevronRight className="w-4 h-4" />
             </div>
           </div>
 
           <div className="bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 rounded-2xl p-6 sm:p-8 space-y-4 shadow-xs hover:shadow-md transition-all">
             <div className="w-12 h-12 rounded-xl bg-amber-50 dark:bg-amber-950/70 border border-amber-100 dark:border-amber-900 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-              <GraduationCap className="w-6 h-6" />
+              <Newspaper className="w-6 h-6" />
             </div>
             <h3 className="text-xl font-bold font-heading text-slate-900 dark:text-white">
-              Academic Telemetry
+              Journals &amp; Academic Records
             </h3>
             <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed font-body">
-              Track student mastery with continuous assessment gradebooks, attendance check-ins, early remediation flags, and verifiable digital completion certificates.
+              Publish long-form essays, industry commentary, and community updates on Backpack Journal alongside verified attendance logs, gradebooks, and digital credentials.
             </p>
             <div className="pt-2 text-xs font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-1 font-heading">
-              <span>Automated scorecards & transcripts</span>
+              <span>Publishing &amp; verified outcomes</span>
               <ChevronRight className="w-4 h-4" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ======================================================== */}
+      {/* 2B. BEYOND THE CLASSROOM: LIVE EVENTS & BACKPACK JOURNAL */}
+      {/* ======================================================== */}
+      <section className="space-y-8">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6">
+          <div className="space-y-2 max-w-2xl">
+            <p className="text-xs font-semibold text-[#0078d4] dark:text-[#04a4ec] font-heading">
+              Beyond the Classroom
+            </p>
+            <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold font-heading text-slate-900 dark:text-white tracking-tight text-balance">
+              Host Live Events, Publish Journals &amp; Run Polls for Any Audience
+            </h2>
+            <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed font-body">
+              Backpack is more than a school platform. Founders, communities, corporate teams, faith groups, and independent writers use Backpack to gather live, publish long-form stories, and run verified polls.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-4 text-xs sm:text-sm font-semibold font-heading shrink-0">
+            <Link
+              to="/events"
+              className="text-[#0078d4] dark:text-[#04a4ec] hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <span>Browse Live Events</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+            <Link
+              to="/journal"
+              className="text-slate-700 dark:text-slate-200 hover:text-[#0078d4] dark:hover:text-[#04a4ec] hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <span>Open Backpack Journal</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+            <Link
+              to="/polls"
+              className="text-slate-700 dark:text-slate-200 hover:text-[#0078d4] dark:hover:text-[#04a4ec] hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <span>Explore Polls</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+          {/* 01. Live Events & Global Gatherings */}
+          <div className="lg:col-span-4 bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-6">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+                <span className="font-semibold text-[#0078d4] dark:text-[#04a4ec] font-heading">
+                  01. Live Events &amp; Gatherings
+                </span>
+                <span className="tabular-nums">
+                  {goLiveEventsList.length > 0
+                    ? `${goLiveEventsList.length} upcoming live ${goLiveEventsList.length === 1 ? "session" : "sessions"}`
+                    : "Browser-based live rooms"}
+                </span>
+              </div>
+
+              <h3 className="text-xl sm:text-2xl font-bold font-heading text-slate-900 dark:text-white leading-snug text-balance">
+                Conferences, Summits, Town Halls &amp; Workshops
+              </h3>
+
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-body">
+                Launch public or private live sessions for teams, communities, and audiences of any size. Manage attendee registration, shareable event pages, waiting rooms, breakout sessions, live Q&amp;A, host-controlled recording, and structured meeting notes without installing extra software.
+              </p>
+
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-700/80 space-y-2.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 font-body">
+                <div className="flex items-start gap-2.5">
+                  <CalendarDays className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec] shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-slate-900 dark:text-white">Dedicated Event Pages &amp; Registration:</strong> Custom banners, schedules, speaker details, and attendee sign-ups.
+                  </span>
+                </div>
+                <div className="flex items-start gap-2.5">
+                  <Radio className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-slate-900 dark:text-white">Interactive Stage &amp; Breakouts:</strong> Host panel discussions, spotlight speakers, split into group rooms, and capture cloud-synced chat.
+                  </span>
+                </div>
+                <div className="flex items-start gap-2.5">
+                  <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-slate-900 dark:text-white">Host Recording Controls:</strong> Choose whether only moderators, all participants, or no one may record your event.
+                  </span>
+                </div>
+              </div>
+
+              <p className="text-xs text-slate-500 dark:text-slate-400 pt-1">
+                Tech summits · Community town halls · Business webinars · Product launches · Workshops
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-slate-100 dark:border-slate-700/80 font-heading">
+              <Link
+                to="/events"
+                className="px-5 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs sm:text-sm font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <span>Explore Live Events</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+              <Link
+                to={currentUser ? "/events" : "/signup"}
+                className="px-4 py-2.5 text-slate-700 dark:text-slate-200 hover:text-[#0078d4] dark:hover:text-[#04a4ec] text-xs sm:text-sm font-semibold transition whitespace-nowrap"
+              >
+                Host an Event
+              </Link>
+            </div>
+          </div>
+
+          {/* 02. Backpack Journal & Publishing */}
+          <div className="lg:col-span-4 bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-6">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+                <span className="font-semibold text-[#0078d4] dark:text-[#04a4ec] font-heading">
+                  02. Backpack Journal
+                </span>
+                <span>Independent &amp; Organisational Publishing</span>
+              </div>
+
+              <h3 className="text-xl sm:text-2xl font-bold font-heading text-slate-900 dark:text-white leading-snug text-balance">
+                Long-Form Articles, Research &amp; Community Stories
+              </h3>
+
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-body">
+                Publish essays, news, product updates, cultural commentary, and practical guides directly on Backpack Journal. Built for fast reading on mobile and desktop with cover media, reader comments, and direct link sharing.
+              </p>
+
+              {/* Live Published Journal Preview */}
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-700/80 divide-y divide-slate-100 dark:divide-slate-700/80">
+                {featuredJournalPosts.length > 0 ? (
+                  featuredJournalPosts.map((post) => (
+                    <Link
+                      key={post.id}
+                      to={`/journal/${post.id}`}
+                      className="py-3 first:pt-1 last:pb-0 flex items-start justify-between gap-3 group"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="text-sm font-semibold font-heading text-slate-900 dark:text-white group-hover:text-[#0078d4] dark:group-hover:text-[#04a4ec] transition-colors line-clamp-1">
+                          {post.title}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                          <span className="truncate">{post.authorName}</span>
+                          {post.category && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{post.category}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#0078d4] dark:group-hover:text-[#04a4ec] shrink-0 mt-1 transition-colors" />
+                    </Link>
+                  ))
+                ) : (
+                  <p className="py-2 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Read original perspectives, product guides, announcements, and community publications from writers and organisations across Africa.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-slate-100 dark:border-slate-700/80 font-heading">
+              <Link
+                to="/journal"
+                className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 rounded-xl text-xs sm:text-sm font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <span>Read Backpack Journal</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+              <Link
+                to={currentUser ? "/journal/create" : "/signup"}
+                className="px-4 py-2.5 text-slate-700 dark:text-slate-200 hover:text-[#0078d4] dark:hover:text-[#04a4ec] text-xs sm:text-sm font-semibold transition whitespace-nowrap"
+              >
+                Write a Journal Post
+              </Link>
+            </div>
+          </div>
+
+          {/* 03. Backpack Polls */}
+          <div className="lg:col-span-4 bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-6">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+                <span className="font-semibold text-[#0078d4] dark:text-[#04a4ec] font-heading">
+                  03. Backpack Polls
+                </span>
+                <span>Public, Org &amp; Live Voting</span>
+              </div>
+
+              <h3 className="text-xl sm:text-2xl font-bold font-heading text-slate-900 dark:text-white leading-snug text-balance">
+                Community Votes, Elections &amp; Instant Live Feedback
+              </h3>
+
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-body">
+                Launch single-choice, multi-select, yes/no, or 1–5 rating polls for public audiences, organisations, live calls, journals, and classrooms with real-time tallies and CSV export.
+              </p>
+
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-700/80 divide-y divide-slate-100 dark:divide-slate-700/80">
+                {featuredPublicPolls.length > 0 ? (
+                  featuredPublicPolls.map((poll) => (
+                    <Link
+                      key={poll.id}
+                      to={`/polls/${poll.id}`}
+                      className="py-3 first:pt-1 last:pb-0 flex items-start justify-between gap-3 group"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="text-sm font-semibold font-heading text-slate-900 dark:text-white group-hover:text-[#0078d4] dark:group-hover:text-[#04a4ec] transition-colors line-clamp-1">
+                          {poll.question}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                          <span>{poll.totalVotes} votes</span>
+                          {poll.category && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-sans">{poll.category}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#0078d4] dark:group-hover:text-[#04a4ec] shrink-0 mt-1 transition-colors" />
+                    </Link>
+                  ))
+                ) : (
+                  <p className="py-2 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Run transparent elections, gather audience questions during live sessions, and embed live polls inside Backpack Journal posts.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-slate-100 dark:border-slate-700/80 font-heading">
+              <Link
+                to="/polls"
+                className="px-5 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs sm:text-sm font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <span>Explore Polls</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+              <Link
+                to={currentUser ? "/polls/create" : "/signup"}
+                className="px-4 py-2.5 text-slate-700 dark:text-slate-200 hover:text-[#0078d4] dark:hover:text-[#04a4ec] text-xs sm:text-sm font-semibold transition whitespace-nowrap"
+              >
+                Create a Poll
+              </Link>
             </div>
           </div>
         </div>
@@ -569,7 +922,7 @@ const Home: React.FC = () => {
           </h2>
 
           <p className="text-slate-600 dark:text-slate-300 text-sm sm:text-base leading-relaxed font-body">
-            Whether you run a high school, a software coding academy, or a vocational training center, Backpack provides everything needed to host live classes, organize syllabuses, manage student rosters, and receive 100% direct bank settlements.
+            Whether you run a high school, a software coding academy, or a vocational training centre, Backpack provides everything needed to host live classes, organise syllabuses, manage student rosters, and receive 100% direct bank settlements.
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-sm text-slate-700 dark:text-slate-200 font-body">
@@ -579,7 +932,7 @@ const Home: React.FC = () => {
             </div>
             <div className="flex items-center gap-2.5">
               <Check className="w-4 h-4 text-emerald-600 shrink-0 font-bold" />
-              <span>Multi-Currency Tuition & Split Payouts</span>
+              <span>Multi-Currency Tuition &amp; Direct Payouts</span>
             </div>
             <div className="flex items-center gap-2.5">
               <Check className="w-4 h-4 text-emerald-600 shrink-0 font-bold" />
@@ -603,7 +956,7 @@ const Home: React.FC = () => {
               to="/explore"
               className="w-full sm:w-auto px-7 py-3 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-xl font-semibold text-sm transition shadow-xs flex items-center justify-center cursor-pointer"
             >
-              Explore Programs
+              Explore Programmes
             </Link>
           </div>
         </div>
@@ -730,7 +1083,7 @@ const Home: React.FC = () => {
                     Backpack Online Classroom
                   </h3>
                   <p className="text-xs sm:text-sm text-[#0078d4] dark:text-[#04a4ec] font-medium font-body">
-                    Live HD video rooms, 24/7 cloud recordings, instant automated telemetry, and connected guardians.
+                    Live HD video rooms, 24/7 cloud recordings, instant attendance tracking, and connected guardians.
                   </p>
                 </div>
                 <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#0078d4] text-white flex items-center justify-center shrink-0 shadow-sm">
@@ -743,7 +1096,7 @@ const Home: React.FC = () => {
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 font-semibold font-heading text-[#0078d4] uppercase tracking-wider text-[10px] sm:text-[11px]">
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-                    <span className="truncate">Live Virtual Room · LiveKit HD</span>
+                    <span className="truncate">Live Virtual Classroom · HD</span>
                   </span>
                   <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold shrink-0">128 Students Active</span>
                 </div>
@@ -782,7 +1135,7 @@ const Home: React.FC = () => {
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                   <div>
                     <strong className="text-slate-900 dark:text-white block font-semibold font-heading">
-                      Automated Sign-In Telemetry & Timestamps
+                      Automated Sign-In &amp; Timestamps
                     </strong>
                     <span className="text-slate-600 dark:text-slate-400 text-xs leading-relaxed">
                       Instant verified check-in records. Punctuality, attendance rates, and cohort logs generated automatically.
@@ -846,29 +1199,29 @@ const Home: React.FC = () => {
         {/* Section Header */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-slate-200 dark:border-slate-700 pb-6">
           <div className="space-y-2 max-w-2xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-[#0078d4] dark:text-blue-300 text-xs font-semibold font-heading">
+            <div className="inline-flex items-center gap-2 text-[#0078d4] dark:text-[#04a4ec] text-xs font-semibold font-heading">
               <School className="w-3.5 h-3.5 shrink-0" />
-              <span>Secondary School Administration & Student Tracking</span>
+              <span>Live Classrooms, Attendance &amp; Assessment</span>
             </div>
-            <h2 className="text-2xl sm:text-3xl font-bold font-heading text-slate-900 dark:text-white tracking-tight break-words">
-              Complete Student, Gradebook & Guardian Management
+            <h2 className="text-2xl sm:text-3xl font-bold font-heading text-slate-900 dark:text-white tracking-tight break-words text-balance">
+              Live Classes, Daily Attendance &amp; Continuous Assessment
             </h2>
             <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed font-body">
-              Backpack gives school leaders, teachers, and parents unified control over student attendance, continuous assessment gradebooks, and performance telemetry.
+              Run interactive HD live classes with breakout rooms and structured notes, log verified daily attendance, and manage continuous assessment gradebooks from one connected workspace.
             </p>
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 w-full lg:w-auto shrink-0 font-heading">
             <Link
               to="/onboard"
-              className="w-full sm:w-auto px-5 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs sm:text-sm font-semibold transition shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full sm:w-auto px-5 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs sm:text-sm font-semibold transition shadow-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <span>Register Secondary School</span>
+              <span>Register an Organisation</span>
               <ArrowRight className="w-4 h-4" />
             </Link>
             <Link
               to="/about-us"
-              className="w-full sm:w-auto px-5 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs sm:text-sm font-semibold transition border border-slate-200 dark:border-slate-600 flex items-center justify-center cursor-pointer"
+              className="w-full sm:w-auto px-5 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs sm:text-sm font-semibold transition border border-slate-200 dark:border-slate-600 flex items-center justify-center cursor-pointer whitespace-nowrap"
             >
               Learn More
             </Link>
@@ -877,11 +1230,24 @@ const Home: React.FC = () => {
 
         {/* Interactive Feature Tabs */}
         <div className="space-y-6">
-          <div className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-2 lg:grid-cols-4 gap-1.5 sm:gap-2 p-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-heading">
+          <div className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-3 gap-1.5 sm:gap-2 p-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-heading">
+            <button
+              type="button"
+              onClick={() => setActiveSchoolTab("live_class")}
+              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap shrink-0 sm:shrink ${
+                activeSchoolTab === "live_class"
+                  ? "bg-white dark:bg-slate-800 text-[#0078d4] shadow-xs font-bold"
+                  : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+              }`}
+            >
+              <Video className="w-4 h-4 shrink-0" />
+              <span className="truncate">Live Class</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setActiveSchoolTab("signin_signout")}
-              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap sm:whitespace-normal shrink-0 sm:shrink ${
+              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap shrink-0 sm:shrink ${
                 activeSchoolTab === "signin_signout"
                   ? "bg-white dark:bg-slate-800 text-[#0078d4] shadow-xs font-bold"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
@@ -894,7 +1260,7 @@ const Home: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveSchoolTab("grades")}
-              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap sm:whitespace-normal shrink-0 sm:shrink ${
+              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap shrink-0 sm:shrink ${
                 activeSchoolTab === "grades"
                   ? "bg-white dark:bg-slate-800 text-[#0078d4] shadow-xs font-bold"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
@@ -904,7 +1270,7 @@ const Home: React.FC = () => {
               <span className="truncate">Continuous Assessment</span>
             </button>
 
-            <button
+            {/* <button
               type="button"
               onClick={() => setActiveSchoolTab("performance")}
               className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap sm:whitespace-normal shrink-0 sm:shrink ${
@@ -928,22 +1294,143 @@ const Home: React.FC = () => {
             >
               <Users className="w-4 h-4 shrink-0" />
               <span className="truncate">Parents & Guardians</span>
-            </button>
+            </button> */}
           </div>
 
-          {/* Tab 1: Sign-In / Attendance */}
+          {/* Tab 1: Live Class */}
+          {activeSchoolTab === "live_class" && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch pt-2">
+              <div className="lg:col-span-5 space-y-4 flex flex-col justify-between">
+                <div className="space-y-3">
+                  <span className="text-xs font-bold text-[#0078d4] uppercase tracking-wider block font-heading">
+                    Module 01 · Live Classrooms
+                  </span>
+                  <h3 className="text-xl sm:text-2xl font-bold font-heading text-slate-900 dark:text-white break-words">
+                    Interactive HD Live Classes &amp; Breakout Rooms
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed font-body">
+                    Teach live directly inside the browser with adaptive HD video, screen sharing, breakout rooms, host-controlled recording permissions, and structured class notes that stay synced across devices.
+                  </p>
+                </div>
+
+                <div className="space-y-2 text-xs text-slate-700 dark:text-slate-300 pt-2 font-body">
+                  <div className="flex items-start gap-2">
+                    <Video className="w-4 h-4 text-[#0078d4] shrink-0 mt-0.5" />
+                    <span><strong>Built for Scale:</strong> Smooth audio and video classrooms engineered for cohorts, seminars, and large assemblies.</span>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <Users className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <span><strong>Breakout Rooms:</strong> Split learners into small discussion rooms and return everyone to the main class in one click.</span>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span><strong>Host Recording Permissions:</strong> Allow only moderators, all participants, or no one to record each live session.</span>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <FileText className="w-4 h-4 text-[#0078d4] shrink-0 mt-0.5" />
+                    <span><strong>Structured Notes &amp; Cloud Chat:</strong> Organised session summaries and persistent chat history available after class.</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Live Class Stage Preview */}
+              <div className="lg:col-span-7 bg-slate-950 rounded-xl border border-slate-800 p-4 sm:p-5 space-y-4 text-slate-100 flex flex-col justify-between">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 pb-3 border-b border-slate-800 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Video className="w-4 h-4 text-[#04a4ec] shrink-0" />
+                    <span className="font-semibold text-white truncate font-heading">
+                      Live Room · SS2 Physics &amp; Applied Mechanics
+                    </span>
+                  </div>
+                  <span className="text-slate-400 font-mono text-[11px] shrink-0 tabular-nums">
+                    48 Participants · 00:42:18
+                  </span>
+                </div>
+
+                {/* Main Presenter Stage + Participant Strip */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-8 rounded-xl bg-gradient-to-br from-slate-900 via-[#0f2231] to-slate-900 border border-slate-800 p-4 flex flex-col justify-between min-h-[168px]">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+                      <span className="inline-flex items-center gap-1.5 font-medium">
+                        <Monitor className="w-3.5 h-3.5 text-[#04a4ec]" />
+                        <span>Screen Share · Lecture Slides</span>
+                      </span>
+                      <span className="text-emerald-400 font-medium">HD Audio</span>
+                    </div>
+
+                    <div className="my-3 space-y-1">
+                      <div className="text-sm font-bold font-heading text-white">
+                        Electromagnetic Induction &amp; Faraday&apos;s Law
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">
+                        Worked circuit examples, magnetic flux walkthrough, and live student Q&amp;A.
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-between text-[11px] text-slate-400 pt-2 border-t border-white/10">
+                      <span>Mr. O. Balogun · Host</span>
+                      <span>Recording: Moderators Only</span>
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-4 grid grid-cols-2 sm:grid-cols-1 gap-2">
+                    <div className="rounded-lg bg-slate-900 border border-slate-800 p-2.5 flex items-center gap-2.5">
+                      <div className="w-7 h-7 rounded-full bg-emerald-900/70 text-emerald-300 flex items-center justify-center font-bold text-[11px] shrink-0 font-heading">
+                        AY
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-white truncate">Amina Yusuf</div>
+                        <div className="text-[10px] text-slate-400 truncate">Hand Raised · Q&amp;A</div>
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-900 border border-slate-800 p-2.5 flex items-center gap-2.5">
+                      <div className="w-7 h-7 rounded-full bg-[#0078d4]/30 text-sky-300 flex items-center justify-center font-bold text-[11px] shrink-0 font-heading">
+                        CO
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-white truncate">Chidi Okeke</div>
+                        <div className="text-[10px] text-slate-400 truncate">Mic Muted</div>
+                      </div>
+                    </div>
+                    <div className="col-span-2 sm:col-span-1 rounded-lg bg-slate-900 border border-slate-800 p-2.5 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-sky-300 truncate">3 Breakout Rooms</div>
+                        <div className="text-[10px] text-slate-400 truncate">Lab Groups A, B &amp; C</div>
+                      </div>
+                      <Users className="w-4 h-4 text-slate-400 shrink-0" />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Live Class Bottom Strip */}
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-300">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FileText className="w-3.5 h-3.5 text-[#04a4ec] shrink-0" />
+                    <span className="truncate">
+                      Structured Notes &amp; Cloud Chat Active
+                    </span>
+                  </div>
+                  <span className="text-emerald-400 font-semibold shrink-0">
+                    Attendance Logged Automatically
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Tab 2: Sign-In / Attendance */}
           {activeSchoolTab === "signin_signout" && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch pt-2">
               <div className="lg:col-span-5 space-y-4 flex flex-col justify-between">
                 <div className="space-y-3">
                   <span className="text-xs font-bold text-[#0078d4] uppercase tracking-wider block font-heading">
-                    Module 01 · Real-Time Attendance
+                    Module 02 · Real-Time Attendance
                   </span>
                   <h3 className="text-xl sm:text-2xl font-bold font-heading text-slate-900 dark:text-white break-words">
                     Automated Daily Sign-In & Sign-Out Tracking
                   </h3>
                   <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed font-body">
-                    Track student arrival at school gates or morning homerooms with verified timestamps, instant late flags, and automated guardian SMS notifications.
+                    Track student arrival at school gates or morning homerooms with verified timestamps, instant late flags, and automated absence logs.
                   </p>
                 </div>
 
@@ -1061,13 +1548,13 @@ const Home: React.FC = () => {
             </div>
           )}
 
-          {/* Tab 2: Grades & Continuous Assessment */}
+          {/* Tab 3: Grades & Continuous Assessment */}
           {activeSchoolTab === "grades" && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch pt-2">
               <div className="lg:col-span-5 space-y-4 flex flex-col justify-between">
                 <div className="space-y-3">
                   <span className="text-xs font-bold text-[#0078d4] uppercase tracking-wider block font-heading">
-                    Module 02 · Academic Evaluation
+                    Module 03 · Academic Evaluation
                   </span>
                   <h3 className="text-xl sm:text-2xl font-bold font-heading text-slate-900 dark:text-white break-words">
                     Continuous Assessment & Term Gradebook
@@ -1173,7 +1660,7 @@ const Home: React.FC = () => {
             </div>
           )}
 
-          {/* Tab 3: Performance Telemetry */}
+          {/* Tab 3: Performance Telemetry (commented out)
           {activeSchoolTab === "performance" && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch pt-2">
               <div className="lg:col-span-5 space-y-4 flex flex-col justify-between">
@@ -1205,7 +1692,6 @@ const Home: React.FC = () => {
                 </div>
               </div>
 
-              {/* Performance Card */}
               <div className="lg:col-span-7 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
@@ -1273,8 +1759,9 @@ const Home: React.FC = () => {
               </div>
             </div>
           )}
+          */}
 
-          {/* Tab 4: Parents & Guardians Portal */}
+          {/* Tab 4: Parents & Guardians Portal (commented out)
           {activeSchoolTab === "parents" && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch pt-2">
               <div className="lg:col-span-5 space-y-4 flex flex-col justify-between">
@@ -1301,12 +1788,11 @@ const Home: React.FC = () => {
                   </div>
                   <div className="flex items-start gap-2">
                     <CreditCard className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                    <span><strong>Transparent Fee Management:</strong> View term tuition and pay with installment options.</span>
+                    <span><strong>Transparent Fee Management:</strong> View term tuition and pay with instalment options.</span>
                   </div>
                 </div>
               </div>
 
-              {/* Guardian Preview Card */}
               <div className="lg:col-span-7 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 pb-3 border-b border-slate-200 dark:border-slate-800 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
@@ -1357,6 +1843,7 @@ const Home: React.FC = () => {
               </div>
             </div>
           )}
+          */}
         </div>
       </section>
 
@@ -1464,7 +1951,7 @@ const Home: React.FC = () => {
             </h3>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 max-w-xl font-body">
               {activeStepTab === "students"
-                ? "Explore accredited programs from verified universities, tech academies, and vocational leaders."
+                ? "Explore accredited programmes from verified universities, tech academies, and vocational leaders."
                 : "Set up your workspace, publish courses, and receive automated tuition settlements directly to your bank account."}
             </p>
           </div>
@@ -1473,7 +1960,7 @@ const Home: React.FC = () => {
             to={activeStepTab === "students" ? "/explore" : "/onboard"}
             className="w-full sm:w-auto px-6 py-3 bg-[#0078d4] hover:bg-[#006cbd] text-white font-semibold font-heading text-sm rounded-xl transition shadow-xs flex items-center justify-center gap-2 shrink-0 cursor-pointer"
           >
-            <span>{activeStepTab === "students" ? "Explore Catalog" : "Register Academy"}</span>
+            <span>{activeStepTab === "students" ? "Explore Catalogue" : "Register Academy"}</span>
             <ArrowRight className="w-4 h-4" />
           </Link>
         </div>
@@ -1587,7 +2074,9 @@ const Home: React.FC = () => {
                           </span>
                         ) : (
                           <span className="text-slate-500 shrink-0">
-                            {(course as any).category || course.qualificationType || "Academic"}
+                            {(course as any).category ||
+                              getQualificationTypeLabel(course.qualificationType) ||
+                              "Academic"}
                           </span>
                         )}
                       </div>
@@ -1616,13 +2105,13 @@ const Home: React.FC = () => {
                             ? "Sponsored by Donors"
                             : course.price > 0
                               ? `${course.currency || "NGN"} ${formatPriceWithDecimals(getEffectivePrice(course.price))}`
-                              : "Free Enrollment"}
+                              : "Free Enrolment"}
                         </span>
                         <Link
                           to={`/course/${course.id}`}
                           className="font-bold font-heading text-[#0078d4] hover:underline inline-flex items-center gap-1 shrink-0"
                         >
-                          <span>{canDonate ? "View Course" : "Enroll Now"}</span>
+                          <span>{canDonate ? "View Course" : "Enrol Now"}</span>
                           <ArrowRight className="w-3.5 h-3.5" />
                         </Link>
                       </div>
@@ -1672,7 +2161,7 @@ const Home: React.FC = () => {
               All Events &amp; Live Sessions
             </h2>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 font-body">
-              Join open Go Live webinars, conferences, meetings, summits, and workshops via the organizer Waiting Room.
+              Join open Go Live webinars, conferences, meetings, summits, and workshops via the organiser Waiting Room.
             </p>
           </div>
 
@@ -1707,22 +2196,31 @@ const Home: React.FC = () => {
                       availability.isExpired ? "opacity-80" : ""
                     }`}
                   >
-                    {evt.bannerUrl && (
-                      <div
-                        onClick={() => navigate(getEventDetailsPath(evt.id))}
-                        className="h-36 w-full overflow-hidden bg-slate-900 border-b border-slate-200 dark:border-slate-700 cursor-pointer"
-                      >
-                        <img
-                          src={evt.bannerUrl}
-                          alt={evt.title}
-                          referrerPolicy="no-referrer"
-                          onError={(e) => {
-                            (e.currentTarget.parentElement as HTMLElement).style.display = "none";
-                          }}
-                          className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
-                        />
-                      </div>
-                    )}
+                    {evt.bannerUrl &&
+                      (() => {
+                        const bannerStyle = getEventBannerClasses(
+                          evt.bannerSize,
+                          "home",
+                        );
+                        return (
+                          <div
+                            onClick={() => navigate(getEventDetailsPath(evt.id))}
+                            className={`w-full overflow-hidden bg-slate-900 border-b border-slate-200 dark:border-slate-700 cursor-pointer ${bannerStyle.container}`}
+                          >
+                            <img
+                              src={evt.bannerUrl}
+                              alt={evt.title}
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                (
+                                  e.currentTarget.parentElement as HTMLElement
+                                ).style.display = "none";
+                              }}
+                              className={bannerStyle.image}
+                            />
+                          </div>
+                        );
+                      })()}
 
                     <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
                       <div className="space-y-3">
@@ -1742,7 +2240,7 @@ const Home: React.FC = () => {
                             )}
                           </div>
                           <span className="text-[11px] font-medium text-slate-500 truncate max-w-[140px]">
-                            {evt.orgName || evt.createdBy?.name || "Verified Organization"}
+                            {evt.orgName || evt.createdBy?.name || "Verified Organisation"}
                           </span>
                         </div>
 
@@ -1818,15 +2316,52 @@ const Home: React.FC = () => {
                         </span>
                         <button
                           type="button"
-                          onClick={() =>
-                            navigate(
-                              !availability.isExpired &&
-                                !organizer &&
-                                registrationWindow.isOpen
-                                ? getEventDetailsPath(evt.id, { register: true })
-                                : getEventDetailsPath(evt.id)
-                            )
-                          }
+                          onClick={async () => {
+                            if (availability.isExpired || organizer) {
+                              navigate(getEventDetailsPath(evt.id));
+                              return;
+                            }
+                            if (registrationWindow.isOpen) {
+                              navigate(getEventDetailsPath(evt.id, { register: true }));
+                              return;
+                            }
+                            if (!currentUser) {
+                              navigate(buildLoginRedirectUrl(getEventDetailsPath(evt.id)));
+                              return;
+                            }
+                            const roomSlug = normalizeLiveRoomName(
+                              evt.roomName || `evt-${evt.id}`,
+                            );
+                            const waitingRole =
+                              currentUser.role === "instructor" ||
+                              currentUser.role === "org_admin" ||
+                              currentUser.role === "organization"
+                                ? "instructor"
+                                : "student";
+                            void requestServerWaitingRoom(
+                              roomSlug,
+                              {
+                                userId: currentUser.id,
+                                name: currentUser.name,
+                                email: currentUser.email,
+                                role: waitingRole,
+                              },
+                              { eventId: evt.id, courseId: evt.courseId },
+                            );
+                            await requestJoinEvent(evt.id, {
+                              id: currentUser.id,
+                              name: currentUser.name,
+                              email: currentUser.email,
+                              role: currentUser.role,
+                            });
+                            const params = new URLSearchParams();
+                            params.set("eventId", evt.id);
+                            params.set("name", currentUser.name);
+                            if (evt.courseId) {
+                              params.set("courseId", evt.courseId);
+                            }
+                            navigate(`/live/${roomSlug}?${params.toString()}`);
+                          }}
                           className={`inline-flex items-center gap-1 text-xs font-bold cursor-pointer shrink-0 ${
                             availability.isExpired
                               ? "text-slate-400 hover:underline"
@@ -1868,14 +2403,14 @@ const Home: React.FC = () => {
               No Public Go Live Events Scheduled Right Now
             </h4>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-              Check back soon for upcoming public Go Live webinars, meetings, summits, and workshops, or visit the Events Hub for private organization sessions.
+              Check back soon for upcoming public Go Live webinars, meetings, summits, and workshops, or visit the Events Hub for private organisation sessions.
             </p>
             <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
               <Link
                 to="/explore"
                 className="px-4 py-2 bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold rounded-xl transition shadow-xs"
               >
-                Browse Course Catalog
+                Browse Course Catalogue
               </Link>
               <Link
                 to="/events"
@@ -1908,7 +2443,7 @@ const Home: React.FC = () => {
               </h2>
 
               <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 font-body leading-relaxed max-w-xl">
-                Instructors and educational organizations will soon be able to launch interactive live video broadcasts directly from the browser. Anyone on the platform will be able to discover active sessions and participate with questions and screen sharing.
+                Event organisers, communities, educators, and teams can launch interactive live video sessions directly from the browser—complete with waiting rooms, breakout rooms, live Q&amp;A, structured notes, and host-controlled recording.
               </p>
 
               {/* Action Button */}
@@ -1916,7 +2451,7 @@ const Home: React.FC = () => {
                 <button
                   onClick={() => {
                     if (!currentUser) {
-                      navigate("/login");
+                      navigate(buildLoginRedirectUrl("/"));
                       return;
                     }
                     if (
@@ -2037,7 +2572,7 @@ const Home: React.FC = () => {
                   </div>
                   <div className="space-y-1.5 text-[11px]">
                     <p className="text-slate-300">
-                      <strong className="text-sky-400">Chinedu Nwosu:</strong> Could you demonstrate how the split payment gateway reconciles?
+                      <strong className="text-sky-400">Chinedu Nwosu:</strong> Could you demonstrate how direct bank tuition payouts reconcile?
                     </p>
                     <p className="text-slate-400">
                       <strong className="text-emerald-400">Amaka Okafor:</strong> The audio and screen latency is super fast today!
@@ -2122,16 +2657,12 @@ const Home: React.FC = () => {
                 </div>
               </div>
 
-              {/* Get it on Google Play Button & Pre-register Actions */}
+              {/* Get it on Google Play Button */}
               <div className="pt-3 flex flex-wrap items-center gap-4">
-                {/* Official styled Get it on Google Play Button */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPreRegisteredPlay(true);
-                    setShowPlayToast(true);
-                    setTimeout(() => setShowPlayToast(false), 4000);
-                  }}
+                <a
+                  href="https://play.google.com/store/apps/details?id=com.devekene.backpack"
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="group inline-flex items-center gap-3.5 px-5 py-2.5 rounded-2xl bg-black hover:bg-slate-900 border border-slate-700 hover:border-slate-500 text-white transition-all shadow-xl hover:scale-105 cursor-pointer"
                   title="Get Backpack Mobile on Google Play"
                 >
@@ -2168,167 +2699,20 @@ const Home: React.FC = () => {
                       Google Play
                     </span>
                   </div>
-                </button>
-
-                {/* Pre-register status pill */}
-                {preRegisteredPlay ? (
-                  <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-semibold font-heading animate-in fade-in">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                    <span>✓ Pre-registered for Android Launch</span>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPreRegisteredPlay(true);
-                      setShowPlayToast(true);
-                      setTimeout(() => setShowPlayToast(false), 4000);
-                    }}
-                    className="text-xs font-semibold text-slate-300 hover:text-white underline underline-offset-4 cursor-pointer"
-                  >
-                    Notify me when the APK is available
-                  </button>
-                )}
+                </a>
               </div>
-
-              {/* Toast confirmation */}
-              {showPlayToast && (
-                <div className="p-3 bg-emerald-950/80 border border-emerald-600/50 rounded-xl text-emerald-200 text-xs flex items-center gap-2 max-w-md animate-in slide-in-from-top-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>Success! You're on the priority notification list for the Google Play APK release.</span>
-                </div>
-              )}
             </div>
 
-            {/* Right Column: High-Fidelity Mobile App Mockup View */}
+            {/* Right Column: Actual Backpack Mobile App Screen */}
             <div className="lg:col-span-5 flex justify-center">
-              {/* Phone Frame */}
-              <div className="relative w-[280px] sm:w-[320px] rounded-[42px] p-3 bg-gradient-to-b from-slate-700 via-slate-800 to-slate-900 border-4 border-slate-700/80 shadow-2xl shadow-cyan-950/50 ring-1 ring-white/10">
-                {/* Speaker Ear Notch / Dynamic Island */}
-                <div className="absolute top-6 left-1/2 -translate-x-1/2 w-24 h-4 bg-black rounded-full z-30 flex items-center justify-center">
-                  <span className="w-2.5 h-2.5 rounded-full bg-slate-900 ring-1 ring-slate-800 mr-2" />
-                  <span className="w-8 h-1 rounded-full bg-slate-800" />
-                </div>
-
-                {/* Smartphone Screen Canvas */}
-                <div className="relative w-full rounded-[34px] overflow-hidden bg-[#091824] text-slate-100 flex flex-col font-sans select-none border border-slate-800">
-                  {/* Status Bar */}
-                  <div className="pt-3 px-5 pb-2 flex items-center justify-between text-[10px] font-bold text-slate-300">
-                    <span>9:41</span>
-                    <div className="flex items-center gap-1.5">
-                      <Wifi className="w-3 h-3" />
-                      <span className="text-[9px]">5G</span>
-                      <span className="w-4 h-2 border border-slate-300 rounded-[2px] p-[1px] flex items-center">
-                        <span className="w-full h-full bg-emerald-400 rounded-[1px]" />
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* App Screen Header */}
-                  <div className="px-4 py-3 bg-[#0f2231] border-b border-slate-800 flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="w-7 h-7 rounded-lg bg-[#0078d4] text-white flex items-center justify-center font-bold text-xs">
-                        BP
-                      </div>
-                      <div>
-                        <p className="text-[11px] font-bold text-white leading-tight">Backpack Mobile</p>
-                        <p className="text-[9px] text-sky-400">Student Portal</p>
-                      </div>
-                    </div>
-                    <div className="w-6 h-6 rounded-full bg-slate-800 flex items-center justify-center text-slate-300 relative">
-                      <Bell className="w-3.5 h-3.5" />
-                      <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-red-500" />
-                    </div>
-                  </div>
-
-                  {/* App Screen Body */}
-                  <div className="p-3.5 space-y-3 text-left">
-                    {/* Welcome pill */}
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-300">Welcome back, <strong>Chinedu</strong> 👋</span>
-                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[9px] font-bold">Enrolled</span>
-                    </div>
-
-                    {/* Instant QR Check-in Banner */}
-                    <div className="rounded-xl p-3 bg-gradient-to-r from-[#0078d4] to-[#04a4ec] text-white shadow-md space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-bold uppercase tracking-wider bg-white/20 px-2 py-0.5 rounded-full">
-                          Attendance
-                        </span>
-                        <QrCode className="w-4 h-4 text-white" />
-                      </div>
-                      <p className="text-xs font-bold font-heading">
-                        Scan Campus QR Attendance
-                      </p>
-                      <button
-                        type="button"
-                        className="w-full py-1.5 rounded-lg bg-white text-[#0078d4] text-[11px] font-bold flex items-center justify-center gap-1 shadow-xs"
-                      >
-                        <QrCode className="w-3 h-3" />
-                        <span>Tap to Scan Lecture Roll-Call</span>
-                      </button>
-                    </div>
-
-                    {/* Active Live Class Card */}
-                    <div className="rounded-xl p-2.5 bg-slate-800/90 border border-slate-700/80 space-y-1.5">
-                      <div className="flex items-center justify-between text-[10px]">
-                        <span className="flex items-center gap-1 text-red-400 font-bold">
-                          <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
-                          LIVE CLASSROOM
-                        </span>
-                        <span className="text-slate-400">10:00 AM</span>
-                      </div>
-                      <p className="text-xs font-bold text-white truncate">
-                        Data Structures &amp; Algorithms
-                      </p>
-                      <p className="text-[10px] text-slate-400 truncate">
-                        Dr. Adaora Eze · University of Ibadan
-                      </p>
-                      <div className="pt-1 flex items-center justify-between">
-                        <span className="text-[9px] text-emerald-400">Low-data optimized</span>
-                        <span className="px-2 py-0.5 rounded bg-[#0078d4] text-white text-[10px] font-bold">
-                          Enter Room
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Offline Downloads Widget */}
-                    <div className="rounded-xl p-2.5 bg-slate-800/60 border border-slate-700/60 flex items-center justify-between text-[10px]">
-                      <div className="flex items-center gap-2">
-                        <Download className="w-4 h-4 text-emerald-400" />
-                        <div>
-                          <p className="font-bold text-white">Offline Synced</p>
-                          <p className="text-slate-400">3 Lectures ready</p>
-                        </div>
-                      </div>
-                      <span className="text-emerald-400 font-bold">Available Offline</span>
-                    </div>
-                  </div>
-
-                  {/* App Bottom Navigation Bar */}
-                  <div className="mt-auto px-4 py-2.5 bg-[#0f2231] border-t border-slate-800 flex items-center justify-between text-slate-400 text-[9px]">
-                    <span className="flex flex-col items-center text-[#04a4ec] font-bold">
-                      <School className="w-3.5 h-3.5" />
-                      Home
-                    </span>
-                    <span className="flex flex-col items-center">
-                      <Video className="w-3.5 h-3.5" />
-                      Live
-                    </span>
-                    <span className="flex flex-col items-center">
-                      <GraduationCap className="w-3.5 h-3.5" />
-                      Courses
-                    </span>
-                    <span className="flex flex-col items-center">
-                      <UserCheck className="w-3.5 h-3.5" />
-                      Profile
-                    </span>
-                  </div>
-
-                  {/* Bottom Home Indicator */}
-                  <div className="pb-1.5 pt-1 flex justify-center bg-[#0f2231]">
-                    <span className="w-20 h-1 bg-slate-600 rounded-full" />
-                  </div>
+              <div className="relative w-[265px] sm:w-[295px] rounded-[38px] p-2.5 bg-gradient-to-b from-slate-700 via-slate-800 to-slate-900 border-4 border-slate-700/80 shadow-2xl shadow-cyan-950/50 ring-1 ring-white/10">
+                <div className="relative w-full rounded-[30px] overflow-hidden bg-[#0e1726] border border-slate-800">
+                  <img
+                    src="/assets/aistudio/screenshot_2__5__57f3a964.png"
+                    alt="Backpack Mobile Android App Dashboard"
+                    className="w-full h-auto block select-none"
+                    loading="lazy"
+                  />
                 </div>
               </div>
             </div>
@@ -2339,86 +2723,208 @@ const Home: React.FC = () => {
       {/* ======================================================== */}
       {/* 8. TESTIMONIALS (Community Stories)                      */}
       {/* ======================================================== */}
-      <section className="space-y-8 py-6 border-t border-slate-200 dark:border-slate-800">
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="text-center sm:text-left space-y-1">
+      <section id="testimonials" className="space-y-6 py-6 border-t border-slate-200 dark:border-slate-800">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div className="text-center sm:text-left space-y-1.5">
             <span className="text-xs font-bold text-[#0078d4] uppercase tracking-wider block font-heading">
               Community Voices
             </span>
             <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold font-heading text-slate-900 dark:text-white tracking-tight break-words">
-              Trusted by Educators & Students
+              Trusted by Educators &amp; Students
             </h2>
-            <p className="text-slate-600 dark:text-slate-400 text-xs sm:text-sm font-body">
-              See how educational communities across Africa are utilizing Backpack.
-            </p>
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs sm:text-sm text-slate-600 dark:text-slate-400 font-body">
+              <span className="inline-flex items-center gap-1 font-semibold text-slate-900 dark:text-white tabular-nums">
+                <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
+                {testimonialSummary.averageRating.toFixed(1)} / 5
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">
+                {userTestimonials.length > 0
+                  ? `${userTestimonials.length} verified ${userTestimonials.length === 1 ? "review" : "reviews"}`
+                  : "Featured community stories"}
+              </span>
+            </div>
           </div>
 
-          {currentUser ? (
-            <button
-              onClick={() => setShowTestimonialModal(true)}
-              className="px-4 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs sm:text-sm font-bold font-heading transition shadow-xs flex items-center gap-2 shrink-0 cursor-pointer"
-            >
-              <MessageSquarePlus className="w-4 h-4" />
-              <span>Add Your Testimonial</span>
-            </button>
-          ) : (
-            <Link
-              to="/login"
-              className="px-4 py-2.5 bg-[#f0f7fd] dark:bg-[#132838] hover:bg-[#e2f0fb] dark:hover:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec] border border-[#d6e9f8] dark:border-[#1e3a52] rounded-xl text-xs sm:text-sm font-bold font-heading transition flex items-center gap-2 shrink-0 cursor-pointer"
-            >
-              <MessageSquarePlus className="w-4 h-4" />
-              <span>Sign in to Share Review</span>
-            </Link>
-          )}
+          <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2.5">
+            {displayedTestimonialsSource.length > 3 && (
+              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/90 rounded-xl">
+                {(
+                  [
+                    { key: "all", label: "All" },
+                    { key: "5", label: "5 Stars" },
+                    { key: "4plus", label: "4+ Stars" },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => {
+                      setTestimonialStarFilter(tab.key);
+                      setShowAllTestimonials(false);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      testimonialStarFilter === tab.key
+                        ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                        : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {currentUser ? (
+              <button
+                type="button"
+                onClick={() => openTestimonialComposer(currentUserTestimonial)}
+                className="px-4 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs sm:text-sm font-bold font-heading transition shadow-xs flex items-center gap-2 shrink-0 cursor-pointer whitespace-nowrap"
+              >
+                {currentUserTestimonial ? (
+                  <>
+                    <Pencil className="w-4 h-4" />
+                    <span>Edit Your Testimonial</span>
+                  </>
+                ) : (
+                  <>
+                    <MessageSquarePlus className="w-4 h-4" />
+                    <span>Add Your Testimonial</span>
+                  </>
+                )}
+              </button>
+            ) : (
+              <Link
+                to={buildLoginRedirectUrl("/#testimonials")}
+                className="px-4 py-2.5 bg-[#f0f7fd] dark:bg-[#132838] hover:bg-[#e2f0fb] dark:hover:bg-[#1a384f] text-[#0078d4] dark:text-[#04a4ec] border border-[#d6e9f8] dark:border-[#1e3a52] rounded-xl text-xs sm:text-sm font-bold font-heading transition flex items-center gap-2 shrink-0 cursor-pointer whitespace-nowrap"
+              >
+                <MessageSquarePlus className="w-4 h-4" />
+                <span>Sign in to Share Review</span>
+              </Link>
+            )}
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {[...userTestimonials, ...DEFAULT_TESTIMONIALS].map((item) => (
-            <article
-              key={item.id}
-              className="bg-white dark:bg-slate-800/80 rounded-2xl p-5 sm:p-6 border border-slate-200 dark:border-slate-700 shadow-xs space-y-4 flex flex-col justify-between"
+        {visibleTestimonials.length === 0 ? (
+          <div className="bg-white dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-2xl p-8 text-center space-y-2">
+            <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+              No testimonials match this rating filter yet.
+            </p>
+            <button
+              type="button"
+              onClick={() => setTestimonialStarFilter("all")}
+              className="text-xs font-bold text-[#0078d4] hover:underline cursor-pointer"
             >
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1 text-amber-500">
-                    {[...Array(item.rating || 5)].map((_, i) => (
-                      <Star key={i} className="w-4 h-4 fill-current" />
-                    ))}
+              Show all testimonials
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            {visibleTestimonials.map((item) => {
+              const isRealEntry = !item.id.startsWith("starter_");
+              const isOwnEntry =
+                isRealEntry &&
+                Boolean(currentUser) &&
+                Boolean(item.userId) &&
+                (item.userId === currentUser?.id ||
+                  (Boolean(firebaseUser?.uid) && item.userId === firebaseUser?.uid));
+              const canDeleteEntry =
+                isRealEntry && (isOwnEntry || isSuperAdminUser(currentUser));
+
+              return (
+                <article
+                  key={item.id}
+                  className="bg-white dark:bg-slate-800/80 rounded-2xl p-5 sm:p-6 border border-slate-200 dark:border-slate-700 shadow-xs space-y-4 flex flex-col justify-between"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1 text-amber-500">
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <Star
+                            key={star}
+                            className={`w-4 h-4 ${
+                              star <= (item.rating || 5)
+                                ? "fill-amber-500 text-amber-500"
+                                : "text-slate-200 dark:text-slate-700"
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {item.createdAt && (
+                          <span className="text-[11px] text-slate-400 tabular-nums">
+                            {item.createdAt}
+                          </span>
+                        )}
+                        {isOwnEntry && (
+                          <button
+                            type="button"
+                            onClick={() => openTestimonialComposer(item)}
+                            title="Edit your testimonial"
+                            aria-label="Edit your testimonial"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-[#0078d4] hover:bg-slate-100 dark:hover:bg-slate-700/70 transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {canDeleteEntry && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTestimonial(item.id)}
+                            disabled={deletingTestimonialId === item.id}
+                            title="Delete testimonial"
+                            aria-label="Delete testimonial"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-body">
+                      &ldquo;{item.message}&rdquo;
+                    </p>
                   </div>
-                  {item.createdAt && (
-                    <span className="text-[10px] text-slate-400 font-mono">
-                      {item.createdAt}
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed italic font-body">
-                  "{item.message}"
-                </p>
-              </div>
-              <div className="pt-3 border-t border-slate-100 dark:border-slate-700 flex items-center gap-3">
-                <div className="w-9 h-9 rounded-full bg-[#0078d4]/10 text-[#0078d4] font-bold font-heading text-xs flex items-center justify-center shrink-0">
-                  {item.name
-                    .split(" ")
-                    .map((n) => n[0])
-                    .join("")
-                    .slice(0, 2)
-                    .toUpperCase()}
-                </div>
-                <div className="min-w-0">
-                  <h4 className="text-xs font-bold font-heading text-slate-900 dark:text-white truncate">
-                    {item.name}
-                  </h4>
-                  <p className="text-[11px] text-slate-500 font-body truncate">
-                    {item.role}
-                  </p>
-                </div>
-              </div>
-            </article>
-          ))}
-        </div>
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-700 flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-full bg-[#0078d4]/10 text-[#0078d4] font-bold font-heading text-xs flex items-center justify-center shrink-0">
+                      {item.name
+                        .split(" ")
+                        .map((n) => n[0])
+                        .join("")
+                        .slice(0, 2)
+                        .toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <h4 className="text-xs font-bold font-heading text-slate-900 dark:text-white truncate">
+                        {item.name}
+                      </h4>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-body truncate">
+                        {item.role}
+                      </p>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+
+        {filteredTestimonials.length > 6 && (
+          <div className="flex justify-center pt-1">
+            <button
+              type="button"
+              onClick={() => setShowAllTestimonials((prev) => !prev)}
+              className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+            >
+              {showAllTestimonials
+                ? "Show fewer testimonials"
+                : `Show all ${filteredTestimonials.length} testimonials`}
+            </button>
+          </div>
+        )}
       </section>
 
-      {/* Testimonial Submission Modal */}
+      {/* Testimonial Submission / Edit Modal */}
       {showTestimonialModal && currentUser && (
         <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white dark:bg-[#0f2231] rounded-3xl max-w-lg w-full border border-[#d6e9f8] dark:border-[#1e3a52] shadow-2xl p-6 sm:p-8 space-y-5 animate-in zoom-in-95">
@@ -2429,7 +2935,7 @@ const Home: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="text-lg font-bold text-slate-900 dark:text-white font-heading">
-                    Add Your Testimonial
+                    {editingTestimonialId ? "Edit Your Testimonial" : "Add Your Testimonial"}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 font-body">
                     Share your experience with the Backpack learning community
@@ -2439,7 +2945,7 @@ const Home: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowTestimonialModal(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2449,7 +2955,7 @@ const Home: React.FC = () => {
               <div className="p-4 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 text-emerald-700 dark:text-emerald-400 rounded-2xl text-center space-y-2">
                 <CheckCircle2 className="w-8 h-8 mx-auto text-emerald-500" />
                 <h4 className="font-bold text-sm font-heading">
-                  Testimonial Submitted!
+                  {editingTestimonialId ? "Testimonial Updated!" : "Testimonial Submitted!"}
                 </h4>
                 <p className="text-xs font-body">
                   Thank you for contributing to the Backpack community.
@@ -2479,7 +2985,7 @@ const Home: React.FC = () => {
                         />
                       </button>
                     ))}
-                    <span className="text-xs font-bold text-slate-600 dark:text-slate-300 font-heading ml-2">
+                    <span className="text-xs font-bold text-slate-600 dark:text-slate-300 font-heading ml-2 tabular-nums">
                       {newRating} / 5 Stars
                     </span>
                   </div>
@@ -2520,20 +3026,34 @@ const Home: React.FC = () => {
                   />
                 </div>
 
+                {testimonialError && (
+                  <p className="text-xs text-red-600 dark:text-red-400 font-medium">
+                    {testimonialError}
+                  </p>
+                )}
+
                 <div className="flex gap-2 pt-2">
                   <button
                     type="button"
+                    disabled={isSavingTestimonial}
                     onClick={() => setShowTestimonialModal(false)}
-                    className="flex-1 py-2.5 bg-[#e2f0fb] dark:bg-[#1a384f] hover:bg-[#d6e9f8] text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition font-heading cursor-pointer"
+                    className="flex-1 py-2.5 bg-[#e2f0fb] dark:bg-[#1a384f] hover:bg-[#d6e9f8] text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition font-heading cursor-pointer disabled:opacity-50"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="flex-1 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1 font-heading shadow-xs cursor-pointer"
+                    disabled={isSavingTestimonial}
+                    className="flex-1 py-2.5 bg-[#0078d4] hover:bg-[#006cbd] text-white rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1 font-heading shadow-xs cursor-pointer disabled:opacity-60"
                   >
                     <Send className="w-3.5 h-3.5 mr-1" />
-                    <span>Submit Review</span>
+                    <span>
+                      {isSavingTestimonial
+                        ? "Saving..."
+                        : editingTestimonialId
+                          ? "Save Changes"
+                          : "Submit Review"}
+                    </span>
                   </button>
                 </div>
               </form>

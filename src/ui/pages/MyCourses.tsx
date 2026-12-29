@@ -23,6 +23,28 @@ import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import { Course, EnrollmentRequest, OrgMember } from "../../types";
 import { getCourseApprovalStatus, isCourseApproved, isSuperAdminUser } from "../../lib/approval";
+import {
+  doesOrgMatchId,
+  getUserAdminOrgIds,
+  getUserAdminOrgs,
+  isUserOrgAdmin,
+} from "../../lib/orgPermissions";
+import {
+  isAcademicSetupComplete,
+  requiresAcademicSetup,
+} from "../../lib/academicSetup";
+import {
+  doesCourseMatchArm,
+  doesCourseMatchClass,
+  evaluateStudentBasicCourseAccess,
+} from "../../lib/basicEnrollment";
+import { evaluateStudentHigherProgramAccess } from "../../lib/higherEnrollment";
+import {
+  AcademicContextSelectorBar,
+  AcademicSetupRequiredPrompt,
+  type BasicAcademicSelection,
+  type HigherAcademicSelection,
+} from "../components/AcademicSetupGateAndBar";
 import { CoursePaymentModal } from "../components/CoursePaymentModal";
 import { CourseJoinModal } from "../components/CourseJoinModal";
 import { AdmissionSessionManagerModal } from "../components/AdmissionSessionManagerModal";
@@ -56,6 +78,27 @@ const MyCourses: React.FC = () => {
 
   const [filter, setFilter] = useState<CourseFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [basicClassFilter, setBasicClassFilter] = useState("");
+  const [basicTermFilter, setBasicTermFilter] = useState("");
+  const [showSetupGateModal, setShowSetupGateModal] = useState(false);
+  const [academicBasicFilter, setAcademicBasicFilter] =
+    useState<BasicAcademicSelection>({
+      sessionId: "",
+      classId: "",
+      armId: "",
+      termId: "",
+      subjectName: "",
+    });
+  const [academicHigherFilter, setAcademicHigherFilter] =
+    useState<HigherAcademicSelection>({
+      sessionId: "",
+      facultyId: "",
+      departmentId: "",
+      programId: "",
+      level: "",
+      periodId: "",
+      catalogCourseId: "",
+    });
   const [paymentModalItem, setPaymentModalItem] = useState<{
     course: Course;
     request: EnrollmentRequest;
@@ -75,8 +118,21 @@ const MyCourses: React.FC = () => {
   } | null>(null);
 
   const isSuperAdmin = isSuperAdminUser(currentUser);
+  const adminOrgs = useMemo(
+    () => getUserAdminOrgs(currentUser, organizations, orgMembers),
+    [currentUser, organizations, orgMembers],
+  );
+  const adminOrgIds = useMemo(
+    () => getUserAdminOrgIds(currentUser, organizations, orgMembers),
+    [currentUser, organizations, orgMembers],
+  );
+  const isInstructorAdmin =
+    currentUser?.role === "instructor" && adminOrgs.length > 0;
   const roleCategory: "student" | "instructor" | "managing" =
-    isSuperAdmin || currentUser?.role === "organization" || currentUser?.role === "org_admin"
+    isSuperAdmin ||
+    currentUser?.role === "organization" ||
+    currentUser?.role === "org_admin" ||
+    isInstructorAdmin
       ? "managing"
       : currentUser?.role === "instructor"
         ? "instructor"
@@ -85,15 +141,17 @@ const MyCourses: React.FC = () => {
   const myOrg = useMemo(() => {
     if (!currentUser) return null;
     return (
+      adminOrgs[0] ||
       organizations.find(
         (o) =>
           o.id === currentUser.id ||
           o.ownerId === currentUser.id ||
           o.id === `org_${currentUser.id}` ||
           (currentUser.orgId && (o.id === currentUser.orgId || o.ownerId === currentUser.orgId)),
-      ) || null
+      ) ||
+      null
     );
-  }, [organizations, currentUser]);
+  }, [organizations, currentUser, adminOrgs]);
 
   const myOrgMemberRecords = useMemo(() => {
     if (!currentUser) return [];
@@ -109,16 +167,17 @@ const MyCourses: React.FC = () => {
   const isCourseOwner = (c: Course) =>
     Boolean(
       currentUser &&
-        (currentUser.role === "organization" || isSuperAdmin) &&
         (isSuperAdmin ||
-          c.orgId === currentUser.id ||
-          c.orgId === `org_${currentUser.id}` ||
-          c.createdBy === currentUser.id ||
-          (currentUser.id && c.orgId?.includes(currentUser.id)) ||
-          (myOrg &&
-            (c.orgId === myOrg.id ||
-              c.orgId === myOrg.ownerId ||
-              c.orgId === `org_${myOrg.id}`))),
+          isUserOrgAdmin(currentUser, organizations, orgMembers, c.orgId) ||
+          (currentUser.role === "organization" &&
+            (c.orgId === currentUser.id ||
+              c.orgId === `org_${currentUser.id}` ||
+              c.createdBy === currentUser.id ||
+              (currentUser.id && c.orgId?.includes(currentUser.id)) ||
+              (myOrg &&
+                (c.orgId === myOrg.id ||
+                  c.orgId === myOrg.ownerId ||
+                  c.orgId === `org_${myOrg.id}`))))),
     );
 
   const isStudentMemberWaived = useCallback(
@@ -138,15 +197,29 @@ const MyCourses: React.FC = () => {
     const itemsMap = new Map<string, AssociatedCourseItem>();
 
     if (roleCategory === "managing") {
+      const assignedCourseIds =
+        currentUser.role === "instructor"
+          ? myOrgMemberRecords
+              .filter((m) => m.role === "instructor" && m.status !== "graduated")
+              .flatMap((m) => m.courseIds || [])
+          : [];
       for (const course of courses) {
         const ownsCourse =
           isSuperAdmin ||
+          adminOrgIds.has(course.orgId) ||
           course.orgId === currentUser.id ||
           course.orgId === `org_${currentUser.id}` ||
           course.createdBy === currentUser.id ||
           (myOrg && (course.orgId === myOrg.id || course.orgId === myOrg.ownerId));
         if (ownsCourse) {
           itemsMap.set(course.id, { course, relationship: "managing" });
+        } else if (
+          currentUser.role === "instructor" &&
+          (assignedCourseIds.includes(course.id) ||
+            course.instructorId === currentUser.id ||
+            course.instructors?.includes(currentUser.id))
+        ) {
+          itemsMap.set(course.id, { course, relationship: "teaching" });
         }
       }
       return Array.from(itemsMap.values());
@@ -185,6 +258,106 @@ const MyCourses: React.FC = () => {
     // Student role
     for (const course of courses) {
       if (!isCourseApproved(course)) continue;
+
+      const courseOrgObj = organizations.find((o) =>
+        doesOrgMatchId(o, course.orgId),
+      );
+      const isBasicOrgCourse = Boolean(
+        courseOrgObj && !courseOrgObj.isDeleted && courseOrgObj.orgType === "basic",
+      );
+
+      if (isBasicOrgCourse && courseOrgObj) {
+        const access = evaluateStudentBasicCourseAccess(
+          currentUser,
+          course,
+          courseOrgObj,
+          orgMembers,
+          enrollmentRequests,
+          courses,
+        );
+
+        if (access.allowed) {
+          itemsMap.set(course.id, {
+            course,
+            relationship: "enrolled",
+            enrollment: access.approvedClassRequest,
+          });
+          continue;
+        }
+        if (access.reason === "payment_due") {
+          itemsMap.set(course.id, {
+            course,
+            relationship: "payment_due",
+            enrollment: access.approvedClassRequest,
+          });
+          continue;
+        }
+        if (
+          access.reason === "pending_class" &&
+          access.pendingClassRequest?.courseId === course.id
+        ) {
+          itemsMap.set(course.id, {
+            course,
+            relationship: "pending_approval",
+            enrollment: access.pendingClassRequest,
+          });
+          continue;
+        }
+        if (access.reason === "wrong_arm" || access.reason === "wrong_class") {
+          // Strictly hide subjects from other arms or classes
+          continue;
+        }
+
+        const basicInvite = myOrgMemberRecords.find((m) => {
+          if (m.role !== "student" || m.status !== "invited") return false;
+          if (!doesOrgMatchId(courseOrgObj, m.orgId)) return false;
+          if (m.basicClassId || m.basicClassName) {
+            if (!doesCourseMatchClass(course, m.basicClassId, m.basicClassName)) {
+              return false;
+            }
+            if (course.basicArmId || course.basicArmName) {
+              return doesCourseMatchArm(course, m.basicArmId, m.basicArmName);
+            }
+            return true;
+          }
+          return Boolean(m.courseIds?.includes(course.id));
+        });
+        if (basicInvite) {
+          itemsMap.set(course.id, { course, relationship: "invited", invite: basicInvite });
+        }
+        continue;
+      }
+
+      const isHigherOrgCourse = Boolean(
+        courseOrgObj && !courseOrgObj.isDeleted && courseOrgObj.orgType === "higher",
+      );
+      if (isHigherOrgCourse && courseOrgObj) {
+        const higherAccess = evaluateStudentHigherProgramAccess(
+          currentUser,
+          course,
+          courseOrgObj,
+          enrollmentRequests,
+        );
+        if (higherAccess.allowed) {
+          itemsMap.set(course.id, {
+            course,
+            relationship: "enrolled",
+            enrollment: higherAccess.approvedProgramRequest,
+          });
+          continue;
+        }
+        if (
+          higherAccess.reason === "pending_program" &&
+          higherAccess.pendingProgramRequest?.courseId === course.id
+        ) {
+          itemsMap.set(course.id, {
+            course,
+            relationship: "pending_approval",
+            enrollment: higherAccess.pendingProgramRequest,
+          });
+          continue;
+        }
+      }
 
       const req = enrollmentRequests.find(
         (r) =>
@@ -241,7 +414,7 @@ const MyCourses: React.FC = () => {
     }
 
     return Array.from(itemsMap.values());
-  }, [currentUser, roleCategory, courses, myOrg, isSuperAdmin, myOrgMemberRecords, enrollmentRequests, isStudentMemberWaived]);
+  }, [currentUser, roleCategory, courses, organizations, orgMembers, myOrg, isSuperAdmin, adminOrgIds, myOrgMemberRecords, enrollmentRequests, isStudentMemberWaived]);
 
   const counts = useMemo(() => {
     let active = 0;
@@ -300,6 +473,30 @@ const MyCourses: React.FC = () => {
             },
           ];
 
+  const basicClassOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          associatedItems
+            .map((i) => i.course.basicClassName?.trim())
+            .filter((v): v is string => Boolean(v)),
+        ),
+      ),
+    [associatedItems],
+  );
+
+  const basicTermOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          associatedItems
+            .map((i) => i.course.basicTermName?.trim())
+            .filter((v): v is string => Boolean(v)),
+        ),
+      ),
+    [associatedItems],
+  );
+
   const visibleItems = useMemo(() => {
     let list = associatedItems;
     if (filter === "active") {
@@ -317,6 +514,73 @@ const MyCourses: React.FC = () => {
       );
     }
 
+    if (basicClassFilter) {
+      list = list.filter((i) => i.course.basicClassName === basicClassFilter);
+    }
+    if (basicTermFilter) {
+      list = list.filter((i) => i.course.basicTermName === basicTermFilter);
+    }
+    if (academicBasicFilter.sessionId) {
+      list = list.filter(
+        (i) =>
+          !i.course.basicSessionId ||
+          i.course.basicSessionId === academicBasicFilter.sessionId,
+      );
+    }
+    if (academicBasicFilter.classId) {
+      list = list.filter((i) => i.course.basicClassId === academicBasicFilter.classId);
+    }
+    if (academicBasicFilter.armId) {
+      list = list.filter((i) => i.course.basicArmId === academicBasicFilter.armId);
+    }
+    if (academicBasicFilter.termId) {
+      list = list.filter(
+        (i) =>
+          !i.course.basicTermId ||
+          i.course.basicTermId === academicBasicFilter.termId,
+      );
+    }
+    if (academicBasicFilter.subjectName) {
+      list = list.filter(
+        (i) => i.course.basicSubjectName === academicBasicFilter.subjectName,
+      );
+    }
+    if (academicHigherFilter.sessionId) {
+      list = list.filter(
+        (i) =>
+          !i.course.higherSessionId ||
+          i.course.higherSessionId === academicHigherFilter.sessionId,
+      );
+    }
+    if (academicHigherFilter.facultyId) {
+      list = list.filter(
+        (i) => i.course.higherFacultyId === academicHigherFilter.facultyId,
+      );
+    }
+    if (academicHigherFilter.departmentId) {
+      list = list.filter(
+        (i) => i.course.higherDepartmentId === academicHigherFilter.departmentId,
+      );
+    }
+    if (academicHigherFilter.programId) {
+      list = list.filter(
+        (i) => i.course.higherProgramId === academicHigherFilter.programId,
+      );
+    }
+    if (academicHigherFilter.level) {
+      list = list.filter((i) => i.course.higherLevel === academicHigherFilter.level);
+    }
+    if (academicHigherFilter.periodId) {
+      list = list.filter(
+        (i) => i.course.higherPeriodId === academicHigherFilter.periodId,
+      );
+    }
+    if (academicHigherFilter.catalogCourseId) {
+      list = list.filter(
+        (i) => i.course.higherCatalogCourseId === academicHigherFilter.catalogCourseId,
+      );
+    }
+
     const q = searchQuery.trim().toLowerCase();
     if (q) {
       list = list.filter((item) => {
@@ -327,18 +591,57 @@ const MyCourses: React.FC = () => {
           item.course.title.toLowerCase().includes(q) ||
           (item.course.description && item.course.description.toLowerCase().includes(q)) ||
           (item.course.category && item.course.category.toLowerCase().includes(q)) ||
+          (item.course.basicClassName && item.course.basicClassName.toLowerCase().includes(q)) ||
+          (item.course.basicArmName && item.course.basicArmName.toLowerCase().includes(q)) ||
+          (item.course.basicTermName && item.course.basicTermName.toLowerCase().includes(q)) ||
+          (item.course.basicSubjectName && item.course.basicSubjectName.toLowerCase().includes(q)) ||
+          (item.course.higherCourseCode && item.course.higherCourseCode.toLowerCase().includes(q)) ||
+          (item.course.higherProgramName && item.course.higherProgramName.toLowerCase().includes(q)) ||
           (org?.name && org.name.toLowerCase().includes(q))
         );
       });
     }
     return list;
-  }, [associatedItems, filter, searchQuery, organizations]);
+  }, [
+    associatedItems,
+    filter,
+    basicClassFilter,
+    basicTermFilter,
+    academicBasicFilter,
+    academicHigherFilter,
+    searchQuery,
+    organizations,
+  ]);
 
   const canCreateCourse =
     currentUser?.role === "organization" ||
     currentUser?.role === "instructor" ||
     currentUser?.role === "super_admin" ||
     currentUser?.email?.toLowerCase() === "ekenehq@gmail.com";
+
+  const staffAcademicOrg = useMemo(() => {
+    if (myOrg && requiresAcademicSetup(myOrg.orgType)) return myOrg;
+    return (
+      organizations.find(
+        (o) =>
+          requiresAcademicSetup(o.orgType) &&
+          myOrgMemberRecords.some(
+            (m) =>
+              doesOrgMatchId(o, m.orgId) &&
+              m.role === "instructor" &&
+              m.status !== "removed" &&
+              m.status !== "ended",
+          ),
+      ) || null
+    );
+  }, [myOrg, organizations, myOrgMemberRecords]);
+
+  const isStaffAcademicSetupIncomplete = Boolean(
+    canCreateCourse &&
+      staffAcademicOrg &&
+      requiresAcademicSetup(staffAcademicOrg.orgType) &&
+      !isAcademicSetupComplete(staffAcademicOrg, currentUser),
+  );
 
   return (
     <div className="w-full text-slate-900 dark:text-slate-100 flex flex-col pb-16">
@@ -349,7 +652,7 @@ const MyCourses: React.FC = () => {
           </h1>
           <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-body">
             {roleCategory === "managing"
-              ? "Manage your organization's courses, admissions, and classrooms."
+              ? "Manage your organisation's courses, admissions, and classrooms."
               : roleCategory === "instructor"
                 ? "Access and manage the courses you are assigned to teach."
                 : "Courses you are enrolled in, invited to, or have applied for."}
@@ -360,19 +663,57 @@ const MyCourses: React.FC = () => {
             to="/explore"
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-[#0078d4] text-xs sm:text-sm font-semibold font-heading text-slate-700 dark:text-slate-200 transition"
           >
-            Browse Catalog
+            Browse Catalogue
           </Link>
-          {canCreateCourse && (
-            <Link
-              to="/upload-course"
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs sm:text-sm font-semibold font-heading transition shadow-xs"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Course</span>
-            </Link>
-          )}
+          {canCreateCourse &&
+            (isStaffAcademicSetupIncomplete ? (
+              <button
+                type="button"
+                onClick={() => setShowSetupGateModal(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs sm:text-sm font-semibold font-heading transition shadow-xs cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Course</span>
+              </button>
+            ) : (
+              <Link
+                to="/upload-course"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs sm:text-sm font-semibold font-heading transition shadow-xs"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Course</span>
+              </Link>
+            ))}
         </div>
       </div>
+
+      {/* Persistent Top Pre-Configured Academic Context Filter Bar (Basic & Higher Ed Staff) */}
+      {canCreateCourse &&
+        staffAcademicOrg &&
+        !isStaffAcademicSetupIncomplete && (
+          <div className="mt-5">
+            <AcademicContextSelectorBar
+              mode="filter"
+              sticky
+              organization={staffAcademicOrg}
+              basicConfig={
+                staffAcademicOrg.orgType === "basic"
+                  ? staffAcademicOrg.basicEducationConfig
+                  : undefined
+              }
+              higherConfig={
+                staffAcademicOrg.orgType === "higher"
+                  ? staffAcademicOrg.higherEducationConfig
+                  : undefined
+              }
+              basicSelection={academicBasicFilter}
+              onBasicChange={setAcademicBasicFilter}
+              higherSelection={academicHigherFilter}
+              onHigherChange={setAcademicHigherFilter}
+              canCreateCourse={canCreateCourse}
+            />
+          </div>
+        )}
 
       {/* Toolbar: Search + Role-Based Filter Tabs */}
       <div className="mt-8 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4">
@@ -382,7 +723,7 @@ const MyCourses: React.FC = () => {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search your courses by title, topic, or organization..."
+            placeholder="Search your courses by title, topic, or organisation..."
             className="w-full rounded-xl bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700/80 pl-10 pr-9 py-2.5 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30 focus:border-[#0078d4] transition shadow-2xs"
           />
           {searchQuery && (
@@ -416,6 +757,51 @@ const MyCourses: React.FC = () => {
         </div>
       </div>
 
+      {(basicClassOptions.length > 0 || basicTermOptions.length > 0) && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {basicClassOptions.length > 0 && (
+            <select
+              value={basicClassFilter}
+              onChange={(e) => setBasicClassFilter(e.target.value)}
+              className="rounded-xl bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
+            >
+              <option value="">All Classes</option>
+              {basicClassOptions.map((cls) => (
+                <option key={cls} value={cls}>
+                  {cls}
+                </option>
+              ))}
+            </select>
+          )}
+          {basicTermOptions.length > 0 && (
+            <select
+              value={basicTermFilter}
+              onChange={(e) => setBasicTermFilter(e.target.value)}
+              className="rounded-xl bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
+            >
+              <option value="">All Terms</option>
+              {basicTermOptions.map((term) => (
+                <option key={term} value={term}>
+                  {term}
+                </option>
+              ))}
+            </select>
+          )}
+          {(basicClassFilter || basicTermFilter) && (
+            <button
+              type="button"
+              onClick={() => {
+                setBasicClassFilter("");
+                setBasicTermFilter("");
+              }}
+              className="text-xs font-semibold text-[#0078d4] dark:text-[#04a4ec] hover:underline px-2 py-1 cursor-pointer"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Course Grid */}
       {visibleItems.length === 0 ? (
         <div className="mt-8 text-center rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/40 py-16 px-6">
@@ -432,7 +818,7 @@ const MyCourses: React.FC = () => {
                 ? "Create your first course to manage cohorts, admissions, and sessions."
                 : roleCategory === "instructor"
                   ? "Assigned or created courses will appear here."
-                  : "Enroll in a course from the catalog or accept an invitation to see your courses here."}
+                  : "Enrol in a course from the catalogue or accept an invitation to see your courses here."}
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             {searchQuery && (
@@ -444,13 +830,24 @@ const MyCourses: React.FC = () => {
                 Clear Search
               </button>
             )}
-            <Link
-              to={canCreateCourse ? "/upload-course" : "/explore"}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs sm:text-sm font-semibold font-heading transition shadow-xs"
-            >
-              {canCreateCourse ? "Add Course" : "Browse Courses"}
-              <ArrowRight className="w-4 h-4" />
-            </Link>
+            {canCreateCourse && isStaffAcademicSetupIncomplete ? (
+              <button
+                type="button"
+                onClick={() => setShowSetupGateModal(true)}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs sm:text-sm font-semibold font-heading transition shadow-xs cursor-pointer"
+              >
+                Add Course
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            ) : (
+              <Link
+                to={canCreateCourse ? "/upload-course" : "/explore"}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs sm:text-sm font-semibold font-heading transition shadow-xs"
+              >
+                {canCreateCourse ? "Add Course" : "Browse Courses"}
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+            )}
           </div>
         </div>
       ) : (
@@ -509,23 +906,48 @@ const MyCourses: React.FC = () => {
                       </div>
                     </div>
 
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mb-3 flex items-center gap-1.5">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mb-3 flex flex-wrap items-center gap-1.5">
                       <Building2 className="w-3.5 h-3.5 text-[#0078d4]" />
                       <span>{org?.name || "Institution"}</span>
                       <span>•</span>
                       <span>{course.modules.length} Modules</span>
                       <span>•</span>
-                      <span>
+                      <span className="tabular-nums">
                         {course.currency || "NGN"} {course.price.toLocaleString()}
+                        {org?.orgType === "basic" && course.basicTuitionBilling
+                          ? course.basicTuitionBilling === "per_session"
+                            ? " / session"
+                            : " / term"
+                          : ""}
                       </span>
                     </p>
 
-                    <div className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/80 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700/60 flex items-center justify-between">
+                    <div className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/80 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700/60 flex items-center justify-between gap-2">
                       <span className="font-medium truncate">
-                        Active Intake:{" "}
-                        <strong className="text-indigo-600 dark:text-indigo-400">
-                          {course.activeSessionName || "Current Session"}
-                        </strong>
+                        {org?.orgType === "basic" &&
+                        (course.basicClassName || course.basicTermName) ? (
+                          <>
+                            <strong className="text-indigo-600 dark:text-indigo-400">
+                              {[
+                                course.basicClassName,
+                                course.basicArmName,
+                                course.basicTermName,
+                              ]
+                                .filter(Boolean)
+                                .join(" • ")}
+                            </strong>
+                            {course.activeSessionName
+                              ? ` (${course.activeSessionName})`
+                              : ""}
+                          </>
+                        ) : (
+                          <>
+                            Active Intake:{" "}
+                            <strong className="text-indigo-600 dark:text-indigo-400">
+                              {course.activeSessionName || "Current Session"}
+                            </strong>
+                          </>
+                        )}
                       </span>
                       {relationship === "managing" &&
                         (currentUser?.role === "organization" || isSuperAdmin) && (
@@ -585,7 +1007,7 @@ const MyCourses: React.FC = () => {
                       </div>
                     ) : (
                       <span className="text-[11px] text-slate-500 font-medium italic">
-                        {course.orgId ? "Managed by Organization" : "Independent Course"}
+                        {course.orgId ? "Managed by Organisation" : "Independent Course"}
                       </span>
                     )}
 
@@ -834,6 +1256,17 @@ const MyCourses: React.FC = () => {
           invite={joinModalItem.invite}
           onClose={() => setJoinModalItem(null)}
           onJoinSuccess={() => setJoinModalItem(null)}
+        />
+      )}
+
+      {showSetupGateModal && (
+        <AcademicSetupRequiredPrompt
+          organization={staffAcademicOrg}
+          orgTypeFallback={
+            staffAcademicOrg?.orgType === "higher" ? "higher" : "basic"
+          }
+          variant="modal"
+          onClose={() => setShowSetupGateModal(false)}
         />
       )}
 

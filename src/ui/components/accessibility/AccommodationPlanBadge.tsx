@@ -51,7 +51,7 @@ export const AccommodationPlanBadge: React.FC<AccommodationPlanBadgeProps> = ({
     dyslexia_formatting: "Dyslexia / Large Text",
     flexible_deadlines: "Flexible Deadlines",
     peer_notetaker: "Notetaker Support",
-    screen_reader_opt: "Screen Reader Optimizations",
+    screen_reader_opt: "Screen Reader Optimisations",
   };
 
   if (compact) {

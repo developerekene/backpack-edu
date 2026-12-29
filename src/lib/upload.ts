@@ -1,5 +1,4 @@
-// import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
-// import { storage } from "./firebase";
+import { authFetch } from "./authFetch";
 
 const CLOUDINARY_CLOUD_NAME =
   import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || "dilzshtrf";
@@ -90,7 +89,7 @@ export const deleteCloudinaryAssets = async (urls: string[]): Promise<void> => {
   if (cleanUrls.length === 0) return;
 
   try {
-    await fetch("/api/cloudinary/delete", {
+    await authFetch("/api/cloudinary/delete", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ urls: cleanUrls }),

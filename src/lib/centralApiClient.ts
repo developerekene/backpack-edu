@@ -6,6 +6,8 @@
  * Includes cold-start wake-up handling (60s timeout), automatic retry, and payload normalization.
  */
 
+import { getFirebaseAuthHeaders } from "./authFetch";
+
 const PROD_BACKEND_URL = "https://keysafe-ntia.onrender.com";
 
 const isStrictKeySafeEndpoint = (endpoint: string): boolean => {
@@ -29,7 +31,12 @@ export async function centralApiClient(endpoint: string, options: RequestInit = 
   // 1. Full-Stack Local Server First (SKIPPED for LiveKit & Gemini AI, which strictly call keysafe-ntia.onrender.com only):
   if (!strictKeySafeOnly) {
     try {
-      const localRes = await fetch(endpoint, options);
+      const authHeaders = await getFirebaseAuthHeaders(false);
+      const mergedHeaders = new Headers(options.headers || {});
+      if (authHeaders.Authorization && !mergedHeaders.has("Authorization")) {
+        mergedHeaders.set("Authorization", authHeaders.Authorization);
+      }
+      const localRes = await fetch(endpoint, { ...options, headers: mergedHeaders });
       const contentType = (localRes.headers.get("content-type") || "").toLowerCase();
       // Never accept Firebase Hosting's index.html SPA rewrite as a valid API response
       if (

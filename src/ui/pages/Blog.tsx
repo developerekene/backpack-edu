@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
+import { buildLoginRedirectUrl } from "../../lib/authRedirect";
 import {
   PenSquare,
   Image as ImageIcon,
@@ -13,6 +14,7 @@ import {
   Tag,
   Bookmark,
   FolderKanban,
+  ShieldCheck,
 } from "lucide-react";
 import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
@@ -26,6 +28,7 @@ import {
 import { isBlogApproved, isSuperAdminUser } from "../../lib/approval";
 import { BlogMediaLayout, BlogPost } from "../../types";
 import { BlogPostCard } from "../components/blog/BlogPostCard";
+import Footer from "../components/Footer";
 
 export const Blog: React.FC = () => {
   const { postId } = useParams<{ postId?: string }>();
@@ -39,6 +42,7 @@ export const Blog: React.FC = () => {
   } = useAppContext();
   const {
     posts,
+    updatePost,
     deletePost,
     toggleLike,
     addComment,
@@ -130,25 +134,26 @@ export const Blog: React.FC = () => {
   }, [visiblePosts]);
 
   const openCreatePage = (layout: BlogMediaLayout = "none") => {
+    const dest = layout === "none" ? "/journal/create" : `/journal/create?media=${layout}`;
     if (!currentUser) {
-      navigate("/login");
+      navigate(buildLoginRedirectUrl(dest));
       return;
     }
-    navigate(layout === "none" ? "/blog/create" : `/blog/create?media=${layout}`);
+    navigate(dest);
   };
 
   const handleEditPost = (post: BlogPost) => {
-    navigate(`/blog/edit/${post.id}`);
+    navigate(`/journal/edit/${post.id}`);
   };
 
   const handleDeletePost = async (id: string) => {
     await deletePost(id);
     if (postId === id) {
-      navigate("/blog");
+      navigate("/journal");
     }
   };
 
-  // Single Post Shareable Viewer (/blog/:postId)
+  // Single Post Shareable Viewer (/journal/:postId)
   if (postId) {
     const rawPost = posts.find((p) => p.id === postId);
     const canManageSingle = rawPost
@@ -163,7 +168,7 @@ export const Blog: React.FC = () => {
       <div className="max-w-3xl mx-auto py-4 space-y-5">
         <div className="flex items-center justify-between">
           <Link
-            to="/blog"
+            to="/journal"
             className="inline-flex items-center space-x-2 text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0078d4] dark:hover:text-[#04a4ec] transition"
           >
             <ArrowLeft className="w-4 h-4" />
@@ -178,10 +183,10 @@ export const Blog: React.FC = () => {
               Post Not Found
             </h2>
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              This post may have been removed by its author or organization.
+              This post may have been removed by its author or organisation.
             </p>
             <Link
-              to="/blog"
+              to="/journal"
               className="inline-flex items-center px-4 py-2 rounded-xl bg-[#0078d4] text-white text-xs font-bold hover:bg-[#006cbd] transition"
             >
               Browse All Posts
@@ -201,7 +206,7 @@ export const Blog: React.FC = () => {
             </p>
             {!currentUser && (
               <Link
-                to="/login"
+                to={buildLoginRedirectUrl()}
                 className="inline-flex items-center px-5 py-2.5 rounded-xl bg-[#0078d4] text-white text-xs font-bold hover:bg-[#006cbd] transition"
               >
                 Sign In
@@ -216,17 +221,21 @@ export const Blog: React.FC = () => {
             isDetailView={true}
             onEdit={handleEditPost}
             onDelete={handleDeletePost}
+            onUpdatePost={updatePost}
             onToggleLike={(id) => toggleLike(id, currentUser?.id)}
             onAddComment={addComment}
             onDeleteComment={deleteComment}
             onShare={recordShare}
           />
         )}
+        <div className="pt-8">
+          <Footer />
+        </div>
       </div>
     );
   }
 
-  // Main Blog & Community Feed (/blog)
+  // Main Journal & Community Feed (/journal)
   return (
     <div className="space-y-6 pb-12">
       {/* Editorial Header */}
@@ -236,21 +245,21 @@ export const Blog: React.FC = () => {
             Backpack Journal
           </span>
           <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white font-heading tracking-tight mt-0.5">
-            Campus &amp; Community Blog
+            Campus &amp; Community Journal
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 font-body mt-1 max-w-2xl leading-relaxed">
-            Read and publish formatted articles, study notes, slideshows, videos, and official organization updates.
+            Read and publish formatted articles, study notes, slideshows, videos, and official organisation updates.
           </p>
         </div>
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full md:w-auto shrink-0">
           {currentUser && (
             <Link
-              to="/blog/manage"
+              to="/journal/manage"
               className="w-full sm:w-auto px-4 py-3 sm:py-2.5 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 hover:border-[#0078d4] text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold transition flex items-center justify-center space-x-2 cursor-pointer font-heading"
             >
               <FolderKanban className="w-4 h-4 text-[#0078d4] dark:text-[#04a4ec]" />
-              <span>Manage All Blogs</span>
+              <span>Manage All Journal Posts</span>
             </Link>
           )}
           <button
@@ -279,7 +288,7 @@ export const Blog: React.FC = () => {
                   onClick={() => openCreatePage("none")}
                   className="flex-1 min-w-0 text-left px-4 py-3 sm:py-2.5 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700/80 hover:border-[#0078d4] text-xs sm:text-sm text-slate-500 dark:text-slate-400 transition cursor-pointer truncate"
                 >
-                  Write a blog post or share study notes, {currentUser.name.split(" ")[0]}...
+                  Write a journal post or share study notes, {currentUser.name.split(" ")[0]}...
                 </button>
               </div>
 
@@ -322,7 +331,7 @@ export const Blog: React.FC = () => {
             <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5">
               {[
                 { id: "all", label: "All Posts" },
-                { id: "organization", label: "Organizations" },
+                { id: "organization", label: "Organisations" },
                 { id: "personal", label: "Students & Peers" },
                 ...(currentUser ? [{ id: "mine", label: "Manage Mine" }] : []),
               ].map((tab) => (
@@ -397,6 +406,7 @@ export const Blog: React.FC = () => {
                   )}
                   onEdit={handleEditPost}
                   onDelete={handleDeletePost}
+                  onUpdatePost={updatePost}
                   onToggleLike={(id) => toggleLike(id, currentUser?.id)}
                   onAddComment={addComment}
                   onDeleteComment={deleteComment}
@@ -418,7 +428,7 @@ export const Blog: React.FC = () => {
                 </span>
               </div>
               <Link
-                to={`/blog/${featuredPost.id}`}
+                to={`/journal/${featuredPost.id}`}
                 className="block font-bold text-sm text-slate-900 dark:text-white hover:text-[#0078d4] dark:hover:text-[#04a4ec] transition font-heading leading-snug"
               >
                 {featuredPost.title || "Featured Campus Post"}
@@ -438,14 +448,14 @@ export const Blog: React.FC = () => {
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed font-body">
               {!currentUser
-                ? "Sign in as a student, instructor, or organization to publish formatted posts, attach documents, and manage audience visibility."
+                ? "Sign in as a student, instructor, or organisation to publish formatted posts, attach documents, and manage audience visibility."
                 : currentUser.role === "organization"
-                ? "As an Organization, you can publish official institution blog posts and manage posts created by your instructors."
+                ? "As an Organisation, you can publish official institution journal posts and manage posts created by your instructors."
                 : manageableOrgs.length > 0
-                ? `You can publish personal posts and also create or manage official Organization posts for ${manageableOrgs
+                ? `You can publish personal posts and also create or manage official Organisation posts for ${manageableOrgs
                     .map((o) => o.name)
                     .join(", ")}.`
-                : "You can publish personal blog posts with rich formatting, text documents, images, videos, or slideshows and choose who can see them."}
+                : "You can publish personal journal posts with rich formatting, text documents, images, videos, or slideshows and choose who can see them."}
             </p>
           </div>
 
@@ -471,8 +481,30 @@ export const Blog: React.FC = () => {
               </div>
             </div>
           )}
+
+          <div className="bg-white dark:bg-[#0f2231] rounded-2xl border border-[#d6e9f8] dark:border-[#1e3a52] p-5 space-y-2.5 shadow-xs">
+            <div className="flex items-center space-x-2">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white font-heading">
+                Editorial Standards
+              </h3>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed font-body">
+              Backpack Journal articles are authored by named educators and platform engineers and reviewed for academic accuracy before publication.
+            </p>
+            <div className="flex flex-wrap gap-3 pt-1 text-[11px] font-semibold">
+              <Link to="/about-us#corporate-identity" className="text-[#0078d4] dark:text-[#04a4ec] hover:underline">
+                Editorial Policy
+              </Link>
+              <Link to="/contact" className="text-[#0078d4] dark:text-[#04a4ec] hover:underline">
+                Contact Desk
+              </Link>
+            </div>
+          </div>
         </aside>
       </div>
+
+      <Footer />
     </div>
   );
 };

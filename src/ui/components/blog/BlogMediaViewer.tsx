@@ -316,14 +316,29 @@ export const BlogMediaViewer: React.FC<BlogMediaViewerProps> = ({
   }
 
   // 3. Single Image Layout
+  const isFullPoster = single.displaySize === "full";
   return (
     <>
-      <div className="mt-3 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700/80 bg-slate-100 dark:bg-slate-950 relative group">
+      <div
+        className={`mt-3 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700/80 relative group ${
+          isFullPoster
+            ? "bg-slate-900"
+            : "bg-slate-100 dark:bg-slate-950"
+        }`}
+      >
         <LoadingImage
           src={single.url}
           alt={single.caption || "Post attachment"}
-          wrapperClassName="w-full min-h-[200px]"
-          className="w-full max-h-[480px] object-cover cursor-pointer"
+          wrapperClassName={
+            isFullPoster
+              ? "w-full flex items-center justify-center max-h-[36rem]"
+              : "w-full aspect-[1200/630] max-h-[480px]"
+          }
+          className={
+            isFullPoster
+              ? "w-full max-h-[36rem] object-contain cursor-pointer"
+              : "w-full h-full object-cover cursor-pointer"
+          }
           onClick={() => setLightboxIndex(0)}
         />
         <button

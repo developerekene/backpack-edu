@@ -61,7 +61,12 @@ export const courseTypeFromValue = (value: string): string | undefined =>
 /* Event visibility (Go Live vs Private) & formats                */
 /* ------------------------------------------------------------- */
 
-import type { AppEvent, EventFormatCategory, EventVisibilityType } from "../types";
+import type {
+  AppEvent,
+  EventBannerSize,
+  EventFormatCategory,
+  EventVisibilityType,
+} from "../types";
 
 export const EVENT_FORMAT_OPTIONS: {
   value: EventFormatCategory;
@@ -156,5 +161,83 @@ export const getEventDetailsUrl = (
   }
   return path;
 };
+
+/* ------------------------------------------------------------- */
+/* Event banner display sizes                                    */
+/* ------------------------------------------------------------- */
+
+export const EVENT_BANNER_SIZE_OPTIONS: {
+  value: EventBannerSize;
+  label: string;
+  dimensions: string;
+  hint: string;
+  maxWidth: number;
+  maxHeight: number;
+}[] = [
+  {
+    value: "standard",
+    label: "Standard Banner",
+    dimensions: "1200 × 630 px",
+    hint: "Wide landscape banner (16:9 / 1.9:1)",
+    maxWidth: 1200,
+    maxHeight: 630,
+  },
+  {
+    value: "full",
+    label: "Full Poster",
+    dimensions: "1080 × 1350 px",
+    hint: "Portrait flyer shown uncropped (4:5)",
+    maxWidth: 1080,
+    maxHeight: 1350,
+  },
+];
+
+export const normaliseEventBannerSize = (value?: string): EventBannerSize => {
+  return value === "full" ? "full" : "standard";
+};
+
+export type EventBannerDisplayContext =
+  | "preview"
+  | "card"
+  | "home"
+  | "detail";
+
+export const getEventBannerClasses = (
+  size?: EventBannerSize,
+  context: EventBannerDisplayContext = "detail",
+): { container: string; image: string } => {
+  const resolved = normaliseEventBannerSize(size);
+  const hoverZoom =
+    context === "card" || context === "home"
+      ? " group-hover:scale-[1.02] transition-transform duration-300"
+      : "";
+
+  if (resolved === "full") {
+    const maxHeightByContext: Record<EventBannerDisplayContext, string> = {
+      preview: "max-h-96",
+      card: "max-h-72",
+      home: "max-h-64",
+      detail: "max-h-[36rem]",
+    };
+    const maxH = maxHeightByContext[context];
+    return {
+      container: `flex items-center justify-center ${maxH}`,
+      image: `w-full ${maxH} object-contain${hoverZoom}`,
+    };
+  }
+
+  const standardHeights: Record<EventBannerDisplayContext, string> = {
+    preview: "aspect-[1200/630]",
+    card: "h-40",
+    home: "h-36",
+    detail: "h-52 sm:h-72",
+  };
+
+  return {
+    container: standardHeights[context],
+    image: `w-full h-full object-cover${hoverZoom}`,
+  };
+};
+
 
 

@@ -88,27 +88,42 @@ export function canManageOrPreviewCourse(
     return true;
   }
 
-  const ownsOrg = organizations.some(
+  const ownsOrAdminsOrg = organizations.some(
     (o) =>
-      o.ownerId === uid &&
-      (o.id === course.orgId || `org_${o.ownerId}` === course.orgId),
+      (o.id === course.orgId ||
+        o.ownerId === course.orgId ||
+        `org_${o.ownerId}` === course.orgId ||
+        `org_${o.id}` === course.orgId) &&
+      (o.ownerId === uid ||
+        o.id === uid ||
+        (Array.isArray(o.adminUserIds) && o.adminUserIds.includes(uid)) ||
+        (Array.isArray(o.admins) &&
+          o.admins.some(
+            (a) =>
+              a.userId === uid ||
+              (!!currentUser.email &&
+                a.email?.toLowerCase() === currentUser.email.toLowerCase()),
+          ))),
   );
-  if (ownsOrg) return true;
+  if (ownsOrAdminsOrg) return true;
 
   const normalizedOrgId = course.orgId?.replace(/^org_/, "");
   return orgMembers.some(
     (m) =>
-      m.status === "active" &&
+      m.status !== "removed" &&
+      m.status !== "ended" &&
       (m.userId === uid ||
         (!!currentUser.email &&
           m.email?.toLowerCase() === currentUser.email.toLowerCase())) &&
       (m.orgId === course.orgId ||
         m.orgId === normalizedOrgId ||
         `org_${m.orgId}` === course.orgId) &&
-      (m.role === "org_admin" ||
+      (Boolean(m.isOrgAdmin) ||
+        m.role === "org_admin" ||
         m.role === "admin" ||
-        m.role === "instructor" ||
-        (m.assignedCourses || []).includes(course.id)),
+        (m.status === "active" &&
+          (m.role === "instructor" ||
+            (m.assignedCourses || []).includes(course.id)))),
   );
 }
 
@@ -116,6 +131,7 @@ export function isEventOrganizer(
   event: AppEvent | null | undefined,
   currentUser: User | null | undefined,
   organizations: Organization[] = [],
+  orgMembers: OrgMember[] = [],
 ): boolean {
   if (!event || !currentUser) return false;
   if (isSuperAdminUser(currentUser)) return true;
@@ -138,11 +154,42 @@ export function isEventOrganizer(
     return true;
   }
 
-  return organizations.some(
+  const orgMatches = organizations.some(
     (o) =>
-      o.ownerId === uid &&
       (o.id === event.orgId ||
+        o.ownerId === event.orgId ||
         o.ownerId === event.storageUid ||
-        `org_${o.ownerId}` === event.orgId),
+        `org_${o.ownerId}` === event.orgId) &&
+      (o.ownerId === uid ||
+        o.id === uid ||
+        (Array.isArray(o.adminUserIds) && o.adminUserIds.includes(uid)) ||
+        (Array.isArray(o.admins) &&
+          o.admins.some(
+            (a) =>
+              a.userId === uid ||
+              (normalizedEmail &&
+                a.email?.trim().toLowerCase() === normalizedEmail),
+          ))),
   );
+  if (orgMatches) return true;
+
+  if (event.orgId && orgMembers.length > 0) {
+    const normalizedOrgId = event.orgId.replace(/^org_/, "");
+    return orgMembers.some(
+      (m) =>
+        m.status !== "removed" &&
+        m.status !== "ended" &&
+        (Boolean(m.isOrgAdmin) ||
+          m.role === "org_admin" ||
+          m.role === "admin") &&
+        (m.userId === uid ||
+          (normalizedEmail &&
+            m.email?.trim().toLowerCase() === normalizedEmail)) &&
+        (m.orgId === event.orgId ||
+          m.orgId === normalizedOrgId ||
+          `org_${m.orgId}` === event.orgId),
+    );
+  }
+
+  return false;
 }

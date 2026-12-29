@@ -28,17 +28,17 @@ const REPORT_CATEGORIES: { value: AbuseReportCategory; label: string; hint: stri
   {
     value: "harassment_abuse",
     label: "Harassment or Abusive Conduct",
-    hint: "Hate speech, intimidation, inappropriate behavior during classes/events, or abuse.",
+    hint: "Hate speech, intimidation, inappropriate behaviour during classes/events, or abuse.",
   },
   {
     value: "impersonation",
-    label: "Impersonation / Unauthorized Organization",
-    hint: "Pretending to represent an institution, faculty, or accredited organization.",
+    label: "Impersonation / Unauthorised Organisation",
+    hint: "Pretending to represent an institution, faculty, or accredited organisation.",
   },
   {
     value: "misuse",
     label: "Spam or Platform Misuse",
-    hint: "Automated spam, malware links, or unauthorized solicitation.",
+    hint: "Automated spam, malware links, or unauthorised solicitation.",
   },
   {
     value: "other",
@@ -229,7 +229,7 @@ export const ReportAbuseModal: React.FC<ReportAbuseModalProps> = ({
                 required
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Describe dates, payment claims, or specific behavior that caused concern..."
+                placeholder="Describe dates, payment claims, or specific behaviour that caused concern..."
                 className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-[#0078d4]"
               />
             </div>

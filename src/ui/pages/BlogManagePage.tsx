@@ -19,6 +19,9 @@ import {
   Check,
   BookOpen,
   AlertTriangle,
+  ImagePlus,
+  ImageOff,
+  Loader2,
 } from "lucide-react";
 import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
@@ -29,6 +32,8 @@ import {
   getUserAffiliatedOrgIds,
   plainTextFromHtml,
 } from "../../lib/blogStore";
+import { isSuperAdminUser } from "../../lib/approval";
+import { uploadToCloudinary } from "../../lib/upload";
 import { BlogPost, BlogVisibility } from "../../types";
 import { LoadingImage } from "../components/LoadingImage";
 
@@ -48,7 +53,8 @@ export const BlogManagePage: React.FC = () => {
   const { currentUser } = useAuth();
   const { organizations, courses, orgMembers, enrollmentRequests } =
     useAppContext();
-  const { posts, deletePost } = useBlogContext();
+  const { posts, updatePost, deletePost } = useBlogContext();
+  const isSuperAdmin = isSuperAdminUser(currentUser);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [kindFilter, setKindFilter] = useState<"all" | "personal" | "organization">("all");
@@ -56,6 +62,42 @@ export const BlogManagePage: React.FC = () => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmDeletePost, setConfirmDeletePost] = useState<BlogPost | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [updatingImagePostId, setUpdatingImagePostId] = useState<string | null>(null);
+
+  const handleQuickImageUpload = async (
+    postId: string,
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setUpdatingImagePostId(postId);
+    try {
+      const uploaded = await uploadToCloudinary(file, "backpack-blog/covers");
+      await updatePost(postId, { coverImage: uploaded.secureUrl });
+    } finally {
+      setUpdatingImagePostId(null);
+    }
+  };
+
+  const handleQuickRemoveImages = async (post: BlogPost) => {
+    setUpdatingImagePostId(post.id);
+    try {
+      const remainingMedia = (post.media || []).filter((m) => m.type !== "image");
+      await updatePost(post.id, {
+        coverImage: "",
+        media: remainingMedia,
+        mediaLayout:
+          remainingMedia.length === 0
+            ? "none"
+            : remainingMedia.length === 1 && remainingMedia[0].type === "video"
+              ? "video"
+              : "slideshow",
+      });
+    } finally {
+      setUpdatingImagePostId(null);
+    }
+  };
 
   const { manageableOrgIds } = useMemo(
     () =>
@@ -110,8 +152,8 @@ export const BlogManagePage: React.FC = () => {
   const handleCopyLink = async (id: string) => {
     const url =
       typeof window !== "undefined"
-        ? `${window.location.origin}/blog/${id}`
-        : `/blog/${id}`;
+        ? `${window.location.origin}/journal/${id}`
+        : `/journal/${id}`;
     try {
       await navigator.clipboard.writeText(url);
       setCopiedId(id);
@@ -138,7 +180,7 @@ export const BlogManagePage: React.FC = () => {
       <div className="bg-white dark:bg-[#0f2231] rounded-2xl border border-[#d6e9f8] dark:border-[#1e3a52] p-4 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs">
         <div className="flex items-start sm:items-center space-x-3 min-w-0">
           <Link
-            to="/blog"
+            to="/journal"
             className="p-2 rounded-xl bg-[#f8fafd] dark:bg-[#0a1824] border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-[#0078d4] transition shrink-0"
             title="Back to Backpack Journal"
           >
@@ -149,7 +191,7 @@ export const BlogManagePage: React.FC = () => {
               Backpack Journal
             </span>
             <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white font-heading tracking-tight">
-              Manage All Blogs
+              Manage All Journal Posts
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 font-body mt-0.5">
               Edit your articles in the full editor or remove posts you manage.
@@ -158,7 +200,7 @@ export const BlogManagePage: React.FC = () => {
         </div>
 
         <Link
-          to="/blog/create"
+          to="/journal/create"
           className="w-full md:w-auto px-4 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs sm:text-sm font-bold transition shadow-xs flex items-center justify-center space-x-2 shrink-0 font-heading"
         >
           <PenSquare className="w-4 h-4" />
@@ -211,7 +253,7 @@ export const BlogManagePage: React.FC = () => {
           >
             <option value="all">All Post Types</option>
             <option value="personal">Personal</option>
-            <option value="organization">Organization</option>
+            <option value="organization">Organisation</option>
           </select>
 
           <select
@@ -224,7 +266,7 @@ export const BlogManagePage: React.FC = () => {
             <option value="all">All Visibility</option>
             <option value="public">Public</option>
             <option value="members">Platform Members</option>
-            <option value="organization">Organization Only</option>
+            <option value="organization">Organisation Only</option>
             <option value="custom">Selected People</option>
             <option value="private">Only Me</option>
           </select>
@@ -237,17 +279,17 @@ export const BlogManagePage: React.FC = () => {
           <BookOpen className="w-9 h-9 text-slate-400 mx-auto" />
           <h3 className="text-base font-bold text-slate-900 dark:text-white font-heading">
             {manageablePosts.length === 0
-              ? "You haven't published any blog posts yet"
+              ? "You haven't published any journal posts yet"
               : "No posts match your current filters"}
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
             {manageablePosts.length === 0
-              ? "Create your first blog post with rich formatting, images, videos, or slideshows."
+              ? "Create your first journal post with rich formatting, images, videos, or slideshows."
               : "Try clearing your search or changing your filter selections."}
           </p>
           {manageablePosts.length === 0 && (
             <Link
-              to="/blog/create"
+              to="/journal/create"
               className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-[#0078d4] text-white text-xs font-bold hover:bg-[#006cbd] transition"
             >
               <PenSquare className="w-3.5 h-3.5" />
@@ -294,7 +336,7 @@ export const BlogManagePage: React.FC = () => {
                             : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
                         }`}
                       >
-                        {post.postKind === "organization" ? "Organization" : "Personal"}
+                        {post.postKind === "organization" ? "Organisation" : "Personal"}
                       </span>
                       {post.category && (
                         <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] font-medium">
@@ -341,7 +383,7 @@ export const BlogManagePage: React.FC = () => {
                 {/* Row Actions */}
                 <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0 pt-3 lg:pt-0 border-t lg:border-t-0 border-slate-100 dark:border-slate-800">
                   <Link
-                    to={`/blog/${post.id}`}
+                    to={`/journal/${post.id}`}
                     className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f8fafd] dark:bg-[#0a1824] hover:border-[#0078d4] text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center space-x-1.5 transition"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
@@ -366,9 +408,47 @@ export const BlogManagePage: React.FC = () => {
                     )}
                   </button>
 
+                  {isSuperAdmin && (
+                    <>
+                      <label
+                        className={`px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#f8fafd] dark:bg-[#0a1824] hover:border-[#0078d4] text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center space-x-1.5 transition ${
+                          updatingImagePostId === post.id
+                            ? "opacity-60 pointer-events-none"
+                            : "cursor-pointer"
+                        }`}
+                      >
+                        {updatingImagePostId === post.id ? (
+                          <Loader2 className="w-3.5 h-3.5 text-[#0078d4] animate-spin" />
+                        ) : (
+                          <ImagePlus className="w-3.5 h-3.5 text-[#0078d4]" />
+                        )}
+                        <span>{previewThumb ? "Change Image" : "Add Image"}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          disabled={updatingImagePostId === post.id}
+                          onChange={(e) => void handleQuickImageUpload(post.id, e)}
+                        />
+                      </label>
+
+                      {previewThumb && (
+                        <button
+                          type="button"
+                          disabled={updatingImagePostId === post.id}
+                          onClick={() => void handleQuickRemoveImages(post)}
+                          className="px-3 py-2 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/50 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center justify-center space-x-1.5 transition cursor-pointer disabled:opacity-60"
+                        >
+                          <ImageOff className="w-3.5 h-3.5" />
+                          <span>Remove Image</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+
                   <button
                     type="button"
-                    onClick={() => navigate(`/blog/edit/${post.id}`)}
+                    onClick={() => navigate(`/journal/edit/${post.id}`)}
                     className="px-3.5 py-2 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] text-white text-xs font-bold flex items-center justify-center space-x-1.5 transition cursor-pointer"
                   >
                     <Pencil className="w-3.5 h-3.5" />
@@ -400,7 +480,7 @@ export const BlogManagePage: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white font-heading">
-                  Delete Blog Post?
+                  Delete Journal Post?
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
                   Are you sure you want to permanently delete{" "}

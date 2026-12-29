@@ -37,6 +37,15 @@ function computeAutoGrade(
   return { autoGradedPoints, autoGradedMax, hasEssay };
 }
 
+export interface ExamAttendanceGateState {
+  enabled: boolean;
+  blocked: boolean;
+  attendancePercent: number;
+  requiredPercent: number;
+  attendedSessions: number;
+  totalSessions: number;
+}
+
 export function StudentTranscriptView({
   courseId,
   courseAssessments,
@@ -44,6 +53,7 @@ export function StudentTranscriptView({
   currentUserId,
   currentUserName,
   addSubmission,
+  examAttendanceGate,
 }: {
   courseId: string;
   courseAssessments: Assessment[];
@@ -51,6 +61,7 @@ export function StudentTranscriptView({
   currentUserId: string | undefined;
   currentUserName?: string;
   addSubmission: (submission: Submission) => Promise<void> | void;
+  examAttendanceGate?: ExamAttendanceGateState | null;
 }) {
   const { openAccessibilityModal, examTimeMultiplier, setTtsEnabled, ttsEnabled } = useAccessibility();
   const [submissionContent, setSubmissionContent] = useState("");
@@ -161,6 +172,41 @@ export function StudentTranscriptView({
           </div>
         </div>
       </div>
+
+      {examAttendanceGate?.enabled && (
+        <div
+          className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+            examAttendanceGate.blocked
+              ? "bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60 text-rose-900 dark:text-rose-200"
+              : "bg-emerald-50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200"
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert
+              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                examAttendanceGate.blocked
+                  ? "text-rose-600 dark:text-rose-400"
+                  : "text-emerald-600 dark:text-emerald-400"
+              }`}
+            />
+            <div>
+              <p className="font-bold">
+                {examAttendanceGate.blocked
+                  ? "Exam Access Locked — Attendance Requirement Not Met"
+                  : "Exam Attendance Gate Active — Eligible"}
+              </p>
+              <p className="mt-0.5 opacity-90">
+                {examAttendanceGate.totalSessions > 0
+                  ? `Your recorded attendance in this course is ${examAttendanceGate.attendancePercent}% (${examAttendanceGate.attendedSessions}/${examAttendanceGate.totalSessions} sessions). Minimum required for exams: ${examAttendanceGate.requiredPercent}%.`
+                  : `Minimum ${examAttendanceGate.requiredPercent}% course attendance is required for exams once class attendance sessions are recorded.`}
+              </p>
+            </div>
+          </div>
+          <span className="font-mono font-extrabold text-sm tabular-nums shrink-0">
+            {examAttendanceGate.attendancePercent}% / {examAttendanceGate.requiredPercent}%
+          </span>
+        </div>
+      )}
 
       <div className="space-y-4">
         {courseAssessments.length === 0 ? (
@@ -311,7 +357,30 @@ export function StudentTranscriptView({
 
                 {!sub && (
                   <div className="mt-4 pt-4 border-t border-slate-800">
-                    {(ass.type === "exam" || ass.type === "test" || ass.type === "quiz") &&
+                    {ass.type === "exam" && examAttendanceGate?.blocked ? (
+                      <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 text-rose-900 dark:text-rose-200 flex items-start gap-3">
+                        <ShieldAlert className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                        <div className="text-xs leading-relaxed">
+                          <p className="font-bold text-sm">
+                            Exam Locked by Attendance Policy
+                          </p>
+                          <p className="mt-1">
+                            You currently have{" "}
+                            <strong>
+                              {examAttendanceGate.attendancePercent}%
+                            </strong>{" "}
+                            attendance ({examAttendanceGate.attendedSessions}/
+                            {examAttendanceGate.totalSessions} sessions), which
+                            is below the required{" "}
+                            <strong>
+                              {examAttendanceGate.requiredPercent}%
+                            </strong>{" "}
+                            minimum set by your organisation. Please contact
+                            your lecturer or department for attendance review.
+                          </p>
+                        </div>
+                      </div>
+                    ) : (ass.type === "exam" || ass.type === "test" || ass.type === "quiz") &&
                     activeProctoringId !== ass.id ? (
                       <button
                         onClick={() => setActiveProctoringId(ass.id)}

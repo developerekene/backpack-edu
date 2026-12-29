@@ -100,7 +100,17 @@ export const isEventOrganizer = (
   }
   return organizations.some(
     (o) =>
-      (o.ownerId === currentUser.id || o.id === currentUser.id) &&
+      (o.ownerId === currentUser.id ||
+        o.id === currentUser.id ||
+        (Array.isArray(o.adminUserIds) &&
+          o.adminUserIds.includes(currentUser.id)) ||
+        (Array.isArray(o.admins) &&
+          o.admins.some(
+            (a) =>
+              a.userId === currentUser.id ||
+              (normalizedEmail &&
+                a.email?.trim().toLowerCase() === normalizedEmail),
+          ))) &&
       matchesOrgIdentifier(o.id, eventOrgId, organizations),
   );
 };
@@ -326,14 +336,14 @@ export const eventAudienceLabel = (event: AppEvent): string => {
   }
 
   if (event.privateAudience === "org_affiliates") {
-    return `accepted students and instructors of ${event.orgName || event.createdBy?.name || "this organization"}`;
+    return `accepted students and instructors of ${event.orgName || event.createdBy?.name || "this organisation"}`;
   }
 
   if (event.courseType) {
     const level = COURSE_TYPE_OPTIONS.find(
       (option) => option.value === event.courseType,
     );
-    return `accepted organization members in ${level?.label ?? "this"} program`;
+    return `accepted organisation members in ${level?.label ?? "this"} program`;
   }
 
   return "anyone invited via invite link or direct invite";
@@ -373,7 +383,18 @@ export interface EventGuestIdentity {
   email?: string;
   role?: string;
   isGuestSpeaker?: boolean;
+  recognizedAccountId?: string;
+  recognizedAccountRole?: string;
 }
+
+export const clearGuestIdentity = (): void => {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(GUEST_STORAGE_KEY);
+  } catch {
+    /* ignore */
+  }
+};
 
 export const getStoredGuestIdentity = (): EventGuestIdentity | null => {
   if (typeof window === "undefined") return null;
@@ -395,16 +416,26 @@ export const saveGuestIdentity = (
   email?: string,
   role?: string,
   isGuestSpeaker?: boolean,
+  recognizedAccount?: { id: string; role?: string } | null,
 ): EventGuestIdentity => {
   const existing = getStoredGuestIdentity();
+  const normalizedId = recognizedAccount?.id
+    ? recognizedAccount.id
+    : existing?.id && !existing.recognizedAccountId
+    ? existing.id
+    : `guest_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const next: EventGuestIdentity = {
-    id:
-      existing?.id ||
-      `guest_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    id: normalizedId,
     name: name.trim(),
     email: email?.trim() || undefined,
     role: role || (isGuestSpeaker ? "guest_speaker" : "guest"),
     isGuestSpeaker: Boolean(isGuestSpeaker || role === "guest_speaker" || role === "speaker"),
+    ...(recognizedAccount?.id
+      ? {
+          recognizedAccountId: recognizedAccount.id,
+          recognizedAccountRole: recognizedAccount.role,
+        }
+      : {}),
   };
   if (typeof window !== "undefined") {
     try {

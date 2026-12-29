@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { collection, getDocs } from "firebase/firestore";
 import {
   CheckCircle2,
@@ -9,6 +9,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { db } from "../../lib/firebase";
+import { useAppContext } from "../../store/AppContext";
 import { useAuth } from "../../store/AuthContext";
 import { useEventContext } from "../../store/EventContext";
 import type { AppEvent, Role, User as AppUser } from "../../types";
@@ -21,10 +22,11 @@ export const PrivateEventInvitePanel: React.FC<PrivateEventInvitePanelProps> = (
   event,
 }) => {
   const { currentUser } = useAuth();
+  const { allUsers } = useAppContext();
   const { inviteUserToPrivateEvent } = useEventContext();
 
-  const [registeredUsers, setRegisteredUsers] = useState<AppUser[]>([]);
-  const [loadingRegisteredUsers, setLoadingRegisteredUsers] = useState(false);
+  const [fallbackUsers, setFallbackUsers] = useState<AppUser[]>([]);
+  const [loadingFallbackUsers, setLoadingFallbackUsers] = useState(false);
   const [emailSearchQuery, setEmailSearchQuery] = useState("");
   const [isSearching, setIsSearching] = useState(false);
   const [searchResult, setSearchResult] = useState<{
@@ -39,11 +41,26 @@ export const PrivateEventInvitePanel: React.FC<PrivateEventInvitePanelProps> = (
     text: string;
   } | null>(null);
 
-  // Fetch registered users on Backpack from Firestore (matching OrgUserOnboarding)
+  // Reuse AppContext directory cache first to avoid duplicate full-collection Firestore scans
+  const cachedEligibleUsers = useMemo<AppUser[]>(() => {
+    if (allUsers.length === 0) return [];
+    return allUsers.filter((u) => {
+      const uEmail = String(u.email || "").trim().toLowerCase();
+      const rawRole = String(u.role || "student").toLowerCase();
+      const isSuperAdminAccount =
+        rawRole === "super_admin" || uEmail === "ekenehq@gmail.com";
+      const isOrgAccount =
+        rawRole === "organization" || rawRole === "org_admin";
+      return u.id !== currentUser?.id && !isSuperAdminAccount && !isOrgAccount;
+    });
+  }, [allUsers, currentUser?.id]);
+
   useEffect(() => {
+    if (allUsers.length > 0) return;
+
     let active = true;
     const fetchRegisteredUsers = async () => {
-      setLoadingRegisteredUsers(true);
+      setLoadingFallbackUsers(true);
       try {
         const snap = await getDocs(collection(db, "backpack"));
         const usersList: AppUser[] = [];
@@ -75,13 +92,13 @@ export const PrivateEventInvitePanel: React.FC<PrivateEventInvitePanelProps> = (
           }
         });
         if (active) {
-          setRegisteredUsers(usersList);
+          setFallbackUsers(usersList);
         }
       } catch (err) {
         console.error("Error fetching registered users:", err);
       } finally {
         if (active) {
-          setLoadingRegisteredUsers(false);
+          setLoadingFallbackUsers(false);
         }
       }
     };
@@ -90,7 +107,10 @@ export const PrivateEventInvitePanel: React.FC<PrivateEventInvitePanelProps> = (
     return () => {
       active = false;
     };
-  }, [currentUser?.id]);
+  }, [currentUser?.id, allUsers.length]);
+
+  const registeredUsers = allUsers.length > 0 ? cachedEligibleUsers : fallbackUsers;
+  const loadingRegisteredUsers = allUsers.length > 0 ? false : loadingFallbackUsers;
 
   const handleSearchEmail = (queryToUse?: string) => {
     const raw = (queryToUse !== undefined ? queryToUse : emailSearchQuery)

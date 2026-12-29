@@ -1,16 +1,28 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
-import { PhoneCall, PhoneOff, Volume2, VolumeX, Video, Building } from "lucide-react";
+import { PhoneCall, PhoneOff, Volume2, VolumeX, Video, Building, ShieldCheck } from "lucide-react";
 import { useAuth } from "../../store/AuthContext";
 import { useAppContext } from "../../store/AppContext";
 import { isEventLiveActive, getLiveClassRoomName, normalizeLiveRoomName } from "../../lib/liveClass";
 import { endWebRtcClassroom } from "../../lib/webrtcSignaling";
+import { evaluateStudentBasicCourseAccess } from "../../lib/basicEnrollment";
+import { evaluateStudentHigherProgramAccess } from "../../lib/higherEnrollment";
+import { doesOrgMatchId } from "../../lib/orgPermissions";
+import {
+  isCallInStillRinging,
+  respondToLiveCallIn,
+  subscribeIncomingCallIns,
+  type LiveCallInRecord,
+} from "../../lib/liveCallIn";
+import { dispatchFeedbackPrompt } from "../../lib/testimonials";
+import { useActiveLiveCall } from "../../store/ActiveLiveCallContext";
+import { CustomAlert } from "./CustomAlert";
 
 /**
- * Microsoft Teams-style Incoming Live Class Ringing Call Modal for Online Enrolled Students.
+ * Incoming Live Class Ringing Call Modal for Online Enrolled Students.
  * Whenever an organization or instructor starts a live class for a course that the logged-in
- * student is enrolled in (or added to), this popup rings out audibly and lets the student
- * answer and join the live class with a single click—no invite link required.
+ * student is genuinely enrolled in (or assigned to by class/arm or program/level), this popup
+ * rings out audibly and lets the student answer and join with a single click.
  */
 export const IncomingLiveClassCallModal: React.FC = () => {
   const { currentUser } = useAuth();
@@ -24,6 +36,7 @@ export const IncomingLiveClassCallModal: React.FC = () => {
   } = useAppContext();
   const navigate = useNavigate();
   const location = useLocation();
+  const { activeCall: persistentActiveCall } = useActiveLiveCall();
 
   const [dismissedEventKeys, setDismissedEventKeys] = useState<Set<string>>(() => {
     if (typeof window !== "undefined") {
@@ -37,56 +50,145 @@ export const IncomingLiveClassCallModal: React.FC = () => {
     return new Set();
   });
 
+  const [dismissedCallInIds, setDismissedCallInIds] = useState<Set<string>>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const saved = sessionStorage.getItem("bp_dismissed_direct_call_ins");
+        if (saved) return new Set(JSON.parse(saved));
+      } catch {
+        /* ignore */
+      }
+    }
+    return new Set();
+  });
+  const [incomingDirectCallIns, setIncomingDirectCallIns] = useState<LiveCallInRecord[]>([]);
+  const [directNowMs, setDirectNowMs] = useState<number>(() => Date.now());
+  const [isRespondingDirectCallIn, setIsRespondingDirectCallIn] = useState<boolean>(false);
+
   const [isRingMuted, setIsRingMuted] = useState<boolean>(false);
+  const [confirmEndOngoingCall, setConfirmEndOngoingCall] = useState<boolean>(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
 
-  // Determine which courses the current user is enrolled in or added to as a student
+  // Subscribe to real-time directed call-ins from live call hosts & moderators (works for all user roles)
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    return subscribeIncomingCallIns(
+      currentUser.id,
+      currentUser.email,
+      (records) => {
+        setIncomingDirectCallIns(records);
+        setDirectNowMs(Date.now());
+      },
+    );
+  }, [currentUser?.id, currentUser?.email]);
+
+  // Determine ONLY the exact courses the current user is genuinely enrolled in as a student
   const myStudentCourseIds = useMemo(() => {
     const ids = new Set<string>();
     if (!currentUser) return ids;
 
-    // 1. Approved course enrollments
+    const myEmail = currentUser.email?.toLowerCase().trim() || "";
+
+    const findOrgForCourse = (courseOrgId?: string) =>
+      courseOrgId
+        ? organizations.find((o) => !o.isDeleted && doesOrgMatchId(o, courseOrgId))
+        : undefined;
+
+    // 1. Explicit course-level approved enrollments (for vocational / standalone / direct course enrollments)
     for (const req of enrollmentRequests) {
-      if (
-        (req.userId === currentUser.id || req.studentId === currentUser.id) &&
-        req.status === "approved" &&
-        req.courseId
-      ) {
-        ids.add(req.courseId);
-      }
+      const isMyReq =
+        (currentUser.id && (req.userId === currentUser.id || req.studentId === currentUser.id)) ||
+        (myEmail && req.userEmail?.toLowerCase().trim() === myEmail);
+
+      if (!isMyReq || req.status !== "approved" || !req.courseId) continue;
+
+      const course = courses.find((c) => c.id === req.courseId);
+      if (!course) continue;
+      const org = findOrgForCourse(course.orgId);
+
+      // For Basic Education, enforce strict class + arm matching below so arm isolation is never bypassed
+      if (org?.orgType === "basic") continue;
+
+      ids.add(course.id);
     }
 
-    // 2. Added to organization/course via orgMembers
-    const myEmail = currentUser.email?.toLowerCase().trim();
+    // 2. Explicit courseIds assigned directly to the student on their orgMember record
     for (const member of orgMembers) {
       const isMe =
         (currentUser.id && (member.userId === currentUser.id || member.id === currentUser.id)) ||
         (myEmail && member.email?.toLowerCase().trim() === myEmail);
 
-      if (isMe && member.status !== "invited") {
-        if (Array.isArray(member.courseIds)) {
-          member.courseIds.forEach((cid) => ids.add(cid));
-        }
-        // If added to an organization as a student, include courses belonging to that org
-        if (member.role === "student" && member.orgId) {
-          for (const c of courses) {
-            if (
-              c.orgId === member.orgId ||
-              `org_${c.orgId}` === member.orgId ||
-              c.orgId === `org_${member.orgId}`
-            ) {
-              ids.add(c.id);
-            }
-          }
+      if (isMe && member.status !== "invited" && Array.isArray(member.courseIds)) {
+        for (const cid of member.courseIds) {
+          const course = courses.find((c) => c.id === cid);
+          if (!course) continue;
+          const org = findOrgForCourse(course.orgId);
+          if (org?.orgType === "basic") continue;
+          ids.add(cid);
         }
       }
     }
 
-    return ids;
-  }, [currentUser, enrollmentRequests, orgMembers, courses]);
+    // 3. Basic & Higher Education: evaluate ONLY against the student's assigned class/arm or program/level
+    for (const course of courses) {
+      if (ids.has(course.id)) continue;
+      const org = findOrgForCourse(course.orgId);
+      if (!org) continue;
 
-  // Check if the user is already inside a live call viewport
+      if (org.orgType === "basic") {
+        const access = evaluateStudentBasicCourseAccess(
+          currentUser,
+          course,
+          org,
+          orgMembers,
+          enrollmentRequests,
+          courses,
+        );
+        if (access.allowed) {
+          ids.add(course.id);
+        }
+      } else if (org.orgType === "higher") {
+        const access = evaluateStudentHigherProgramAccess(
+          currentUser,
+          course,
+          org,
+          enrollmentRequests,
+        );
+        if (!access.allowed) continue;
+
+        // If the course targets a specific academic level (e.g., 100L) and the student has a recorded level,
+        // only ring when the level matches (unless explicitly approved for that specific course above)
+        const courseLevel = (course.higherLevel || "").trim().toLowerCase();
+        if (courseLevel && access.reason === "program_enrolled") {
+          const rosterStudent = (org.higherEducationConfig?.students || []).find(
+            (s) =>
+              s.status !== "withdrawn" &&
+              (s.id === currentUser.id ||
+                s.userId === currentUser.id ||
+                (myEmail && (s.email || "").trim().toLowerCase() === myEmail)),
+          );
+          const studentLevel = (
+            rosterStudent?.currentLevel ||
+            access.approvedProgramRequest?.higherEntryLevel ||
+            ""
+          )
+            .trim()
+            .toLowerCase();
+          if (studentLevel && studentLevel !== courseLevel) {
+            continue;
+          }
+        }
+
+        ids.add(course.id);
+      }
+    }
+
+    return ids;
+  }, [currentUser, enrollmentRequests, orgMembers, courses, organizations]);
+
+  // Check if the user is already inside a live call viewport (expanded or floating PiP)
   const isAlreadyInLiveViewport = useMemo(() => {
+    if (persistentActiveCall) return true;
     if (location.pathname.startsWith("/live")) return true;
     const params = new URLSearchParams(location.search);
     if (
@@ -96,7 +198,7 @@ export const IncomingLiveClassCallModal: React.FC = () => {
       return true;
     }
     return false;
-  }, [location.pathname, location.search]);
+  }, [persistentActiveCall, location.pathname, location.search]);
 
   // Check if the user is an instructor/organization with an ongoing live class they left running
   const instructorOngoingCall = useMemo(() => {
@@ -185,9 +287,53 @@ export const IncomingLiveClassCallModal: React.FC = () => {
     dismissedEventKeys,
   ]);
 
-  // Synthesize a pleasant Microsoft Teams-style polyphonic incoming call ringtone using Web Audio API
+  // Highest-priority incoming call: an explicit live call-in from a host or moderator
+  const activeDirectCallIn = useMemo(() => {
+    if (!currentUser?.id) return null;
+    for (const record of incomingDirectCallIns) {
+      if (!isCallInStillRinging(record, directNowMs)) continue;
+      if (dismissedCallInIds.has(record.id)) continue;
+      if (record.callerId === currentUser.id) continue;
+
+      // Skip if the user is already inside this exact live room (expanded or floating PiP)
+      if (isAlreadyInLiveViewport) {
+        const normalizedPath = decodeURIComponent(location.pathname).toLowerCase();
+        const normalizedTargetRoom = normalizeLiveRoomName(record.room, record.courseId || record.eventId).toLowerCase();
+        if (
+          persistentActiveCall?.canonicalRoomName.toLowerCase() === normalizedTargetRoom ||
+          normalizedPath.includes(normalizedTargetRoom) ||
+          (record.courseId && normalizedPath === `/course/${record.courseId.toLowerCase()}`)
+        ) {
+          continue;
+        }
+      }
+
+      return record;
+    }
+    return null;
+  }, [
+    currentUser?.id,
+    incomingDirectCallIns,
+    directNowMs,
+    dismissedCallInIds,
+    isAlreadyInLiveViewport,
+    persistentActiveCall,
+    location.pathname,
+  ]);
+
+  // Live 1s countdown ticker while a directed call-in is ringing
   useEffect(() => {
-    if (!incomingCall || isRingMuted) return;
+    if (!activeDirectCallIn) return;
+    const iv = window.setInterval(() => {
+      setDirectNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(iv);
+  }, [activeDirectCallIn]);
+
+  // Synthesize a pleasant Microsoft Teams-style polyphonic incoming call ringtone using Web Audio API
+  const shouldRingAudibly = Boolean(activeDirectCallIn || incomingCall);
+  useEffect(() => {
+    if (!shouldRingAudibly || isRingMuted) return;
 
     let isCancelled = false;
 
@@ -256,7 +402,26 @@ export const IncomingLiveClassCallModal: React.FC = () => {
       window.removeEventListener("pointerdown", unlockOnGesture);
       window.removeEventListener("keydown", unlockOnGesture);
     };
-  }, [incomingCall, isRingMuted]);
+  }, [shouldRingAudibly, isRingMuted]);
+
+  const markDirectCallInHandled = (callInId: string) => {
+    setDismissedCallInIds((prev) => {
+      const next = new Set(prev);
+      next.add(callInId);
+      if (typeof window !== "undefined") {
+        try {
+          sessionStorage.setItem(
+            "bp_dismissed_direct_call_ins",
+            JSON.stringify(Array.from(next).slice(-40)),
+          );
+        } catch {
+          /* ignore */
+        }
+      }
+      return next;
+    });
+    setIncomingDirectCallIns((prev) => prev.filter((item) => item.id !== callInId));
+  };
 
   const markCallHandled = (eventId: string, callKey: string) => {
     setDismissedEventKeys((prev) => {
@@ -277,6 +442,147 @@ export const IncomingLiveClassCallModal: React.FC = () => {
     });
   };
 
+  if (activeDirectCallIn) {
+    const remainingSecs = Math.max(
+      0,
+      Math.ceil((activeDirectCallIn.expiresAt - directNowMs) / 1000),
+    );
+    const callerRoleLabel =
+      activeDirectCallIn.callerRole === "moderator" ? "Moderator" : "Host";
+
+    const handleAcceptDirectCallIn = async () => {
+      if (isRespondingDirectCallIn) return;
+      setIsRespondingDirectCallIn(true);
+      const targetCall = activeDirectCallIn;
+      markDirectCallInHandled(targetCall.id);
+      try {
+        await respondToLiveCallIn({
+          callInId: targetCall.id,
+          roomName: targetCall.room,
+          courseId: targetCall.courseId,
+          eventId: targetCall.eventId,
+          status: "accepted",
+        });
+      } finally {
+        setIsRespondingDirectCallIn(false);
+        navigate(targetCall.joinUrl);
+      }
+    };
+
+    const handleDeclineDirectCallIn = async () => {
+      if (isRespondingDirectCallIn) return;
+      setIsRespondingDirectCallIn(true);
+      const targetCall = activeDirectCallIn;
+      markDirectCallInHandled(targetCall.id);
+      try {
+        await respondToLiveCallIn({
+          callInId: targetCall.id,
+          roomName: targetCall.room,
+          courseId: targetCall.courseId,
+          eventId: targetCall.eventId,
+          status: "declined",
+        });
+      } finally {
+        setIsRespondingDirectCallIn(false);
+      }
+    };
+
+    return (
+      <div className="fixed top-4 right-4 z-[10010] max-w-sm w-[calc(100vw-2rem)] animate-in slide-in-from-top-5 fade-in duration-300">
+        <div className="bg-slate-950/98 backdrop-blur-xl border-2 border-emerald-500/80 rounded-3xl p-5 shadow-[0_20px_60px_rgba(16,185,129,0.35)] text-white relative overflow-hidden">
+          <div className="absolute -top-12 -right-12 w-36 h-36 bg-emerald-500/20 rounded-full blur-2xl pointer-events-none animate-pulse" />
+
+          {/* Header Status Bar */}
+          <div className="flex items-center justify-between mb-3.5 relative z-10">
+            <div className="flex items-center space-x-2">
+              <span className="relative flex h-3 w-3">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500" />
+              </span>
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
+                Live Call Invitation
+              </span>
+              <span className="text-[11px] font-mono font-bold tabular-nums text-slate-400">
+                · {remainingSecs}s
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsRingMuted((prev) => !prev)}
+              className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition cursor-pointer"
+              title={isRingMuted ? "Unmute ringtone" : "Mute ringtone"}
+            >
+              {isRingMuted ? (
+                <VolumeX className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Volume2 className="w-4 h-4 text-emerald-400 animate-bounce" />
+              )}
+            </button>
+          </div>
+
+          {/* Caller & Session Info */}
+          <div className="flex items-start space-x-3.5 mb-4 relative z-10">
+            <div className="relative shrink-0">
+              <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-500 flex items-center justify-center font-black text-xl text-white shadow-lg ring-4 ring-emerald-500/30">
+                {(activeDirectCallIn.callerName || "H").charAt(0).toUpperCase()}
+              </div>
+              <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-slate-900 border-2 border-emerald-400 flex items-center justify-center">
+                <Video className="w-3 h-3 text-emerald-400" />
+              </div>
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-xs font-bold text-emerald-300 truncate">
+                  {activeDirectCallIn.callerName}
+                </span>
+                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-300 bg-slate-800 border border-slate-700 px-1.5 py-0.5 rounded">
+                  <ShieldCheck className="w-2.5 h-2.5 text-emerald-400" />
+                  {callerRoleLabel}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                is calling you into
+              </p>
+              <h4 className="font-extrabold text-sm sm:text-base text-white truncate mt-0.5">
+                {activeDirectCallIn.sessionTitle}
+              </h4>
+              {activeDirectCallIn.note && (
+                <p className="text-xs text-slate-300 bg-slate-900/90 border border-slate-800 rounded-xl px-2.5 py-1.5 mt-2 line-clamp-2">
+                  &ldquo;{activeDirectCallIn.note}&rdquo;
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Action Buttons */}
+          <div className="flex items-center gap-2.5 relative z-10">
+            <button
+              type="button"
+              onClick={handleDeclineDirectCallIn}
+              disabled={isRespondingDirectCallIn}
+              className="px-4 py-2.5 rounded-2xl bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 font-bold text-xs transition flex items-center justify-center space-x-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <PhoneOff className="w-4 h-4" />
+              <span>Decline</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleAcceptDirectCallIn}
+              disabled={isRespondingDirectCallIn}
+              className="flex-1 py-2.5 px-4 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm transition shadow-lg shadow-emerald-500/25 flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-50"
+            >
+              <PhoneCall className="w-4 h-4 fill-current" />
+              <span>Answer &amp; Join</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!incomingCall && instructorOngoingCall) {
     const { event, course } = instructorOngoingCall;
     const roomName = normalizeLiveRoomName(getLiveClassRoomName(event, course.id), course.id);
@@ -290,47 +596,68 @@ export const IncomingLiveClassCallModal: React.FC = () => {
       if (endLiveClassSession) {
         await endLiveClassSession(course.id, event.id).catch(() => {});
       }
+      dispatchFeedbackPrompt({
+        kind: "platform_testimonial",
+        context: "class_ended",
+        sessionTitle: course.title,
+      });
     };
 
     return (
-      <div className="fixed top-4 right-4 z-[10000] max-w-sm w-[calc(100vw-2rem)] animate-in slide-in-from-top-5 fade-in duration-300">
-        <div className="bg-slate-900/98 backdrop-blur-xl border border-rose-500/70 rounded-3xl p-4 shadow-2xl text-white">
-          <div className="flex items-center space-x-2 mb-2.5">
-            <span className="relative flex h-2.5 w-2.5">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500" />
-            </span>
-            <span className="text-[11px] font-extrabold uppercase tracking-wider text-rose-300">
-              Live Call Still Going On
-            </span>
-          </div>
+      <>
+        <div className="fixed top-4 right-4 z-[10000] max-w-sm w-[calc(100vw-2rem)] animate-in slide-in-from-top-5 fade-in duration-300">
+          <div className="bg-slate-900/98 backdrop-blur-xl border border-rose-500/70 rounded-3xl p-4 shadow-2xl text-white">
+            <div className="flex items-center space-x-2 mb-2.5">
+              <span className="relative flex h-2.5 w-2.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500" />
+              </span>
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-rose-300">
+                Live Call Still Going On
+              </span>
+            </div>
 
-          <h4 className="font-bold text-sm text-white truncate">{course.title}</h4>
-          <p className="text-[11px] text-slate-400 mt-0.5 mb-3.5">
-            Participants are still in this live call. You can go back to rejoin or end the call for everyone.
-          </p>
+            <h4 className="font-bold text-sm text-white truncate">{course.title}</h4>
+            <p className="text-[11px] text-slate-400 mt-0.5 mb-3.5">
+              Participants are still in this live call. You can go back to rejoin or end the call for everyone.
+            </p>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleEndOngoingCallForAll}
-              className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs transition flex items-center justify-center space-x-1.5 cursor-pointer"
-            >
-              <PhoneOff className="w-3.5 h-3.5" />
-              <span>End Call</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmEndOngoingCall(true)}
+                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs transition flex items-center justify-center space-x-1.5 cursor-pointer"
+              >
+                <PhoneOff className="w-3.5 h-3.5" />
+                <span>End Call</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handleRejoinOngoingCall}
-              className="flex-1 py-2 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs transition flex items-center justify-center space-x-1.5 cursor-pointer"
-            >
-              <Video className="w-3.5 h-3.5" />
-              <span>Go Back to Call</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleRejoinOngoingCall}
+                className="flex-1 py-2 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs transition flex items-center justify-center space-x-1.5 cursor-pointer"
+              >
+                <Video className="w-3.5 h-3.5" />
+                <span>Go Back to Call</span>
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+
+        <CustomAlert
+          isOpen={confirmEndOngoingCall}
+          title="End Live Call for Everyone?"
+          message={`Participants are still in "${course.title}". Ending this call will immediately disconnect everyone and close the session.`}
+          confirmText="End Call for All"
+          cancelText="Cancel"
+          type="warning"
+          onConfirm={async () => {
+            setConfirmEndOngoingCall(false);
+            await handleEndOngoingCallForAll();
+          }}
+          onCancel={() => setConfirmEndOngoingCall(false)}
+        />
+      </>
     );
   }
 

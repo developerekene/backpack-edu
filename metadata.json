@@ -1,6 +1,6 @@
 {
   "name": "Backpack",
-  "description": "Pan-African Learning & Organization Management Platform",
+  "description": "Pan-African Learning & Organisation Management Platform",
   "requestFramePermissions": ["camera", "microphone", "display-capture"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

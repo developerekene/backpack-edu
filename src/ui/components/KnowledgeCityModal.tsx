@@ -85,7 +85,7 @@ export const KnowledgeCityModal: React.FC<KnowledgeCityModalProps> = ({
                   Why Knowledge City for Individual Purchases?
                 </h4>
                 <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
-                  While <strong>Backpack</strong> specializes in formal institutional cohorts, corporate academies, and accredited university programs, <strong>Knowledge City</strong> is purpose-built for buying standalone, self-paced individual courses.
+                  While <strong>Backpack</strong> specialises in formal institutional cohorts, corporate academies, and accredited university programmes, <strong>Knowledge City</strong> is purpose-built for buying standalone, self-paced individual courses.
                 </p>
               </div>
 
@@ -93,7 +93,7 @@ export const KnowledgeCityModal: React.FC<KnowledgeCityModalProps> = ({
                 <div className="flex items-start space-x-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60">
                   <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
                   <div className="text-xs text-slate-700 dark:text-slate-300">
-                    <strong>Instant Access:</strong> No organizational applications or admission delays.
+                    <strong>Instant Access:</strong> No organisational applications or admission delays.
                   </div>
                 </div>
                 <div className="flex items-start space-x-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60">
@@ -143,7 +143,7 @@ export const KnowledgeCityModal: React.FC<KnowledgeCityModalProps> = ({
                   Backpack vs Knowledge City for Instructors
                 </h4>
                 <p className="text-xs text-amber-800 dark:text-amber-300/90 mt-1 leading-relaxed">
-                  On <strong>Backpack</strong>, courses can only be uploaded under verified organizations where you have active institutional permission. If you are looking to publish, distribute, and monetize courses as an <strong>independent / freelance creator</strong>, you should publish on <strong>Knowledge City</strong>.
+                  On <strong>Backpack</strong>, courses can only be uploaded under verified organisations where you have active institutional permission. If you are looking to publish, distribute, and monetise courses as an <strong>independent / freelance creator</strong>, you should publish on <strong>Knowledge City</strong>.
                 </p>
               </div>
 
