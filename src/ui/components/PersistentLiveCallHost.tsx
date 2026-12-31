@@ -146,7 +146,7 @@ export const PersistentLiveCallHost: React.FC = () => {
       className={
         isInAppPiP
           ? "fixed bottom-4 right-4 z-[9990] w-[288px] sm:w-[340px] rounded-2xl overflow-hidden shadow-[0_20px_55px_rgba(0,0,0,0.65)] border border-slate-700/90 bg-slate-950 transition-shadow"
-          : "fixed inset-x-0 top-[60px] sm:top-[64px] bottom-0 z-[40] bg-slate-950 overflow-y-auto px-2 sm:px-4 py-2 sm:py-3"
+          : "fixed inset-x-0 top-[68px] sm:top-[72px] bottom-0 z-[40] bg-slate-950 overflow-y-auto px-3 sm:px-5 pt-4 sm:pt-5 pb-4"
       }
       style={
         isInAppPiP && (pipOffset.x !== 0 || pipOffset.y !== 0)

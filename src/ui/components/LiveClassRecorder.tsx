@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Circle,
   Square,
@@ -1076,12 +1077,12 @@ export const LiveClassRecorder: React.FC<LiveClassRecorderProps> = ({
       )}
 
       {/* Recorded Video Playback & Download Modal */}
-      {isPreviewModalOpen && recordedBlobUrl && (
+      {isPreviewModalOpen && recordedBlobUrl && typeof document !== 'undefined' && createPortal(
         <div
           data-bp-recorder-modal="true"
-          className="fixed inset-0 z-[99999] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-[99999] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
         >
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-2xl w-full p-6 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200 flex flex-col">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-2xl w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200 flex flex-col">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center space-x-2.5">
                 <div className="p-2 bg-indigo-600/20 text-indigo-400 rounded-xl">
@@ -1141,7 +1142,8 @@ export const LiveClassRecorder: React.FC<LiveClassRecorderProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );

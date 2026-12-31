@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   LiveKitRoom,
   RoomAudioRenderer,
@@ -1378,18 +1379,18 @@ const BreakoutRoomInner: React.FC<{
     return <Volume2 className={`w-3.5 h-3.5 shrink-0 ${tone}`} />;
   };
 
-  return (
+  const stageContent = (
     <div
       data-bp-camera-view={cameraOrientation}
-      className="fixed inset-0 z-[110] bg-slate-950 text-white flex flex-col overflow-hidden"
+      className="fixed inset-0 z-[10000] bg-slate-950 text-white flex flex-col overflow-hidden"
     >
       {/* Hidden audio renderer with speaker mute & profile volume */}
       <RoomAudioRenderer muted={isSpeakerMuted} volume={isSpeakerMuted ? 0 : speakerVolume} />
 
-      {/* Main-Call-Matched Top Bar */}
-      <div className="bg-slate-900/95 border-b border-slate-800 px-2 sm:px-3.5 h-[42px] sm:h-11 flex items-center justify-between z-50 shrink-0 gap-1.5 sm:gap-2 relative">
+      {/* Main-Call-Matched Responsive Top Bar */}
+      <div className="bg-slate-900/95 border-b border-slate-800 px-2.5 sm:px-3.5 min-h-[44px] py-1.5 flex flex-wrap sm:flex-nowrap items-center justify-between z-50 shrink-0 gap-1.5 sm:gap-2 relative">
         {/* Left: Fullscreen + Live indicator + Room Name + Round + Timer */}
-        <div className="flex items-center space-x-1.5 sm:space-x-2 min-w-0">
+        <div className="flex items-center space-x-1.5 sm:space-x-2 min-w-0 flex-1">
           {onToggleFullscreen && (
             <button
               type="button"
@@ -1774,7 +1775,7 @@ const BreakoutRoomInner: React.FC<{
               onChange={(e) => setBroadcastDraft(e.target.value)}
               maxLength={400}
               placeholder="Broadcast a message to all breakout rooms..."
-              className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-400"
+              className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-400"
               autoFocus
             />
             <button
@@ -2019,7 +2020,7 @@ const BreakoutRoomInner: React.FC<{
                 value={chatDraft}
                 onChange={(e) => setChatDraft(e.target.value)}
                 placeholder="Message this breakout room..."
-                className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs outline-none focus:border-indigo-500"
+                className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs outline-none focus:border-indigo-500"
               />
               <button
                 type="submit"
@@ -2494,6 +2495,10 @@ const BreakoutRoomInner: React.FC<{
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(stageContent, document.body)
+    : stageContent;
 };
 
 function applyAllLocal(targetIdentity: string | null, applyToAll: boolean, localId: string): boolean {

@@ -396,8 +396,8 @@ export const PublicCourseDetails: React.FC<PublicCourseDetailsProps> = ({
       </div>
 
       {/* Hero Section */}
-      <section className="bg-white dark:bg-slate-800 rounded-3xl p-6 sm:p-8 lg:p-10 border border-slate-200 dark:border-slate-700 shadow-sm relative overflow-hidden">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+      <section className="bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl p-4 sm:p-8 lg:p-10 border border-slate-200 dark:border-slate-700 shadow-sm relative overflow-hidden">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-start">
           {/* Left Column: Course Main Details (7 cols) */}
           <div className="lg:col-span-7 space-y-6">
             {/* Badges / Taxonomy Line */}
@@ -928,7 +928,7 @@ export const PublicCourseDetails: React.FC<PublicCourseDetailsProps> = ({
         <div className="lg:col-span-8 space-y-8">
           {/* SECTION 1: Overview, Philosophy & Objectives */}
           {(activeTab === "overview" || activeTab === "syllabus") && (
-            <div className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 p-6 sm:p-8 space-y-6">
+            <div className="bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-slate-700 p-4 sm:p-8 space-y-6">
               <div>
                 <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight mb-3">
                   Course Description & Overview
@@ -977,7 +977,7 @@ export const PublicCourseDetails: React.FC<PublicCourseDetailsProps> = ({
 
           {/* SECTION 2: Syllabus / Learning Path (Expandable Modules) */}
           {(activeTab === "overview" || activeTab === "syllabus") && (
-            <div className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 p-6 sm:p-8 space-y-6">
+            <div className="bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-slate-700 p-4 sm:p-8 space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight">
@@ -1208,7 +1208,7 @@ export const PublicCourseDetails: React.FC<PublicCourseDetailsProps> = ({
 
           {/* SECTION 3: Instructor Profile */}
           {(activeTab === "overview" || activeTab === "instructor") && (
-            <div className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 p-6 sm:p-8 space-y-6">
+            <div className="bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-slate-700 p-4 sm:p-8 space-y-6">
               <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight">
                 Meet Your Instructor
               </h2>
@@ -1248,7 +1248,7 @@ export const PublicCourseDetails: React.FC<PublicCourseDetailsProps> = ({
 
           {/* SECTION 4: Cost, Financial Aid & Installments */}
           {(activeTab === "overview" || activeTab === "tuition") && (
-            <div className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 p-6 sm:p-8 space-y-6">
+            <div className="bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-slate-700 p-4 sm:p-8 space-y-6">
               <div>
                 <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight">
                   Transparent Tuition & Payment Options
@@ -1317,7 +1317,7 @@ export const PublicCourseDetails: React.FC<PublicCourseDetailsProps> = ({
 
           {/* SECTION 5: Ratings & Student Reviews - ONLY real reviews */}
           {(activeTab === "overview" || activeTab === "reviews") && (
-            <div className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 p-6 sm:p-8 space-y-6">
+            <div className="bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-slate-700 p-4 sm:p-8 space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-700/60 pb-4">
                 <div>
                   <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight">
@@ -1546,7 +1546,7 @@ export const PublicCourseDetails: React.FC<PublicCourseDetailsProps> = ({
 
           {/* SECTION 6: FAQ Accordion - ONLY real FAQs */}
           {(activeTab === "overview" || activeTab === "faq") && (
-            <div className="bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 p-6 sm:p-8 space-y-6">
+            <div className="bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-slate-700 p-4 sm:p-8 space-y-6">
               <div>
                 <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white tracking-tight">
                   Frequently Asked Questions

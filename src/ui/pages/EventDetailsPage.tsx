@@ -1098,7 +1098,7 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
           )}
 
           {isOrganizer && (
-            <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200 dark:border-slate-700">
+            <div className="flex items-center gap-1.5 sm:pl-2 sm:border-l border-slate-200 dark:border-slate-700">
               <button
                 type="button"
                 onClick={() => setShowEditModal(true)}
@@ -1152,7 +1152,7 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
             );
           })()}
 
-        <div className="p-6 sm:p-8 flex flex-col md:flex-row md:items-start justify-between gap-6">
+        <div className="p-4 sm:p-8 flex flex-col md:flex-row md:items-start justify-between gap-4 sm:gap-6">
           <div className="flex items-start gap-4 min-w-0 flex-1">
             <div className="shrink-0 w-16 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden text-center shadow-2xs">
               <div className="bg-[#0078d4] text-white text-[11px] font-heading font-extrabold uppercase tracking-wider py-1">
@@ -1369,7 +1369,7 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
                                 {person.name}
                               </p>
                               {person.email && (
-                                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[220px]">
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[140px] sm:max-w-[220px]">
                                   {person.email}
                                 </p>
                               )}
@@ -1479,7 +1479,7 @@ export const EventDetailsPage: React.FC<EventDetailsPageProps> = ({
                                 {reg.name}
                               </p>
                               {reg.email && (
-                                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[220px]">
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[140px] sm:max-w-[220px]">
                                   {reg.email}
                                 </p>
                               )}

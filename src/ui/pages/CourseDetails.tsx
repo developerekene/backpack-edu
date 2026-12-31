@@ -1697,7 +1697,7 @@ const CourseDetails = () => {
       {/* ======================================================== */}
       {/* 1. HERO HEADER (Enterprise Dashboard Style)              */}
       {/* ======================================================== */}
-      <div className="bg-white dark:bg-slate-800/90 rounded-2xl p-6 sm:p-8 border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col md:flex-row md:items-start justify-between gap-6">
+      <div className="bg-white dark:bg-slate-800/90 rounded-2xl p-4 sm:p-8 border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col md:flex-row md:items-start justify-between gap-4 sm:gap-6">
         <div className="flex-1">
           <div className="flex flex-wrap items-center gap-2 mb-3">
             {courseOrg && (
@@ -1745,7 +1745,7 @@ const CourseDetails = () => {
         </div>
 
         {/* Action Buttons Container */}
-        <div className="flex flex-wrap items-center justify-start md:justify-end gap-2.5 shrink-0 min-w-[280px]">
+        <div className="w-full md:w-auto flex flex-wrap items-center justify-start md:justify-end gap-2.5 md:shrink-0">
           
           {/* Group 1: Core/Live Actions (Primary Focus) */}
           <div className="flex w-full sm:w-auto items-center gap-2 order-1 md:order-2">
@@ -2194,7 +2194,7 @@ const CourseDetails = () => {
 
                   {/* Vocational Donation Funding & Admission Gate Banner */}
                   {isVocationalDonationFunded && gate && (
-                    <div className="mb-8 p-6 sm:p-8 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-5 shadow-sm">
+                    <div className="mb-8 p-4 sm:p-8 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-5 shadow-sm">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="flex items-center space-x-3 text-slate-900 dark:text-white font-bold font-heading">
                           <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-center shrink-0">

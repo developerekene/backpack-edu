@@ -2128,9 +2128,9 @@ const CourseUpload = () => {
         </div>
       ) : (
       /* Main Form Container */
-      <div className="w-full bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-md overflow-hidden">
+      <div className="w-full bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-slate-700 shadow-md overflow-hidden">
           
-          <div className="p-6 sm:p-8">
+          <div className="p-4 sm:p-8">
             <form onSubmit={handleSubmit} noValidate className="flex flex-col">
               {submitError && (
                 <div className="order-0 mb-6 p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-300 text-sm font-semibold flex items-start justify-between gap-3">
@@ -4172,7 +4172,7 @@ const CourseUpload = () => {
                       handleSubmit(e);
                     }}
                     disabled={loading}
-                    className="flex-1 px-8 py-4 bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white rounded-2xl text-base font-bold flex items-center justify-center transition shadow-md cursor-pointer font-heading"
+                    className="flex-1 px-5 sm:px-8 py-3.5 sm:py-4 bg-[#0078d4] hover:bg-[#006cbd] disabled:opacity-50 text-white rounded-2xl text-sm sm:text-base font-bold flex items-center justify-center transition shadow-md cursor-pointer font-heading"
                   >
                     {loading ? (
                       <>
