@@ -374,7 +374,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
   if (!currentUser || !canCreateEvent) {
     return (
       <div
-        className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
         onClick={onClose}
       >
         <div
@@ -827,7 +827,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4"
+      className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4"
       onClick={onClose}
     >
       <div
@@ -1461,7 +1461,7 @@ export const EventCreation: React.FC<EventCreationProps> = ({
                     ? "Uploaded banner image attached"
                     : "Or paste an image URL (https://...)"
                 }
-                className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 px-3.5 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30"
+                className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 px-3.5 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0078d4]/30"
               />
             </div>
 

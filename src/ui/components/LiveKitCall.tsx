@@ -1339,7 +1339,7 @@ const LiveCallMoreMenu: React.FC<LiveCallMoreMenuProps> = ({
     <div
       role="menu"
       aria-label="Call options"
-      className="absolute right-2 top-full mt-1.5 w-[min(calc(100vw-1.5rem),296px)] sm:right-0 sm:top-10 sm:mt-0 sm:w-[300px] max-h-[min(72dvh,520px)] overflow-y-auto rounded-2xl bg-slate-900/98 backdrop-blur-xl border border-slate-700/90 shadow-2xl p-1.5 z-[60] text-left"
+      className="absolute left-2 right-2 top-full mt-2 sm:left-auto sm:right-0 sm:top-10 sm:mt-0 sm:w-[310px] max-h-[min(70dvh,520px)] overflow-y-auto rounded-2xl bg-slate-900/98 backdrop-blur-xl border border-slate-700/90 shadow-2xl p-2 z-[60] text-left"
     >
       {/* 1. Connection (Top of Menu) */}
       <div>
@@ -1373,29 +1373,30 @@ const LiveCallMoreMenu: React.FC<LiveCallMoreMenuProps> = ({
               {connectionGuidance}
             </p>
 
-            {/* Live Connection Metrics (unboxed tabular metadata) */}
-            <div className="flex items-center justify-between gap-2 px-1 py-1.5 border-y border-slate-800/80 text-[11px] text-slate-400 tabular-nums">
-              <span>
-                Latency{' '}
-                <strong className="font-semibold text-slate-100">
+            {/* Live Connection Metrics (clean 3-col grid so units never wrap awkwardly) */}
+            <div className="grid grid-cols-3 gap-1.5 px-1.5 py-2 border-y border-slate-800/80 text-center tabular-nums">
+              <div className="min-w-0">
+                <span className="block text-[10px] text-slate-400">Latency</span>
+                <strong className="block text-[11px] font-semibold text-slate-100 whitespace-nowrap mt-0.5">
                   {networkRttMs !== null ? `${networkRttMs} ms` : 'Checking...'}
                 </strong>
-              </span>
-              <span aria-hidden="true" className="text-slate-600">·</span>
-              <span>
-                Speed{' '}
-                <strong className="font-semibold text-slate-100">
+              </div>
+              <div className="min-w-0 border-x border-slate-800/80 px-1">
+                <span className="block text-[10px] text-slate-400">Speed</span>
+                <strong className="block text-[11px] font-semibold text-slate-100 whitespace-nowrap mt-0.5">
                   {networkDownlinkMbps !== null && networkDownlinkMbps > 0
                     ? `${networkDownlinkMbps.toFixed(1)} Mbps`
                     : networkEffectiveType
                     ? networkEffectiveType.toUpperCase()
                     : 'Stable'}
                 </strong>
-              </span>
-              <span aria-hidden="true" className="text-slate-600">·</span>
-              <span>
-                <strong className={`font-semibold ${connectionToneClass}`}>{signalLabel}</strong>
-              </span>
+              </div>
+              <div className="min-w-0">
+                <span className="block text-[10px] text-slate-400">Signal</span>
+                <strong className={`block text-[11px] font-semibold whitespace-nowrap mt-0.5 ${connectionToneClass}`}>
+                  {signalLabel}
+                </strong>
+              </div>
             </div>
 
             {/* Video Receive Quality Selector */}
@@ -1452,8 +1453,8 @@ const LiveCallMoreMenu: React.FC<LiveCallMoreMenuProps> = ({
                     <span className="flex items-center gap-2 min-w-0">
                       <Headphones className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                       <span className="min-w-0">
-                        <span className="block truncate">Audio-Only Data Saver</span>
-                        <span className="block text-[10px] font-normal text-slate-400 truncate">
+                        <span className="block">Audio-Only Data Saver</span>
+                        <span className="block text-[10px] font-normal text-slate-400 leading-snug mt-0.5">
                           Pauses video to keep voice steady
                         </span>
                       </span>
@@ -1473,8 +1474,8 @@ const LiveCallMoreMenu: React.FC<LiveCallMoreMenuProps> = ({
                     <span className="flex items-center gap-2 min-w-0">
                       <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                       <span className="min-w-0">
-                        <span className="block truncate">Noise Suppression</span>
-                        <span className="block text-[10px] font-normal text-slate-400 truncate">
+                        <span className="block">Noise Suppression</span>
+                        <span className="block text-[10px] font-normal text-slate-400 leading-snug mt-0.5">
                           Reduces background noise on your mic
                         </span>
                       </span>
@@ -3212,19 +3213,19 @@ const InvitePeopleModal: React.FC<{
 }) => {
   if (!isOpen) return null;
 
-  return (
-    <div className="fixed inset-0 z-[10000] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 animate-in zoom-in-95 duration-200 text-left">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-          <div className="flex items-center space-x-2.5">
-            <div className="w-9 h-9 rounded-xl bg-indigo-600/20 text-indigo-400 flex items-center justify-center">
+  const inviteModalContent = (
+    <div className="fixed inset-0 z-[10000] bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl sm:rounded-3xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4 sm:space-y-5 animate-in zoom-in-95 duration-200 text-left">
+        <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-800">
+          <div className="flex items-start space-x-2.5 min-w-0 flex-1">
+            <div className="w-9 h-9 rounded-xl bg-indigo-600/20 text-indigo-400 flex items-center justify-center shrink-0">
               <UserPlus className="w-5 h-5" />
             </div>
-            <div>
-              <h3 className="font-bold text-white text-base">
+            <div className="min-w-0 flex-1">
+              <h3 className="font-bold text-white text-sm sm:text-base break-words">
                 Invite to &ldquo;{sessionTitle}&rdquo;
               </h3>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-400 leading-snug mt-0.5">
                 {canInviteSpeakers
                   ? 'Share an attendee or guest speaker invite link for this session.'
                   : 'Share the attendee invite link so others can sign up or sign in to join.'}
@@ -3234,7 +3235,7 @@ const InvitePeopleModal: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            className="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer"
+            className="text-slate-400 hover:text-white p-1.5 rounded-lg shrink-0 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -3242,23 +3243,23 @@ const InvitePeopleModal: React.FC<{
 
         {/* 1. Host-Only Guest Teacher / Guest Speaker Short Link */}
         {canInviteSpeakers && (
-          <div className="space-y-2 p-3.5 bg-purple-950/30 rounded-2xl border border-purple-900/60">
+          <div className="space-y-2.5 p-3.5 bg-purple-950/30 rounded-2xl border border-purple-900/60 overflow-hidden">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-purple-200">
                 {isEventCall ? 'Guest Speaker Invite Link' : 'Guest Teacher / Speaker Link'}
               </span>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
               <input
                 type="text"
                 readOnly
                 value={speakerJoinUrl}
-                className="flex-1 bg-slate-900 border border-purple-800 rounded-xl px-3 py-2 text-xs font-mono font-bold text-purple-200 outline-none"
+                className="min-w-0 w-full sm:flex-1 bg-slate-900 border border-purple-800 rounded-xl px-3 py-2 text-xs font-mono font-bold text-purple-200 outline-none"
               />
               <button
                 type="button"
                 onClick={onCopySpeaker}
-                className="px-3 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-bold transition flex items-center space-x-1 shrink-0 cursor-pointer"
+                className="w-full sm:w-auto px-3.5 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 shrink-0 cursor-pointer"
               >
                 {copiedSpeakerUrl ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copiedSpeakerUrl ? "Copied" : "Copy Link"}</span>
@@ -3268,27 +3269,27 @@ const InvitePeopleModal: React.FC<{
         )}
 
         {/* 2. Attendee Invite Short Link */}
-        <div className="space-y-2 p-3.5 bg-slate-950/80 rounded-2xl border border-slate-800">
+        <div className="space-y-2.5 p-3.5 bg-slate-950/80 rounded-2xl border border-slate-800 overflow-hidden">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-white flex items-center">
-              <Users className="w-3.5 h-3.5 mr-1.5 text-blue-400" />
+              <Users className="w-3.5 h-3.5 mr-1.5 text-blue-400 shrink-0" />
               Attendee Invite Link
             </span>
           </div>
-          <p className="text-[11px] text-slate-400">
+          <p className="text-[11px] text-slate-400 leading-snug">
             Invited attendees sign up or sign in as a Student or Instructor on the event link to join.
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
             <input
               type="text"
               readOnly
               value={attendeeJoinUrl}
-              className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-slate-300 outline-none"
+              className="min-w-0 w-full sm:flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-slate-300 outline-none"
             />
             <button
               type="button"
               onClick={onCopyAttendee}
-              className="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition flex items-center space-x-1 shrink-0 cursor-pointer"
+              className="w-full sm:w-auto px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 shrink-0 cursor-pointer"
             >
               {copiedAttendeeUrl ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{copiedAttendeeUrl ? "Copied" : "Copy"}</span>
@@ -3296,11 +3297,11 @@ const InvitePeopleModal: React.FC<{
           </div>
         </div>
 
-        <div className="pt-2 flex justify-end">
+        <div className="pt-1 flex justify-end">
           <button
             type="button"
             onClick={onClose}
-            className="px-5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold rounded-xl transition cursor-pointer"
+            className="w-full sm:w-auto px-5 py-2.5 sm:py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold rounded-xl transition cursor-pointer"
           >
             Close
           </button>
@@ -3308,6 +3309,10 @@ const InvitePeopleModal: React.FC<{
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(inviteModalContent, document.body)
+    : inviteModalContent;
 };
 
 /**
@@ -15052,7 +15057,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-[3px] sm:gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
 
             {canModerateCall && mergedWaitingParticipants.length > 0 && (
               <button
@@ -15153,11 +15158,11 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
             />
 
             {/* Kebab Overflow Menu */}
-            <div ref={liveKitMoreMenuRef} className="sm:relative -ml-[2px]">
+            <div ref={liveKitMoreMenuRef} className="sm:relative">
               <button
                 type="button"
                 onClick={() => setIsMoreMenuOpen((prev) => !prev)}
-                className={`relative h-[28px] w-[20px] sm:h-[30px] sm:w-[22px] rounded-md flex items-center justify-center transition shrink-0 cursor-pointer ${
+                className={`relative h-[28px] w-[28px] sm:h-[30px] sm:w-[30px] rounded-md flex items-center justify-center transition shrink-0 cursor-pointer ${
                   isMoreMenuOpen ||
                   showSubtitles ||
                   isTranscriptDrawerOpen ||
@@ -15836,7 +15841,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                     value={newMessage}
                     onChange={(e) => setNewMessage(e.target.value)}
                     placeholder="Type a message..."
-                    className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs outline-none focus:border-indigo-500"
+                    className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs outline-none focus:border-indigo-500"
                   />
                   <button
                     type="submit"
@@ -16127,8 +16132,8 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
         )}
 
         {/* Returning from Breakout Room to Main Call transition overlay (Live Events only) */}
-        {isEventCall && isReturningFromBreakout && (
-          <div className="fixed inset-0 z-[115] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+        {isEventCall && isReturningFromBreakout && typeof document !== 'undefined' && createPortal(
+          <div className="fixed inset-0 z-[10000] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
             <div className="bg-slate-900 border border-slate-700 rounded-2xl px-6 py-5 shadow-2xl flex items-center gap-3 text-white">
               <div className="w-5 h-5 rounded-full border-2 border-[#04a4ec] border-t-transparent animate-spin shrink-0" />
               <div>
@@ -16136,7 +16141,8 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                 <div className="text-xs text-slate-400">Reconnecting you safely with the group</div>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body,
         )}
 
         {/* Breakout Rooms Setup / Active Dashboard / Manager Hopper Panel (Live Events only) */}
@@ -17158,7 +17164,7 @@ export const LiveKitCall: React.FC<LiveKitCallProps> = ({
                       value={newMessage}
                       onChange={e => setNewMessage(e.target.value)}
                       placeholder="Type a message..."
-                      className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white text-xs outline-none focus:border-indigo-500"
+                      className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white text-xs outline-none focus:border-indigo-500"
                     />
                     <button
                       type="submit"

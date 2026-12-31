@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   Clock,
@@ -467,21 +468,21 @@ export const BreakoutRoomsPanel: React.FC<BreakoutRoomsPanelProps> = ({
     </div>
   );
 
-  return (
-    <div className="fixed inset-0 z-[110] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-      <div className="w-full max-w-3xl max-h-[90vh] bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-white">
+  const modalContent = (
+    <div className="fixed inset-0 z-[10000] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
+      <div className="w-full max-w-3xl max-h-[90dvh] bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-white">
         {/* Header */}
-        <div className="px-5 py-3.5 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center shrink-0">
+        <div className="px-4 sm:px-5 py-3.5 bg-slate-900/95 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <div className="w-8 h-8 rounded-xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center shrink-0 mt-0.5">
               <DoorOpen className="w-4 h-4 text-indigo-300" />
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm sm:text-base font-extrabold text-white truncate">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <h2 className="text-sm sm:text-base font-extrabold text-white">
                   Breakout Rooms
                 </h2>
-                <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300">
+                <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 whitespace-nowrap">
                   {breakoutState.status === 'idle'
                     ? `Next: Round ${breakoutState.roundNumber + 1}`
                     : `Round ${breakoutState.roundNumber}`}
@@ -497,7 +498,7 @@ export const BreakoutRoomsPanel: React.FC<BreakoutRoomsPanelProps> = ({
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-slate-400 truncate">
+              <p className="text-[11px] text-slate-400 leading-snug mt-0.5">
                 Separate breakout rooms (up to {MAX_BREAKOUT_ROOMS}) · Multi-round visited history
                 enforced
               </p>
@@ -507,7 +508,7 @@ export const BreakoutRoomsPanel: React.FC<BreakoutRoomsPanelProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors"
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors shrink-0 cursor-pointer"
             aria-label="Close Breakout Rooms panel"
           >
             <X className="w-4 h-4" />
@@ -809,7 +810,7 @@ export const BreakoutRoomsPanel: React.FC<BreakoutRoomsPanelProps> = ({
                       value={customPreEmail}
                       onChange={(e) => setCustomPreEmail(e.target.value)}
                       placeholder="Pre-assign by participant email (e.g. student@school.edu)"
-                      className="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
+                      className="flex-1 min-w-0 rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
                     />
                     <select
                       value={customPreRoomId}
@@ -1070,7 +1071,7 @@ export const BreakoutRoomsPanel: React.FC<BreakoutRoomsPanelProps> = ({
                     value={broadcastText}
                     onChange={(e) => setBroadcastText(e.target.value.slice(0, 280))}
                     placeholder="Send a live banner announcement to every breakout room simultaneously..."
-                    className="flex-1 rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
+                    className="flex-1 min-w-0 rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
                   />
                   <button
                     type="submit"
@@ -1328,7 +1329,7 @@ export const BreakoutRoomsPanel: React.FC<BreakoutRoomsPanelProps> = ({
 
         {/* Footer for Host/Mod idle setup */}
         {isHostOrMod && breakoutState.status === 'idle' && activeTab === 'rooms' && (
-          <div className="px-5 py-3.5 bg-slate-900/95 border-t border-slate-800 flex items-center justify-between gap-3 shrink-0">
+          <div className="px-4 sm:px-5 py-3.5 bg-slate-900/95 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 shrink-0">
             <div className="text-[11px] text-slate-400">
               {roomCount} separate breakout room{roomCount === 1 ? '' : 's'} will open for Round{' '}
               {breakoutState.roundNumber + 1}
@@ -1337,7 +1338,7 @@ export const BreakoutRoomsPanel: React.FC<BreakoutRoomsPanelProps> = ({
               type="button"
               disabled={isSubmitting}
               onClick={handleStartClick}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-extrabold text-white transition-colors"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-extrabold text-white transition-colors cursor-pointer"
             >
               <Play className="w-3.5 h-3.5" />
               {isSubmitting
@@ -1349,6 +1350,10 @@ export const BreakoutRoomsPanel: React.FC<BreakoutRoomsPanelProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(modalContent, document.body)
+    : modalContent;
 };
 
 interface BreakoutParticipantPromptProps {
@@ -1404,8 +1409,8 @@ export const BreakoutParticipantPrompt: React.FC<BreakoutParticipantPromptProps>
 
   if (breakoutState.status === 'idle') return null;
 
-  return (
-    <div className="fixed bottom-20 right-4 z-[95] w-[calc(100vw-2rem)] max-w-sm rounded-2xl bg-slate-900/95 border border-indigo-500/50 shadow-2xl p-4 text-white space-y-3 backdrop-blur-md">
+  const promptContent = (
+    <div className="fixed bottom-20 left-3 right-3 sm:left-auto sm:right-4 z-[9995] sm:w-[calc(100vw-2rem)] sm:max-w-sm rounded-2xl bg-slate-900/95 border border-indigo-500/50 shadow-2xl p-4 text-white space-y-3 backdrop-blur-md">
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2">
           <div className="w-8 h-8 rounded-xl bg-indigo-600/25 border border-indigo-400/40 flex items-center justify-center shrink-0">
@@ -1505,4 +1510,8 @@ export const BreakoutParticipantPrompt: React.FC<BreakoutParticipantPromptProps>
       )}
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(promptContent, document.body)
+    : promptContent;
 };
