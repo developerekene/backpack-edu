@@ -1629,11 +1629,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     if (!userId) return;
     const snap = await getDocs(collection(db, "backpack"));
 
-    // Determine target user's owned organization IDs, Paystack subaccount, courses, and events
+    // Determine target user's owned organization IDs, Paystack subaccount, email, courses, and events
     const ownedOrgIds = new Set<string>([`org_${userId}`]);
     const deletedCourseIds = new Set<string>();
     const deletedEventIds = new Set<string>();
     let targetSubaccountCode = "";
+    let targetEmail = "";
+    let targetLinkedAccountId = "";
 
     snap.docs.forEach((docSnap) => {
       const userObj = getUserData(docSnap.data() as Record<string, unknown>);
@@ -1642,6 +1644,16 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       const isTargetDoc = docSnap.id === userId || docSnap.id === `org_${userId}`;
 
       if (isTargetDoc) {
+        if (!targetEmail && typeof pi.email === "string" && pi.email.trim()) {
+          targetEmail = pi.email.trim().toLowerCase();
+        }
+        if (
+          !targetLinkedAccountId &&
+          typeof pi.linkedAccountId === "string" &&
+          pi.linkedAccountId.trim()
+        ) {
+          targetLinkedAccountId = pi.linkedAccountId.trim();
+        }
         const sub = pi.paystackSubaccount as { subaccount_code?: string } | undefined;
         if (sub?.subaccount_code) {
           targetSubaccountCode = sub.subaccount_code;
@@ -2034,11 +2046,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       await deleteDoc(doc(db, "backpack", userId));
     } catch (err) {
       console.error(`Failed deleting backpack/${userId}:`, err);
-      // Fallback: mark deleted if deleteDoc fails
+      // Fallback: mark deleted if deleteDoc fails (distinct from suspension so user can re-register fresh)
       await updateBackpackPersonalInfo(userId, {
         isDeleted: true,
-        isSuspended: true,
-        suspendedReason: "Account deleted by Super Admin.",
+        isSuspended: false,
       });
     }
 
@@ -2049,6 +2060,31 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       } catch (err) {
         console.warn(`Could not delete companion org_${userId}:`, err);
       }
+    }
+
+    // Also delete the user's Firebase Authentication record(s) so their email is completely freed
+    try {
+      const authDelRes = await authFetch("/api/admin/delete-auth-user", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          uid: userId,
+          email: targetEmail || undefined,
+          linkedAccountId: targetLinkedAccountId || undefined,
+        }),
+      });
+      if (authDelRes.ok) {
+        const authDelData = (await authDelRes.json().catch(() => null)) as
+          | { configured?: boolean; warnings?: string[] }
+          | null;
+        if (authDelData && authDelData.configured === false && authDelData.warnings?.length) {
+          console.warn("[AdminDeleteAuth]", authDelData.warnings[0]);
+        }
+      } else {
+        console.warn(`[AdminDeleteAuth] Server returned HTTP ${authDelRes.status}`);
+      }
+    } catch (err) {
+      console.warn("[AdminDeleteAuth] Could not reach Firebase Auth delete endpoint:", err);
     }
 
     // Reload fresh backend snapshot so all state & caches mirror the purged DB

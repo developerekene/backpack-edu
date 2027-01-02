@@ -25,6 +25,11 @@ import {
   type AuthenticatedRequest,
 } from "./server/security";
 import { ByteBoundedLruCache, AsyncSemaphore } from "./server/resourceGuard";
+import {
+  deleteFirebaseAuthUsers,
+  sanitizeAuthEmail,
+  sanitizeAuthUid,
+} from "./server/firebaseAdminAuth";
 
 const INSTANCE_ID = `bp_${process.pid}_${crypto.randomBytes(4).toString("hex")}`;
 
@@ -8270,6 +8275,51 @@ const sweepMemoryAndStaleRooms = () => {
 };
 const memorySweeperTimer = setInterval(sweepMemoryAndStaleRooms, 60_000);
 memorySweeperTimer.unref?.();
+
+// Super Admin: Permanently delete a removed user's Firebase Auth record(s) so their email is freed immediately
+app.post("/api/admin/delete-auth-user", requireSuperAdmin, async (req, res) => {
+  const authUser = (req as AuthenticatedRequest).authUser!;
+  const body = (req.body || {}) as {
+    uid?: unknown;
+    email?: unknown;
+    linkedAccountId?: unknown;
+  };
+
+  const uid = sanitizeAuthUid(body.uid);
+  const linkedAccountId = sanitizeAuthUid(body.linkedAccountId);
+  const email = sanitizeAuthEmail(body.email);
+
+  if (!uid && !linkedAccountId && !email) {
+    return res.status(400).json({
+      success: false,
+      error: "A valid uid or email is required.",
+    });
+  }
+
+  if (
+    (uid && uid === authUser.uid) ||
+    (linkedAccountId && linkedAccountId === authUser.uid) ||
+    (email && authUser.email && email === authUser.email.toLowerCase())
+  ) {
+    return res.status(400).json({
+      success: false,
+      error: "Super Admin cannot delete their own authentication account.",
+    });
+  }
+
+  const uids = [uid, linkedAccountId].filter(Boolean);
+  const result = await deleteFirebaseAuthUsers({
+    uids,
+    email: email || undefined,
+    protectedUid: authUser.uid,
+    protectedEmail: authUser.email,
+  });
+
+  return res.json({
+    success: true,
+    ...result,
+  });
+});
 
 // Liveness & readiness health probes for load balancers / Kubernetes / Cloud Run
 app.get("/api/health", (_req, res) => {

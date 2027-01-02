@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useNavigate, Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../store/AuthContext";
 import { getSafeRedirectTarget } from "../../lib/authRedirect";
+import { formatGoogleAuthError } from "../../lib/googleAuth";
 import { Role } from "../../types";
 import { BlueBackpack3DIcon } from "../components/BlueBackpack3DIcon";
 import authBanner from "../../assets/images/auth_banner.jpg";
@@ -41,8 +42,23 @@ const Signup = () => {
   const [googleLoading, setGoogleLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [suggestedNotice, setSuggestedNotice] = useState<string | null>(null);
-  const { signup, loginWithGoogle, currentUser } = useAuth();
+  const {
+    signup,
+    loginWithGoogle,
+    currentUser,
+    googleRedirectLoading,
+    googleAuthError,
+    clearGoogleAuthError,
+  } = useAuth();
   const navigate = useNavigate();
+  const isGoogleBusy = googleLoading || googleRedirectLoading;
+  const displayError = error || googleAuthError || "";
+
+  useEffect(() => {
+    return () => {
+      clearGoogleAuthError();
+    };
+  }, [clearGoogleAuthError]);
 
   // Generate an ultra-secure 14-character password
   const generateStrongPassword = () => {
@@ -177,6 +193,7 @@ const Signup = () => {
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    clearGoogleAuthError();
 
     if (!acceptedTerms) {
       setError(
@@ -242,6 +259,7 @@ const Signup = () => {
 
   const handleGoogleSignUp = async () => {
     setError("");
+    clearGoogleAuthError();
     if (!acceptedTerms) {
       setError(
         "Please agree to the Terms of Service and Privacy Policy before continuing with Google.",
@@ -250,7 +268,13 @@ const Signup = () => {
     }
     setGoogleLoading(true);
     try {
-      const res = await loginWithGoogle(role);
+      const res = await loginWithGoogle(role, {
+        mode: "signup",
+        redirectTarget: safeRedirect || undefined,
+      });
+      if (res.redirected) {
+        return;
+      }
       if (safeRedirect) {
         navigate(safeRedirect, { replace: true });
       } else if (res.isNewUser && res.role === "organization") {
@@ -259,16 +283,8 @@ const Signup = () => {
         navigate("/dashboard", { replace: true });
       }
     } catch (err: unknown) {
-      const msg = (err as Error)?.message || "";
-      if (msg.includes("popup-closed-by-user") || msg.includes("cancelled-popup-request")) {
-        setError("");
-      } else if (msg.includes("popup-blocked")) {
-        setError("Please allow pop-ups in your browser to continue with Google.");
-      } else if (msg.includes("Account Deleted")) {
-        setError(msg);
-      } else {
-        setError("Could not complete Google sign-up. Please try again.");
-      }
+      const formatted = formatGoogleAuthError(err, "signup");
+      setError(formatted);
     } finally {
       setGoogleLoading(false);
     }
@@ -375,10 +391,10 @@ const Signup = () => {
           </div>
 
           {/* Error Message */}
-          {error && (
+          {displayError && (
             <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-600 dark:text-red-400 flex items-start gap-2.5 animate-in fade-in">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
-              <span className="leading-relaxed font-body">{error}</span>
+              <span className="leading-relaxed font-body">{displayError}</span>
             </div>
           )}
 
@@ -669,7 +685,7 @@ const Signup = () => {
             {/* Submit Button */}
             <button
               type="submit"
-              disabled={loading || googleLoading}
+              disabled={loading || isGoogleBusy}
               className="w-full mt-2 py-3 px-6 rounded-xl bg-[#0078d4] hover:bg-[#006cbd] active:scale-[0.99] disabled:opacity-50 text-white font-bold font-heading shadow-md shadow-blue-500/15 transition-all flex items-center justify-center space-x-2 cursor-pointer"
             >
               {loading ? (
@@ -697,10 +713,10 @@ const Signup = () => {
           <button
             type="button"
             onClick={handleGoogleSignUp}
-            disabled={loading || googleLoading}
+            disabled={loading || isGoogleBusy}
             className="w-full py-3 px-4 rounded-xl border border-[#d6e9f8] dark:border-[#1e3a52] bg-white dark:bg-[#132838] hover:bg-[#f0f7fd] dark:hover:bg-[#1a384f] disabled:opacity-50 text-slate-800 dark:text-white font-bold text-sm font-heading transition flex items-center justify-center gap-2.5 shadow-2xs cursor-pointer"
           >
-            {googleLoading ? (
+            {isGoogleBusy ? (
               <Loader2 className="w-4 h-4 animate-spin text-[#0078d4]" />
             ) : (
               <svg className="w-4.5 h-4.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -710,7 +726,7 @@ const Signup = () => {
                 <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
               </svg>
             )}
-            <span>{googleLoading ? "Connecting with Google..." : "Continue with Google"}</span>
+            <span>{isGoogleBusy ? "Connecting with Google..." : "Continue with Google"}</span>
           </button>
 
           {/* Switch to Sign In */}

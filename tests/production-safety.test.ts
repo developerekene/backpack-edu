@@ -8,6 +8,12 @@ import {
   verifyPaystackWebhookSignature,
 } from "../server/security";
 import {
+  createServiceAccountJwtAssertion,
+  parseServiceAccountCredentials,
+  sanitizeAuthEmail,
+  sanitizeAuthUid,
+} from "../server/firebaseAdminAuth";
+import {
   isSafeBlogUrl,
   plainTextFromHtml,
   sanitizeBlogHtml,
@@ -42,6 +48,16 @@ import {
   DROID_TECH_SIGNATURE,
   getDroidReleaseMap,
 } from "../src/ui/droid/signature";
+import {
+  GoogleAuthStalledError,
+  canReRegisterDeletedProfile,
+  doesProfileMatchVerifiedEmail,
+  formatGoogleAuthError,
+  isAccountActivelySuspended,
+  isStandaloneOrWebViewEnvironment,
+  shouldFallbackToRedirect,
+  withTimeout,
+} from "../src/lib/googleAuth";
 import type { Assessment, Course, Submission } from "../src/types";
 
 test("Paystack HMAC-SHA512 webhook signature verification accepts valid HMAC and rejects tampered payloads", () => {
@@ -607,5 +623,161 @@ test("D'roid Technologies Limited (@droid-tech) signature catalogs all 29 npm re
     );
   }
 });
+
+test("Google Auth helpers enforce verified-email matching, detect WebView/standalone redirect environments, prevent infinite hangs, and format errors clearly", async () => {
+  // Verified-email account matching prevents unverified email hijacking while connecting real existing users
+  assert.equal(
+    doesProfileMatchVerifiedEmail({ email: "Ada@Example.com" }, "ada@example.com", true),
+    true,
+  );
+  assert.equal(
+    doesProfileMatchVerifiedEmail({ email: "Ada@Example.com" }, "ada@example.com", false),
+    false,
+  );
+  assert.equal(
+    doesProfileMatchVerifiedEmail({ email: "other@example.com" }, "ada@example.com", true),
+    false,
+  );
+
+  // Environment detection chooses redirect on top-level standalone/WebView/in-app browsers, never inside iframes
+  assert.equal(
+    isStandaloneOrWebViewEnvironment(
+      "Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36",
+      { isStandaloneDisplay: false, isIframe: false },
+    ),
+    true,
+  );
+  assert.equal(
+    isStandaloneOrWebViewEnvironment(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/126.0.0.0 Safari/537.36",
+      { isStandaloneDisplay: true, isIframe: false },
+    ),
+    true,
+  );
+  assert.equal(
+    isStandaloneOrWebViewEnvironment(
+      "Mozilla/5.0 (Linux; Android 14; wv) Chrome/126.0.0.0",
+      { isStandaloneDisplay: true, isIframe: true },
+    ),
+    false,
+  );
+  assert.equal(
+    isStandaloneOrWebViewEnvironment(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+      { isStandaloneDisplay: false, isIframe: false },
+    ),
+    false,
+  );
+
+  // Popup-to-redirect fallback rules
+  assert.equal(shouldFallbackToRedirect({ code: "auth/popup-blocked" }), true);
+  assert.equal(
+    shouldFallbackToRedirect({ code: "auth/operation-not-supported-in-this-environment" }),
+    true,
+  );
+  assert.equal(shouldFallbackToRedirect({ code: "auth/popup-closed-by-user" }), false);
+  assert.equal(shouldFallbackToRedirect({ code: "auth/unauthorized-domain" }), false);
+
+  // Error formatting exposes actionable messages and stays silent on intentional cancel
+  assert.equal(formatGoogleAuthError({ code: "auth/popup-closed-by-user" }, "login"), "");
+  assert.match(
+    formatGoogleAuthError(new GoogleAuthStalledError(), "login"),
+    /didn't finish/i,
+  );
+  assert.match(
+    formatGoogleAuthError({ code: "auth/unauthorized-domain" }, "login"),
+    /not yet authorized/i,
+  );
+  assert.match(
+    formatGoogleAuthError({ code: "auth/account-exists-with-different-credential" }, "login"),
+    /already exists/i,
+  );
+
+  // Timeout guard prevents hanging Firestore/Auth promises from locking the UI spinner
+  assert.equal(await withTimeout(Promise.resolve("ok"), 200), "ok");
+  await assert.rejects(
+    withTimeout(new Promise(() => {}), 25, "Timed out waiting"),
+    /Timed out waiting/,
+  );
+
+  // Deleted accounts can re-register fresh, while active and suspended accounts remain protected
+  assert.equal(canReRegisterDeletedProfile({ isDeleted: true, isSuspended: false }), true);
+  assert.equal(
+    canReRegisterDeletedProfile({
+      isDeleted: true,
+      isSuspended: true,
+      suspendedReason: "Account deleted by Super Admin.",
+    }),
+    true,
+  );
+  assert.equal(canReRegisterDeletedProfile({ isDeleted: false, isSuspended: false }), false);
+  assert.equal(canReRegisterDeletedProfile({ isDeleted: false, isSuspended: true }), false);
+  assert.equal(
+    canReRegisterDeletedProfile({
+      isDeleted: true,
+      isSuspended: true,
+      suspendedReason: "Suspended for policy violation",
+    }),
+    false,
+  );
+  assert.equal(isAccountActivelySuspended({ isSuspended: true, isDeleted: false }), true);
+  assert.equal(
+    isAccountActivelySuspended({
+      isSuspended: true,
+      isDeleted: true,
+      suspendedReason: "Account deleted by Super Admin.",
+    }),
+    false,
+  );
+});
+
+test("Firebase Admin Auth deletion helpers parse service account credentials, sign valid RS256 OAuth assertions, and sanitize UID/email inputs", () => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+
+  const serviceAccountJson = JSON.stringify({
+    project_id: "backpack-9e1e0",
+    client_email: "firebase-adminsdk@backpack-9e1e0.iam.gserviceaccount.com",
+    private_key: privateKey,
+  });
+
+  const parsedFromJson = parseServiceAccountCredentials({
+    FIREBASE_SERVICE_ACCOUNT_JSON: serviceAccountJson,
+  });
+  assert.ok(parsedFromJson);
+  assert.equal(parsedFromJson.projectId, "backpack-9e1e0");
+  assert.equal(
+    parsedFromJson.clientEmail,
+    "firebase-adminsdk@backpack-9e1e0.iam.gserviceaccount.com",
+  );
+
+  // Also supports base64-encoded JSON and escaped-newline FIREBASE_PRIVATE_KEY
+  const parsedFromBase64 = parseServiceAccountCredentials({
+    FIREBASE_SERVICE_ACCOUNT_JSON: Buffer.from(serviceAccountJson, "utf8").toString("base64"),
+  });
+  assert.equal(parsedFromBase64?.clientEmail, parsedFromJson.clientEmail);
+
+  const assertion = createServiceAccountJwtAssertion(parsedFromJson, 1_700_000_000);
+  const parts = assertion.split(".");
+  assert.equal(parts.length, 3);
+  const verified = crypto.verify(
+    "RSA-SHA256",
+    Buffer.from(`${parts[0]}.${parts[1]}`, "utf8"),
+    publicKey,
+    Buffer.from(parts[2].replace(/-/g, "+").replace(/_/g, "/"), "base64"),
+  );
+  assert.equal(verified, true);
+
+  // Input validation rejects unsafe UIDs and malformed emails
+  assert.equal(sanitizeAuthUid("uid_abc123-XYZ"), "uid_abc123-XYZ");
+  assert.equal(sanitizeAuthUid("../etc/passwd"), "");
+  assert.equal(sanitizeAuthEmail("User@Example.COM "), "user@example.com");
+  assert.equal(sanitizeAuthEmail("not-an-email"), "");
+});
+
+
 
 

@@ -28,7 +28,7 @@ import {
   XCircle,
   // Smartphone,
   Calendar,
-  // AlertCircle,
+  AlertCircle,
   FileSpreadsheet,
   FileText,
   Bell,
@@ -1201,13 +1201,13 @@ const Home: React.FC = () => {
           <div className="space-y-2 max-w-2xl">
             <div className="inline-flex items-center gap-2 text-[#0078d4] dark:text-[#04a4ec] text-xs font-semibold font-heading">
               <School className="w-3.5 h-3.5 shrink-0" />
-              <span>Live Classrooms, Attendance &amp; Assessment</span>
+              <span>Live Classrooms, Attendance, Assessment &amp; Telemetry</span>
             </div>
             <h2 className="text-2xl sm:text-3xl font-bold font-heading text-slate-900 dark:text-white tracking-tight break-words text-balance">
-              Live Classes, Daily Attendance &amp; Continuous Assessment
+              Live Classes, Attendance, Assessment &amp; Performance Telemetry
             </h2>
             <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed font-body">
-              Run interactive HD live classes with breakout rooms and structured notes, log verified daily attendance, and manage continuous assessment gradebooks from one connected workspace.
+              Run interactive HD live classes with breakout rooms and structured notes, log verified daily attendance, manage continuous assessment gradebooks, and track student performance telemetry from one connected workspace.
             </p>
           </div>
 
@@ -1230,7 +1230,7 @@ const Home: React.FC = () => {
 
         {/* Interactive Feature Tabs */}
         <div className="space-y-6">
-          <div className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-3 gap-1.5 sm:gap-2 p-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-heading">
+          <div className="flex overflow-x-auto no-scrollbar sm:grid sm:grid-cols-2 lg:grid-cols-4 gap-1.5 sm:gap-2 p-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-heading">
             <button
               type="button"
               onClick={() => setActiveSchoolTab("live_class")}
@@ -1270,10 +1270,10 @@ const Home: React.FC = () => {
               <span className="truncate">Continuous Assessment</span>
             </button>
 
-            {/* <button
+            <button
               type="button"
               onClick={() => setActiveSchoolTab("performance")}
-              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap sm:whitespace-normal shrink-0 sm:shrink ${
+              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap shrink-0 sm:shrink ${
                 activeSchoolTab === "performance"
                   ? "bg-white dark:bg-slate-800 text-[#0078d4] shadow-xs font-bold"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
@@ -1283,7 +1283,7 @@ const Home: React.FC = () => {
               <span className="truncate">Performance Telemetry</span>
             </button>
 
-            <button
+            {/* <button
               type="button"
               onClick={() => setActiveSchoolTab("parents")}
               className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer whitespace-nowrap sm:whitespace-normal shrink-0 sm:shrink ${
@@ -1660,16 +1660,16 @@ const Home: React.FC = () => {
             </div>
           )}
 
-          {/* Tab 3: Performance Telemetry (commented out)
+          {/* Tab 4: Performance Telemetry */}
           {activeSchoolTab === "performance" && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch pt-2">
               <div className="lg:col-span-5 space-y-4 flex flex-col justify-between">
                 <div className="space-y-3">
                   <span className="text-xs font-bold text-[#0078d4] uppercase tracking-wider block font-heading">
-                    Module 03 · Academic Telemetry
+                    Module 04 · Academic Telemetry
                   </span>
                   <h3 className="text-xl sm:text-2xl font-bold font-heading text-slate-900 dark:text-white break-words">
-                    Student Performance & Growth Curves
+                    Student Performance &amp; Growth Curves
                   </h3>
                   <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed font-body">
                     Track cognitive strengths across STEM, Humanities, and Vocational subjects with automated growth curves and early-warning alerts for struggling students.
@@ -1703,7 +1703,7 @@ const Home: React.FC = () => {
                       <div className="text-[10px] text-slate-500 truncate">Rank: #1 of 42 (SS2 Science Cohort)</div>
                     </div>
                   </div>
-                  <span className="px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 font-mono text-[11px] font-bold shrink-0 self-start sm:self-auto">
+                  <span className="px-2.5 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/50 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] font-bold shrink-0 self-start sm:self-auto">
                     GPA: 4.88 / 5.0
                   </span>
                 </div>
@@ -1711,7 +1711,7 @@ const Home: React.FC = () => {
                 <div className="space-y-3 text-xs">
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300">
-                      <span className="truncate">Further Mathematics & Calculus</span>
+                      <span className="truncate">Further Mathematics &amp; Calculus</span>
                       <span className="font-mono text-emerald-600 font-bold shrink-0 text-[11px] sm:text-xs">94% · High Mastery</span>
                     </div>
                     <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -1721,7 +1721,7 @@ const Home: React.FC = () => {
 
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300">
-                      <span className="truncate">Physics & Laboratory Mechanics</span>
+                      <span className="truncate">Physics &amp; Laboratory Mechanics</span>
                       <span className="font-mono text-[#0078d4] font-bold shrink-0 text-[11px] sm:text-xs">89% · High Mastery</span>
                     </div>
                     <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -1731,7 +1731,7 @@ const Home: React.FC = () => {
 
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300">
-                      <span className="truncate">Chemistry & Stoichiometry</span>
+                      <span className="truncate">Chemistry &amp; Stoichiometry</span>
                       <span className="font-mono text-[#0078d4] font-bold shrink-0 text-[11px] sm:text-xs">84% · Proficient</span>
                     </div>
                     <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -1741,7 +1741,7 @@ const Home: React.FC = () => {
 
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300">
-                      <span className="truncate">English Language & Essay Writing</span>
+                      <span className="truncate">English Language &amp; Essay Writing</span>
                       <span className="font-mono text-amber-600 font-bold shrink-0 text-[11px] sm:text-xs">78% · Developing</span>
                     </div>
                     <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -1750,7 +1750,7 @@ const Home: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2.5">
+                <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
                   <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <p className="text-[11px] leading-relaxed">
                     <strong>Targeted Faculty Insight:</strong> Chiamaka excels in quantitative STEM modules. Recommended 2 extra revision sessions on narrative essay composition before WAEC registration.
@@ -1759,7 +1759,6 @@ const Home: React.FC = () => {
               </div>
             </div>
           )}
-          */}
 
           {/* Tab 4: Parents & Guardians Portal (commented out)
           {activeSchoolTab === "parents" && (
